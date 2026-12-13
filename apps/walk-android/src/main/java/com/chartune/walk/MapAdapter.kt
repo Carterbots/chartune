@@ -1,0 +1,413 @@
+package com.chartune.walk
+
+import android.content.Context
+import android.graphics.Color
+import android.os.Bundle
+import android.view.View
+import com.amap.api.maps.AMap
+import com.amap.api.maps.CameraUpdateFactory as AMapCameraUpdateFactory
+import com.amap.api.maps.MapView as AMapView
+import com.amap.api.maps.MapsInitializer
+import com.amap.api.maps.model.BitmapDescriptorFactory
+import com.amap.api.maps.model.LatLng as AMapLatLng
+import com.amap.api.maps.model.Marker
+import com.amap.api.maps.model.MarkerOptions
+import com.amap.api.maps.model.Polyline
+import com.amap.api.maps.model.PolylineOptions
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory as MapLibreCameraUpdateFactory
+import org.maplibre.android.geometry.LatLng as MapLibreLatLng
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.MapView as MapLibreMapView
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.sources.GeoJsonSource
+
+/**
+ * Unified map boundary (SPEC sections 2 and 4.1). Business code only
+ * ever speaks WGS-84 through this interface. The AMap adapter converts
+ * WGS-84 <-> GCJ-02 internally for rendering/picking in mainland
+ * China; GCJ-02 coordinates never leave the adapter, are never
+ * uploaded and never reach libctune. The MapLibre adapter renders
+ * WGS-84 directly on OSM tiles.
+ */
+interface MapAdapter {
+    fun createMapView(context: Context): View
+    fun onCreate(savedInstanceState: Bundle?)
+    fun onResume()
+    fun onPause()
+    fun onDestroy()
+    fun onSaveInstanceState(outState: Bundle)
+    fun moveCamera(centerWgs84: GeoPoint, zoom: Double)
+    fun showRoute(routePointsWgs84: List<GeoPoint>, nodePointsWgs84: List<GeoPoint>)
+    fun showUserLocation(pointWgs84: GeoPoint)
+    /** Callback receives WGS-84, converted back inside the adapter. */
+    fun setOnMapClickListener(listener: ((GeoPoint) -> Unit)?)
+}
+
+object MapAdapterFactory {
+    const val DEFAULT_MAPLIBRE_STYLE_URL = "https://demotiles.maplibre.org/style.json"
+
+    /**
+     * @param privacyConsented AMap requires the privacy show/agree calls
+     * before the map renders; pass true only after the user has seen
+     * and accepted the map privacy policy in the UI.
+     */
+    fun create(
+        context: Context,
+        region: Region,
+        privacyConsented: Boolean,
+        mapLibreStyleUrl: String = DEFAULT_MAPLIBRE_STYLE_URL,
+    ): MapAdapter = when (region) {
+        Region.CN -> AMapAdapter(context, privacyConsented)
+        Region.GLOBAL -> MapLibreMapAdapter(context, mapLibreStyleUrl)
+    }
+}
+
+/** Standard GCJ-02 obfuscation transform. Internal to this file. */
+internal object Gcj02 {
+    private const val SEMI_MAJOR_AXIS = 6378245.0
+    private const val ECCENTRICITY_SQ = 0.00669342162296594323
+
+    private data class GcjPoint(val lat: Double, val lng: Double)
+
+    private fun outOfChina(lat: Double, lng: Double): Boolean =
+        lng < 72.004 || lng > 137.8347 || lat < 0.8293 || lat > 55.8271
+
+    private fun transformLat(x: Double, y: Double): Double {
+        var ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y +
+            0.2 * sqrt(abs(x))
+        ret += (20.0 * sin(6.0 * x * Math.PI) + 20.0 * sin(2.0 * x * Math.PI)) * 2.0 / 3.0
+        ret += (20.0 * sin(y * Math.PI) + 40.0 * sin(y / 3.0 * Math.PI)) * 2.0 / 3.0
+        ret += (160.0 * sin(y / 12.0 * Math.PI) + 320.0 * sin(y * Math.PI / 30.0)) * 2.0 / 3.0
+        return ret
+    }
+
+    private fun transformLng(x: Double, y: Double): Double {
+        var ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y +
+            0.1 * sqrt(abs(x))
+        ret += (20.0 * sin(6.0 * x * Math.PI) + 20.0 * sin(2.0 * x * Math.PI)) * 2.0 / 3.0
+        ret += (20.0 * sin(x * Math.PI) + 40.0 * sin(x / 3.0 * Math.PI)) * 2.0 / 3.0
+        ret += (150.0 * sin(x / 12.0 * Math.PI) + 300.0 * sin(x / 30.0 * Math.PI)) * 2.0 / 3.0
+        return ret
+    }
+
+    private fun wgs84ToGcj02Raw(point: GeoPoint): GcjPoint {
+        if (outOfChina(point.latWgs84, point.lngWgs84)) {
+            return GcjPoint(point.latWgs84, point.lngWgs84)
+        }
+        var dLat = transformLat(point.lngWgs84 - 105.0, point.latWgs84 - 35.0)
+        var dLng = transformLng(point.lngWgs84 - 105.0, point.latWgs84 - 35.0)
+        val radLat = point.latWgs84 / 180.0 * Math.PI
+        var magic = sin(radLat)
+        magic = 1.0 - ECCENTRICITY_SQ * magic * magic
+        val sqrtMagic = sqrt(magic)
+        dLat = dLat * 180.0 /
+            ((SEMI_MAJOR_AXIS * (1.0 - ECCENTRICITY_SQ)) / (magic * sqrtMagic) * Math.PI)
+        dLng = dLng * 180.0 /
+            (SEMI_MAJOR_AXIS / sqrtMagic * cos(radLat) * Math.PI)
+        return GcjPoint(point.latWgs84 + dLat, point.lngWgs84 + dLng)
+    }
+
+    fun wgs84ToGcj02(point: GeoPoint): AMapLatLng {
+        val gcj = wgs84ToGcj02Raw(point)
+        return AMapLatLng(gcj.lat, gcj.lng)
+    }
+
+    /** Iterative inverse; converges to well under a meter. */
+    fun gcj02ToWgs84(latGcj02: Double, lngGcj02: Double): GeoPoint {
+        if (outOfChina(latGcj02, lngGcj02)) return GeoPoint(latGcj02, lngGcj02)
+        var guess = GeoPoint(latGcj02, lngGcj02)
+        repeat(5) {
+            val converted = wgs84ToGcj02Raw(guess)
+            guess = GeoPoint(
+                guess.latWgs84 + (latGcj02 - converted.lat),
+                guess.lngWgs84 + (lngGcj02 - converted.lng),
+            )
+        }
+        return guess
+    }
+}
+
+private const val ROUTE_COLOR = 0xFFF5B971.toInt() // morning amber
+private const val USER_COLOR = 0xFF64E3D4.toInt() // aurora cyan
+
+/** Mainland China adapter on the AMap 3D SDK. All GCJ-02 handling is
+ * confined to this class. */
+class AMapAdapter(
+    private val context: Context,
+    privacyConsented: Boolean,
+) : MapAdapter {
+    private var mapView: AMapView? = null
+    private var aMap: AMap? = null
+    private var routePolyline: Polyline? = null
+    private val nodeMarkers = mutableListOf<Marker>()
+    private var userMarker: Marker? = null
+    private var clickListener: ((GeoPoint) -> Unit)? = null
+
+    init {
+        if (privacyConsented) {
+            MapsInitializer.updatePrivacyShow(context, true, true)
+            MapsInitializer.updatePrivacyAgree(context, true)
+        }
+    }
+
+    override fun createMapView(context: Context): View {
+        val view = AMapView(context)
+        mapView = view
+        aMap = view.map.apply {
+            uiSettings.isZoomControlsEnabled = false
+            uiSettings.isCompassEnabled = false
+            setOnMapClickListener { latLng ->
+                // Picked point is GCJ-02; convert back before it leaves.
+                clickListener?.invoke(
+                    Gcj02.gcj02ToWgs84(latLng.latitude, latLng.longitude)
+                )
+            }
+        }
+        return view
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        mapView?.onCreate(savedInstanceState)
+    }
+
+    override fun onResume() {
+        mapView?.onResume()
+    }
+
+    override fun onPause() {
+        mapView?.onPause()
+    }
+
+    override fun onDestroy() {
+        mapView?.onDestroy()
+        mapView = null
+        aMap = null
+        routePolyline = null
+        nodeMarkers.clear()
+        userMarker = null
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        mapView?.onSaveInstanceState(outState)
+    }
+
+    override fun moveCamera(centerWgs84: GeoPoint, zoom: Double) {
+        aMap?.animateCamera(
+            AMapCameraUpdateFactory.newLatLngZoom(
+                Gcj02.wgs84ToGcj02(centerWgs84),
+                zoom.toFloat(),
+            )
+        )
+    }
+
+    override fun showRoute(
+        routePointsWgs84: List<GeoPoint>,
+        nodePointsWgs84: List<GeoPoint>,
+    ) {
+        val map = aMap ?: return
+        routePolyline?.remove()
+        routePolyline = if (routePointsWgs84.size >= 2) {
+            map.addPolyline(
+                PolylineOptions()
+                    .addAll(routePointsWgs84.map { Gcj02.wgs84ToGcj02(it) })
+                    .width(10f)
+                    .color(ROUTE_COLOR)
+                    .geodesic(true)
+            )
+        } else {
+            null
+        }
+        nodeMarkers.forEach { it.remove() }
+        nodeMarkers.clear()
+        nodePointsWgs84.forEach { node ->
+            map.addMarker(
+                MarkerOptions()
+                    .position(Gcj02.wgs84ToGcj02(node))
+                    .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_ORANGE))
+            )?.let { nodeMarkers += it }
+        }
+    }
+
+    override fun showUserLocation(pointWgs84: GeoPoint) {
+        val map = aMap ?: return
+        val position = Gcj02.wgs84ToGcj02(pointWgs84)
+        val marker = userMarker
+        if (marker == null) {
+            userMarker = map.addMarker(
+                MarkerOptions()
+                    .position(position)
+                    .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_CYAN))
+                    .anchor(0.5f, 0.5f)
+            )
+        } else {
+            marker.position = position
+        }
+    }
+
+    override fun setOnMapClickListener(listener: ((GeoPoint) -> Unit)?) {
+        clickListener = listener
+    }
+}
+
+/** Global adapter on MapLibre + OSM. WGS-84 end to end, no offset. */
+class MapLibreMapAdapter(
+    context: Context,
+    private val styleUrl: String,
+) : MapAdapter {
+    private var mapView: MapLibreMapView? = null
+    private var map: MapLibreMap? = null
+    private var style: Style? = null
+    private var pendingRoute: Pair<List<GeoPoint>, List<GeoPoint>>? = null
+    private var pendingUser: GeoPoint? = null
+    private var clickListener: ((GeoPoint) -> Unit)? = null
+
+    init {
+        MapLibre.getInstance(context)
+    }
+
+    override fun createMapView(context: Context): View {
+        val view = MapLibreMapView(context)
+        mapView = view
+        view.getMapAsync { mapLibreMap ->
+            map = mapLibreMap
+            mapLibreMap.uiSettings.isCompassEnabled = false
+            mapLibreMap.addOnMapClickListener { latLng ->
+                clickListener?.invoke(GeoPoint(latLng.latitude, latLng.longitude))
+                true
+            }
+            mapLibreMap.setStyle(Style.Builder().fromUri(styleUrl)) { loadedStyle ->
+                style = loadedStyle
+                loadedStyle.addSource(GeoJsonSource(ROUTE_SOURCE_ID, EMPTY_LINE_GEOJSON))
+                loadedStyle.addSource(GeoJsonSource(NODE_SOURCE_ID, EMPTY_POINTS_GEOJSON))
+                loadedStyle.addSource(GeoJsonSource(USER_SOURCE_ID, EMPTY_POINTS_GEOJSON))
+                loadedStyle.addLayer(
+                    LineLayer(ROUTE_LAYER_ID, ROUTE_SOURCE_ID).withProperties(
+                        PropertyFactory.lineColor(ROUTE_COLOR),
+                        PropertyFactory.lineWidth(4f),
+                    )
+                )
+                loadedStyle.addLayer(
+                    CircleLayer(NODE_LAYER_ID, NODE_SOURCE_ID).withProperties(
+                        PropertyFactory.circleColor(ROUTE_COLOR),
+                        PropertyFactory.circleRadius(6f),
+                        PropertyFactory.circleStrokeColor(Color.WHITE),
+                        PropertyFactory.circleStrokeWidth(2f),
+                    )
+                )
+                loadedStyle.addLayer(
+                    CircleLayer(USER_LAYER_ID, USER_SOURCE_ID).withProperties(
+                        PropertyFactory.circleColor(USER_COLOR),
+                        PropertyFactory.circleRadius(7f),
+                        PropertyFactory.circleStrokeColor(Color.WHITE),
+                        PropertyFactory.circleStrokeWidth(2f),
+                    )
+                )
+                pendingRoute?.let { (route, nodes) -> applyRoute(route, nodes) }
+                pendingUser?.let { applyUser(it) }
+            }
+        }
+        return view
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        mapView?.onCreate(savedInstanceState)
+    }
+
+    override fun onResume() {
+        mapView?.onResume()
+    }
+
+    override fun onPause() {
+        mapView?.onPause()
+    }
+
+    override fun onDestroy() {
+        mapView?.onDestroy()
+        mapView = null
+        map = null
+        style = null
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        mapView?.onSaveInstanceState(outState)
+    }
+
+    override fun moveCamera(centerWgs84: GeoPoint, zoom: Double) {
+        map?.animateCamera(
+            MapLibreCameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder()
+                    .target(MapLibreLatLng(centerWgs84.latWgs84, centerWgs84.lngWgs84))
+                    .zoom(zoom)
+                    .build()
+            )
+        )
+    }
+
+    override fun showRoute(
+        routePointsWgs84: List<GeoPoint>,
+        nodePointsWgs84: List<GeoPoint>,
+    ) {
+        pendingRoute = routePointsWgs84 to nodePointsWgs84
+        if (style != null) applyRoute(routePointsWgs84, nodePointsWgs84)
+    }
+
+    override fun showUserLocation(pointWgs84: GeoPoint) {
+        pendingUser = pointWgs84
+        if (style != null) applyUser(pointWgs84)
+    }
+
+    override fun setOnMapClickListener(listener: ((GeoPoint) -> Unit)?) {
+        clickListener = listener
+    }
+
+    private fun applyRoute(route: List<GeoPoint>, nodes: List<GeoPoint>) {
+        val loadedStyle = style ?: return
+        (loadedStyle.getSource(ROUTE_SOURCE_ID) as? GeoJsonSource)
+            ?.setGeoJson(lineGeoJson(route))
+        (loadedStyle.getSource(NODE_SOURCE_ID) as? GeoJsonSource)
+            ?.setGeoJson(pointsGeoJson(nodes))
+    }
+
+    private fun applyUser(point: GeoPoint) {
+        val loadedStyle = style ?: return
+        (loadedStyle.getSource(USER_SOURCE_ID) as? GeoJsonSource)
+            ?.setGeoJson(pointsGeoJson(listOf(point)))
+    }
+
+    // GeoJSON coordinate order is [lng, lat] per RFC 7946; this is the
+    // one place that order appears, built from explicitly named fields.
+    private fun lineGeoJson(points: List<GeoPoint>): String {
+        if (points.size < 2) return EMPTY_LINE_GEOJSON
+        val coords = points.joinToString(",") { "[${it.lngWgs84},${it.latWgs84}]" }
+        return """{"type":"Feature","geometry":{"type":"LineString","coordinates":[$coords]},"properties":{}}"""
+    }
+
+    private fun pointsGeoJson(points: List<GeoPoint>): String {
+        val features = points.joinToString(",") {
+            """{"type":"Feature","geometry":{"type":"Point","coordinates":[${it.lngWgs84},${it.latWgs84}]},"properties":{}}"""
+        }
+        return """{"type":"FeatureCollection","features":[$features]}"""
+    }
+
+    private companion object {
+        const val ROUTE_SOURCE_ID = "chartune-route-source"
+        const val NODE_SOURCE_ID = "chartune-node-source"
+        const val USER_SOURCE_ID = "chartune-user-source"
+        const val ROUTE_LAYER_ID = "chartune-route-layer"
+        const val NODE_LAYER_ID = "chartune-node-layer"
+        const val USER_LAYER_ID = "chartune-user-layer"
+        const val EMPTY_LINE_GEOJSON =
+            """{"type":"Feature","geometry":{"type":"LineString","coordinates":[]},"properties":{}}"""
+        const val EMPTY_POINTS_GEOJSON =
+            """{"type":"FeatureCollection","features":[]}"""
+    }
+}

@@ -1,0 +1,153 @@
+package com.chartune.walk
+
+import kotlin.math.asin
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Shared model types. Iron rules (SPEC section 4): every coordinate
+ * outside a MapAdapter is WGS-84 and named lat/lng explicitly, every
+ * timestamp is UTC Unix milliseconds with an `_ms` suffix in JSON and
+ * `Ms` in Kotlin, every distance is meters.
+ */
+
+/** WGS-84 geographic point. GCJ-02 points never use this type. */
+data class GeoPoint(
+    val latWgs84: Double,
+    val lngWgs84: Double,
+)
+
+enum class Region(val apiValue: String) {
+    CN("CN"),
+    GLOBAL("GLOBAL"),
+}
+
+/** Mirrors ctune_weather_code_t in ctune_api.h. */
+enum class WeatherCode(val nativeValue: Int) {
+    UNKNOWN(0),
+    CLEAR(1),
+    CLOUDY(2),
+    OVERCAST(3),
+    RAIN(4),
+    SNOW(5),
+    FOG(6),
+    THUNDERSTORM(7),
+    ;
+
+    companion object {
+        fun fromNative(value: Int): WeatherCode =
+            entries.firstOrNull { it.nativeValue == value } ?: UNKNOWN
+    }
+}
+
+/** Mirrors ctune_sun_phase_t in ctune_api.h. */
+enum class SunPhase(val nativeValue: Int) {
+    NIGHT(0),
+    DAWN(1),
+    DAY(2),
+    DUSK(3),
+    ;
+
+    companion object {
+        fun fromNative(value: Int): SunPhase =
+            entries.firstOrNull { it.nativeValue == value } ?: NIGHT
+    }
+}
+
+/** Mirrors ctune_env_state_t; pushed to the engine every 100-500 ms. */
+data class EnvState(
+    val latWgs84: Double,
+    val lngWgs84: Double,
+    val timestampUtcMs: Long,
+    val weatherCode: WeatherCode,
+    val temperatureC: Float,
+    val windSpeedMps: Float,
+    val speedMps: Float,
+    val headingDeg: Float,
+)
+
+/** Mirrors ctune_sun_state_t. Constructed from JNI; keep the
+ * constructor signature stable (see proguard-rules.pro). */
+data class SunState(
+    val altitudeDeg: Double,
+    val azimuthDeg: Double,
+    val phase: Int,
+    val sunriseUtcMs: Long,
+    val sunsetUtcMs: Long,
+) {
+    val sunPhase: SunPhase get() = SunPhase.fromNative(phase)
+}
+
+/** Mirrors ctune_playback_state_t. Constructed from JNI; keep the
+ * constructor signature stable (see proguard-rules.pro). */
+data class PlaybackState(
+    val segmentId: String,
+    val nearestNodeId: String,
+    val distanceToNearestNodeM: Double,
+    val peerDistanceM: Double,
+    val barIndex: Long,
+    val beatInBar: Int,
+    val reverbWet: Float,
+    val sunPhase: Int,
+)
+
+/** Weather as cleaned by the Go backend (SPEC 5.1). */
+data class WeatherSnapshot(
+    val weatherCode: WeatherCode,
+    val temperatureC: Float,
+    val windSpeedMps: Float,
+    val fetchedAtUtcMs: Long,
+)
+
+/** One GPS fix, WGS-84, from LocationTracker. */
+data class LocationFix(
+    val point: GeoPoint,
+    val timestampUtcMs: Long,
+    val speedMps: Float,
+    val headingDeg: Float,
+    val accuracyM: Float,
+)
+
+/** peer_state sync message (SPEC 5.2), WGS-84. */
+data class PeerState(
+    val userId: String,
+    val latWgs84: Double,
+    val lngWgs84: Double,
+    val headingDeg: Double,
+    val timestampMs: Long,
+)
+
+/**
+ * A discoverable spatial work from GET /api/v1/scenes/nearby.
+ * [scoreUrl] points at the score.json of the .ctune package on the CDN;
+ * stems are downloaded into the app sandbox before playback and the
+ * local directory is handed to libctune (SPEC 4.3).
+ */
+data class SceneSummary(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val lengthM: Double,
+    val playersMin: Int,
+    val playersMax: Int,
+    val weatherTag: String,
+    val mood: String,
+    val accessible: Boolean,
+    val startPoint: GeoPoint,
+    val routePoints: List<GeoPoint>,
+    val scoreUrl: String,
+)
+
+object GeoMath {
+    private const val EARTH_RADIUS_M = 6_371_008.8
+
+    fun haversineMeters(a: GeoPoint, b: GeoPoint): Double {
+        val dLat = Math.toRadians(b.latWgs84 - a.latWgs84)
+        val dLng = Math.toRadians(b.lngWgs84 - a.lngWgs84)
+        val h = sin(dLat / 2) * sin(dLat / 2) +
+            cos(Math.toRadians(a.latWgs84)) * cos(Math.toRadians(b.latWgs84)) *
+            sin(dLng / 2) * sin(dLng / 2)
+        return 2 * EARTH_RADIUS_M * asin(sqrt(h))
+    }
+}
