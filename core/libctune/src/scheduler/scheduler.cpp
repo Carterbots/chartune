@@ -96,6 +96,47 @@ int32_t Scheduler::loadScene(const std::string& json_text,
     return CTUNE_OK;
 }
 
+int32_t Scheduler::resetPlayback() {
+    if (!scene_loaded_ || scene_.segments.empty()) {
+        return CTUNE_ERR_NO_SCENE;
+    }
+    EnvMessage env_message;
+    while (env_queue_.pop(env_message)) {
+    }
+    PeerMessage peer_message;
+    while (peer_queue_.pop(peer_message)) {
+    }
+    sample_position_ = 0;
+    segment_start_bar_ = 0;
+    pool_index_ = 0;
+    pending_at_sample_ = -1;
+    pending_segment_id_[0] = '\0';
+    has_env_ = false;
+    has_peer_ = false;
+    reverb_wet_ = 0.0f;
+    reverb_wet_target_ = 0.0f;
+    reverb_ramp_coeff_ = 0.0f;
+    reverb_index_ = 0;
+    std::fill(reverb_buffer_.begin(), reverb_buffer_.end(), 0.0f);
+    for (auto& entry : zone_inside_) entry.second = false;
+    for (auto& entry : rendezvous_fired_) entry.second = false;
+    /* Zero every gain before the opening crossfade so a bounce does
+     * not inherit levels from a previous live session. */
+    for (auto& entry : stems_) {
+        entry.second.gain = 0.0f;
+        entry.second.gain_target = 0.0f;
+        entry.second.ramp_coeff = 0.0f;
+        entry.second.source->restart();
+    }
+    published_bar_.store(0, std::memory_order_relaxed);
+    published_beat_.store(0, std::memory_order_relaxed);
+    published_peer_distance_m_.store(-1.0, std::memory_order_relaxed);
+    published_nearest_distance_m_.store(0.0, std::memory_order_relaxed);
+    published_reverb_wet_.store(0.0f, std::memory_order_relaxed);
+    switchSegment(scene_.segments.front(), 500);
+    return CTUNE_OK;
+}
+
 void Scheduler::updateEnvironment(const ctune_env_state_t& state) {
     env_queue_.push(EnvMessage{state});
 }

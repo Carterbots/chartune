@@ -5,6 +5,7 @@
 int main() {
     run_suncalc_tests();
     run_scene_tests();
+    run_package_tests();
     if (ctune_test::failures() == 0) {
         std::printf("all tests passed\n");
         return 0;

@@ -50,6 +50,18 @@ public:
 
     void render(float* interleaved_out, uint32_t frames);
 
+    /* Offline bounce support (main thread, playback stopped). */
+    int32_t sampleRate() const { return sample_rate_; }
+    int32_t channels() const { return channels_; }
+    bool sceneLoaded() const { return scene_loaded_; }
+    float masterGain() const {
+        return master_gain_.load(std::memory_order_relaxed);
+    }
+    /* Back to bar 0 of the first segment: clears queued environment
+     * and peer updates, trigger state, stem gains/playheads and the
+     * reverb tail. Returns a ctune_result_t code. */
+    int32_t resetPlayback();
+
     astro::SunState sunState() const;
     void playbackState(ctune_playback_state_t& out) const;
 

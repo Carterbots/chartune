@@ -15,6 +15,8 @@ add_library(ctune STATIC
     src/scheduler/json.cpp
     src/scheduler/scene.cpp
     src/scheduler/scheduler.cpp
+    src/scheduler/package.cpp
+    src/audio/bounce.cpp
 )
 target_include_directories(ctune
     PUBLIC include
@@ -61,6 +63,7 @@ if(CTUNE_BUILD_TESTS)
         tests/test_main.cpp
         tests/test_suncalc.cpp
         tests/test_scene.cpp
+        tests/test_package.cpp
     )
     target_include_directories(ctune_tests PRIVATE src)
     target_link_libraries(ctune_tests PRIVATE ctune)

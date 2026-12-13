@@ -31,3 +31,4 @@ inline void checkNear(double actual, double expected, double tolerance,
 
 void run_suncalc_tests();
 void run_scene_tests();
+void run_package_tests();

@@ -1,0 +1,309 @@
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "ctune_api.h"
+#include "scheduler/package.h"
+#include "test_harness.h"
+
+namespace {
+
+struct TestEntry {
+    std::string name;
+    std::string data;
+    uint16_t method = 0; /* 0 stored, 8 deflate */
+    std::string compressed; /* when method == 8 */
+};
+
+void append16(std::string& out, uint16_t value) {
+    out.push_back(static_cast<char>(value));
+    out.push_back(static_cast<char>(value >> 8));
+}
+void append32(std::string& out, uint32_t value) {
+    out.push_back(static_cast<char>(value));
+    out.push_back(static_cast<char>(value >> 8));
+    out.push_back(static_cast<char>(value >> 16));
+    out.push_back(static_cast<char>(value >> 24));
+}
+
+/* Literal-only fixed-Huffman DEFLATE stream (RFC 1951 3.2.6), enough
+ * to exercise the package reader's Huffman path without a compressor
+ * dependency in the tests. */
+std::string deflateFixed(const std::string& input) {
+    std::string out;
+    uint32_t bit_buffer = 0;
+    int bit_count = 0;
+    auto put_bit = [&](int bit) {
+        bit_buffer |= static_cast<uint32_t>(bit) << bit_count;
+        if (++bit_count == 8) {
+            out.push_back(static_cast<char>(bit_buffer));
+            bit_buffer = 0;
+            bit_count = 0;
+        }
+    };
+    auto put_bits_lsb = [&](uint32_t value, int count) {
+        for (int i = 0; i < count; ++i) put_bit((value >> i) & 1);
+    };
+    auto put_code_msb = [&](uint32_t code, int count) {
+        for (int i = count - 1; i >= 0; --i) put_bit((code >> i) & 1);
+    };
+    auto put_literal = [&](uint32_t symbol) {
+        if (symbol < 144) {
+            put_code_msb(0x30 + symbol, 8);
+        } else if (symbol < 256) {
+            put_code_msb(0x190 + (symbol - 144), 9);
+        } else if (symbol < 280) {
+            put_code_msb(symbol - 256, 7);
+        } else {
+            put_code_msb(0xC0 + (symbol - 280), 8);
+        }
+    };
+    put_bits_lsb(1, 1); /* final block */
+    put_bits_lsb(1, 2); /* fixed Huffman */
+    for (unsigned char c : input) put_literal(c);
+    put_literal(256); /* end of block */
+    if (bit_count > 0) out.push_back(static_cast<char>(bit_buffer));
+    return out;
+}
+
+std::string buildZip(const std::vector<TestEntry>& entries) {
+    std::string zip;
+    std::string central;
+    for (const TestEntry& entry : entries) {
+        const std::string& payload =
+            entry.method == 8 ? entry.compressed : entry.data;
+        const uint32_t crc = ctune::package::crc32(
+            reinterpret_cast<const uint8_t*>(entry.data.data()),
+            entry.data.size());
+        const size_t local_offset = zip.size();
+        append32(zip, 0x04034b50);
+        append16(zip, 20);
+        append16(zip, 0); /* flags */
+        append16(zip, entry.method);
+        append16(zip, 0); /* mod time */
+        append16(zip, 0); /* mod date */
+        append32(zip, crc);
+        append32(zip, static_cast<uint32_t>(payload.size()));
+        append32(zip, static_cast<uint32_t>(entry.data.size()));
+        append16(zip, static_cast<uint16_t>(entry.name.size()));
+        append16(zip, 0); /* extra */
+        zip += entry.name;
+        zip += payload;
+
+        append32(central, 0x02014b50);
+        append16(central, 20); /* version made by */
+        append16(central, 20);
+        append16(central, 0);
+        append16(central, entry.method);
+        append16(central, 0);
+        append16(central, 0);
+        append32(central, crc);
+        append32(central, static_cast<uint32_t>(payload.size()));
+        append32(central, static_cast<uint32_t>(entry.data.size()));
+        append16(central, static_cast<uint16_t>(entry.name.size()));
+        append16(central, 0); /* extra */
+        append16(central, 0); /* comment */
+        append16(central, 0); /* disk start */
+        append16(central, 0); /* internal attrs */
+        append32(central, 0); /* external attrs */
+        append32(central, static_cast<uint32_t>(local_offset));
+        central += entry.name;
+    }
+    const size_t central_offset = zip.size();
+    zip += central;
+    append32(zip, 0x06054b50);
+    append16(zip, 0);
+    append16(zip, 0);
+    append16(zip, static_cast<uint16_t>(entries.size()));
+    append16(zip, static_cast<uint16_t>(entries.size()));
+    append32(zip, static_cast<uint32_t>(central.size()));
+    append32(zip, static_cast<uint32_t>(central_offset));
+    append16(zip, 0); /* comment */
+    return zip;
+}
+
+const char* kManifest = R"({
+  "id": "ct_test",
+  "title": "在中间见",
+  "version": "1.0.0",
+  "author": "chartune test",
+  "coord_system": "WGS84",
+  "score": "score.json"
+})";
+
+const char* kScore = R"({
+  "schema_version": "1.0.0",
+  "meta": {"id": "ct_test", "title": "在中间见", "mode": "site_specific",
+           "coord_system": "WGS84", "total_distance_m": 800, "bpm": 108,
+           "time_signature": [4, 4], "key": "D_major"},
+  "route_graph": {"nodes": [
+      {"id": "n_gate", "lat": 30.2431, "lng": 120.1412, "radius_m": 25}],
+    "edges": []},
+  "music_graph": {"segments": {
+      "seg_intro": {"bars": 8, "loop_mode": "loop", "stems": []}},
+    "transitions": []},
+  "triggers": [],
+  "echo_slots": []
+})";
+
+std::vector<TestEntry> packageEntries(bool deflate_score,
+                                      bool corrupt_checksum) {
+    const std::string audio = "not really ogg, never decoded in tests";
+    std::string score_digest = ctune::package::sha256Hex(kScore);
+    if (corrupt_checksum) score_digest[0] = score_digest[0] == '0' ? '1' : '0';
+    const std::string checksums =
+        ctune::package::sha256Hex(kManifest) + "  manifest.json\n" +
+        score_digest + "  score.json\n" +
+        ctune::package::sha256Hex(audio) + "  audio/piano_a.ogg\n";
+    TestEntry score{"score.json", kScore, 0, ""};
+    if (deflate_score) {
+        score.method = 8;
+        score.compressed = deflateFixed(kScore);
+    }
+    return {
+        {"manifest.json", kManifest, 0, ""},
+        score,
+        {"checksum.sha256", checksums, 0, ""},
+        {"audio/piano_a.ogg", audio, 0, ""},
+    };
+}
+
+void writeFile(const std::filesystem::path& path, const std::string& data) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << data;
+}
+
+int32_t countingProgress(void* user_data, int64_t done, int64_t total) {
+    int* calls = static_cast<int*>(user_data);
+    (*calls)++;
+    (void)done;
+    (void)total;
+    return 0;
+}
+int32_t cancellingProgress(void*, int64_t, int64_t) { return 1; }
+
+} // namespace
+
+void run_package_tests() {
+    CHECK(ctune::package::sha256Hex("abc") ==
+          "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    CHECK(ctune::package::crc32(
+              reinterpret_cast<const uint8_t*>("123456789"), 9) ==
+          0xCBF43926u);
+
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() / "ctune_test_package";
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+    std::filesystem::create_directories(dir);
+
+    const std::filesystem::path package_path = dir / "test.ctune";
+    writeFile(package_path, buildZip(packageEntries(false, false)));
+
+    ctune_package_info_t info{};
+    CHECK(ctune_inspect_package(package_path.string().c_str(), &info) ==
+          CTUNE_OK);
+    CHECK(std::string(info.id) == "ct_test");
+    CHECK(info.entry_count == 4);
+    CHECK(info.audio_file_count == 1);
+    CHECK(info.checksum_verified == 1);
+    CHECK(info.bpm == 108.0);
+    CHECK(info.total_distance_m == 800.0);
+
+    /* DEFLATE-compressed score.json inspects identically. */
+    const std::filesystem::path deflated_path = dir / "deflated.ctune";
+    writeFile(deflated_path, buildZip(packageEntries(true, false)));
+    CHECK(ctune_inspect_package(deflated_path.string().c_str(), &info) ==
+          CTUNE_OK);
+
+    /* A wrong digest in checksum.sha256 is a checksum mismatch. */
+    const std::filesystem::path corrupt_path = dir / "corrupt.ctune";
+    writeFile(corrupt_path, buildZip(packageEntries(false, true)));
+    CHECK(ctune_inspect_package(corrupt_path.string().c_str(), &info) ==
+          CTUNE_ERR_CHECKSUM_MISMATCH);
+    char error_text[256] = {};
+    CHECK(ctune_get_last_error(error_text, sizeof(error_text)) > 0);
+    CHECK(std::string(error_text).find("score.json") != std::string::npos);
+
+    /* Zip-slip entries are rejected before anything is extracted. */
+    std::vector<TestEntry> evil = packageEntries(false, false);
+    evil.push_back({"../evil.txt", "evil", 0, ""});
+    const std::filesystem::path evil_path = dir / "evil.ctune";
+    writeFile(evil_path, buildZip(evil));
+    CHECK(ctune_inspect_package(evil_path.string().c_str(), &info) ==
+          CTUNE_ERR_INVALID_PACKAGE);
+
+    /* Load + offline bounce through the public C API. */
+    ctune_engine_t* engine = ctune_create(48000, 2);
+    CHECK(engine != nullptr);
+    const std::string early_path = (dir / "early.wav").string();
+    ctune_bounce_options_t early{};
+    early.output_wav_path = early_path.c_str();
+    early.duration_ms = 100;
+    early.bits_per_sample = 16;
+    early.master_gain = -1.0f;
+    CHECK(ctune_bounce_to_wav(engine, &early, nullptr) ==
+          CTUNE_ERR_NO_SCENE);
+
+    const std::filesystem::path extract_dir = dir / "extracted";
+    CHECK(ctune_load_package(engine, package_path.string().c_str(),
+                             extract_dir.string().c_str(), &info) ==
+          CTUNE_OK);
+    CHECK(std::filesystem::exists(extract_dir / "audio" / "piano_a.ogg"));
+    CHECK(ctune_reset_playback(engine) == CTUNE_OK);
+
+    ctune_bounce_event_t events[2]{};
+    events[0].offset_ms = 0;
+    events[0].type = CTUNE_BOUNCE_EVENT_ENVIRONMENT;
+    events[0].env.lat_wgs84 = 30.2431;
+    events[0].env.lng_wgs84 = 120.1412;
+    events[0].env.timestamp_utc_ms = 1710000000000LL;
+    events[0].env.weather_code = CTUNE_WEATHER_CLEAR;
+    events[1].offset_ms = 100;
+    events[1].type = CTUNE_BOUNCE_EVENT_PEER;
+    events[1].peer_lat_wgs84 = 30.2432;
+    events[1].peer_lng_wgs84 = 120.1413;
+    events[1].peer_timestamp_utc_ms = 1710000000100LL;
+
+    const std::string wav_path = (dir / "bounce.wav").string();
+    int progress_calls = 0;
+    ctune_bounce_options_t options{};
+    options.output_wav_path = wav_path.c_str();
+    options.duration_ms = 200;
+    options.bits_per_sample = 16;
+    options.master_gain = -1.0f;
+    options.fade_out_ms = 10;
+    options.events = events;
+    options.event_count = 2;
+    options.progress = countingProgress;
+    options.progress_user_data = &progress_calls;
+    ctune_bounce_result_t result{};
+    CHECK(ctune_bounce_to_wav(engine, &options, &result) == CTUNE_OK);
+    CHECK(result.frames_written == 9600);
+    CHECK(result.peak_linear == 0.0f); /* segment carries no stems */
+    CHECK(progress_calls >= 1);
+    CHECK(std::filesystem::file_size(wav_path) ==
+          44 + 9600 * 2 * 2); /* header + stereo 16-bit frames */
+    {
+        std::ifstream wav(wav_path, std::ios::binary);
+        char riff[4] = {};
+        wav.read(riff, 4);
+        CHECK(std::string(riff, 4) == "RIFF");
+    }
+
+    /* Cancelling through the progress callback deletes the partial. */
+    const std::string cancelled_path = (dir / "cancelled.wav").string();
+    options.output_wav_path = cancelled_path.c_str();
+    options.duration_ms = 1000;
+    options.progress = cancellingProgress;
+    options.progress_user_data = nullptr;
+    CHECK(ctune_bounce_to_wav(engine, &options, &result) ==
+          CTUNE_ERR_CANCELLED);
+    CHECK(!std::filesystem::exists(cancelled_path));
+
+    ctune_destroy(engine);
+    std::filesystem::remove_all(dir, ec);
+}

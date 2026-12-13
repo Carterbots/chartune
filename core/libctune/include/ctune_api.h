@@ -45,7 +45,14 @@ typedef enum {
     CTUNE_ERR_INVALID_SCENE = -2,
     CTUNE_ERR_ASSET_NOT_FOUND = -3,
     CTUNE_ERR_NOT_SUPPORTED = -4,
-    CTUNE_ERR_DEVICE = -5
+    CTUNE_ERR_DEVICE = -5,
+    /* .ctune package / offline bounce (see below). */
+    CTUNE_ERR_INVALID_PACKAGE = -6,    /* malformed ZIP, manifest or score */
+    CTUNE_ERR_CHECKSUM_MISMATCH = -7,  /* checksum.sha256 or ZIP CRC-32 */
+    CTUNE_ERR_UNSUPPORTED_PACKAGE = -8, /* encryption, ZIP64, codec, ... */
+    CTUNE_ERR_IO = -9,                 /* cannot read/write a local file */
+    CTUNE_ERR_CANCELLED = -10,         /* bounce cancelled by the host */
+    CTUNE_ERR_NO_SCENE = -11           /* bounce/reset before any load */
 } ctune_result_t;
 
 /* Environment snapshot pushed by the client every 100-500 ms.
@@ -122,6 +129,124 @@ void ctune_set_master_gain(ctune_engine_t* engine, float gain_linear);
 void ctune_get_sun_state(ctune_engine_t* engine, ctune_sun_state_t* out);
 void ctune_get_playback_state(ctune_engine_t* engine,
                               ctune_playback_state_t* out);
+
+/* Human-readable detail for the most recent failed call on this
+ * thread (package validation and bounce report the offending entry
+ * or file here). Copies at most capacity-1 chars plus a NUL into out
+ * and returns the full message length in chars, excluding the NUL.
+ * Returns 0 when there is no recorded error. */
+int32_t ctune_get_last_error(char* out, int32_t capacity);
+
+/* ---- .ctune package loading ----------------------------------------
+ * A .ctune file is a ZIP container (README 3.3) holding at its root:
+ *   manifest.json    work metadata, version, copyright, environment
+ *   score.json       route topology, triggers, music state machine
+ *   checksum.sha256  "<hex>  <path>" lines, one per packaged file
+ *   audio/...        .ogg/.wav stems referenced by score.json
+ *   cover.webp, map_snapshot/..., presets/...   (optional)
+ * A single wrapping top-level directory inside the ZIP is tolerated.
+ * Coordinates inside the package are WGS-84 only; a manifest or score
+ * declaring any other coord_system is rejected. Encrypted entries
+ * (including AES-256 paid packages) and ZIP64 archives return
+ * CTUNE_ERR_UNSUPPORTED_PACKAGE: the locked stack carries no crypto
+ * or ZIP dependency, so decryption happens before this API.
+ * checksum.sha256 is required and must cover at least manifest.json
+ * and score.json; every listed file is verified, as is every entry's
+ * ZIP CRC-32. Entry paths that are absolute, contain ".." or a
+ * backslash, or are symlinks are rejected (zip-slip guard). */
+
+typedef struct {
+    char id[64];             /* manifest id, e.g. "ct_98f2a1b4" */
+    char title[128];
+    char version[32];        /* package version from the manifest */
+    char schema_version[32]; /* score schema, e.g. "1.0.0" */
+    char author[128];
+    int32_t entry_count;             /* files in the ZIP */
+    int32_t audio_file_count;        /* files under audio/ */
+    int32_t has_cover;               /* cover.webp present */
+    int32_t checksum_verified;       /* 1 after checksum.sha256 passes */
+    int64_t total_uncompressed_bytes;
+    double total_distance_m; /* from score meta, 0 when undeclared */
+    double bpm;              /* from score meta */
+} ctune_package_info_t;
+
+/* Validate a .ctune package without loading or extracting it:
+ * ZIP structure, manifest, score and every checksum. out may be
+ * NULL when only the result code matters. Main thread only. */
+int32_t ctune_inspect_package(const char* package_path,
+                              ctune_package_info_t* out);
+
+/* Validate, extract into extract_dir (created if needed; same-named
+ * files are overwritten, nothing outside extract_dir is touched),
+ * then load score.json with the extracted audio/ directory as the
+ * asset dir. Replaces any previous scene like ctune_load_scene_json.
+ * Playback must be stopped. out may be NULL. */
+int32_t ctune_load_package(ctune_engine_t* engine,
+                           const char* package_path,
+                           const char* extract_dir,
+                           ctune_package_info_t* out);
+
+/* ---- Offline bounce -------------------------------------------------
+ * Replays a recorded playback event log through the loaded scene
+ * faster than real time and writes a WAV file (README 6.2, the
+ * "专属录音带" export). The engine's musical clock is reset first, so
+ * the bounce is deterministic for a given scene and event log; the
+ * engine is left at the end of the bounce afterwards. Playback must
+ * be stopped and a scene must be loaded. Events must be sorted by
+ * non-decreasing offset_ms. */
+
+typedef enum {
+    CTUNE_BOUNCE_EVENT_ENVIRONMENT = 1, /* env field is used */
+    CTUNE_BOUNCE_EVENT_PEER = 2,        /* peer_* fields are used */
+    CTUNE_BOUNCE_EVENT_MASTER_GAIN = 3  /* master_gain field is used */
+} ctune_bounce_event_type_t;
+
+typedef struct {
+    int64_t offset_ms; /* from bounce start, >= 0 */
+    int32_t type;      /* ctune_bounce_event_type_t */
+    ctune_env_state_t env;
+    double peer_lat_wgs84;
+    double peer_lng_wgs84;
+    int64_t peer_timestamp_utc_ms;
+    float master_gain; /* linear */
+} ctune_bounce_event_t;
+
+/* Progress callback, called on the bouncing thread roughly every
+ * 100 ms of rendered audio. Return 0 to continue, non-zero to cancel
+ * (the partial WAV file is then deleted). */
+typedef int32_t (*ctune_bounce_progress_fn)(void* user_data,
+                                            int64_t frames_done,
+                                            int64_t frames_total);
+
+typedef struct {
+    const char* output_wav_path;
+    int64_t duration_ms;    /* total bounce length, > 0 */
+    int32_t bits_per_sample; /* 16 or 24 (integer PCM), 32 (float) */
+    float master_gain;      /* initial linear gain; negative keeps the
+                               engine's current master gain */
+    int32_t fade_out_ms;    /* linear fade at the end, 0 = none */
+    const ctune_bounce_event_t* events; /* may be NULL if count is 0 */
+    int32_t event_count;
+    ctune_bounce_progress_fn progress; /* may be NULL */
+    void* progress_user_data;
+    const int32_t* cancel_flag; /* optional; non-zero cancels */
+} ctune_bounce_options_t;
+
+typedef struct {
+    int64_t frames_written;
+    int64_t duration_ms;
+    float peak_linear;      /* loudest sample before quantization */
+    int32_t clipped_samples; /* samples at or beyond +/-1.0 */
+} ctune_bounce_result_t;
+
+int32_t ctune_bounce_to_wav(ctune_engine_t* engine,
+                            const ctune_bounce_options_t* options,
+                            ctune_bounce_result_t* out);
+
+/* Reset the musical clock, trigger state and stem playheads to the
+ * start of the loaded scene without reloading it. Playback must be
+ * stopped. Returns CTUNE_ERR_NO_SCENE when nothing is loaded. */
+int32_t ctune_reset_playback(ctune_engine_t* engine);
 
 #ifdef __cplusplus
 }

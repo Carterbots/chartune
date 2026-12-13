@@ -1,9 +1,25 @@
 #include "ctune_api.h"
 
+#include <algorithm>
+#include <cstring>
 #include <memory>
+#include <string>
 
 #include "audio/audio_device.h"
+#include "audio/bounce.h"
+#include "scheduler/package.h"
 #include "scheduler/scheduler.h"
+
+namespace {
+/* Detail for the most recent failed call on this thread. Package and
+ * bounce failures name the offending entry or file here. */
+thread_local std::string last_error;
+
+int32_t fail(int32_t code, const std::string& message) {
+    last_error = message;
+    return code;
+}
+} // namespace
 
 struct ctune_engine_t {
     ctune::Scheduler scheduler;
@@ -87,6 +103,100 @@ void ctune_get_playback_state(ctune_engine_t* engine,
                               ctune_playback_state_t* out) {
     if (!engine || !out) return;
     engine->scheduler.playbackState(*out);
+}
+
+int32_t ctune_get_last_error(char* out, int32_t capacity) {
+    const int32_t length = static_cast<int32_t>(last_error.size());
+    if (out && capacity > 0) {
+        const size_t copy =
+            std::min(static_cast<size_t>(capacity - 1), last_error.size());
+        std::memcpy(out, last_error.data(), copy);
+        out[copy] = '\0';
+    }
+    return length;
+}
+
+int32_t ctune_inspect_package(const char* package_path,
+                              ctune_package_info_t* out) {
+    if (!package_path || package_path[0] == '\0') {
+        return fail(CTUNE_ERR_INVALID_ARGUMENT, "package_path is empty");
+    }
+    ctune::package::PackageInfo info;
+    std::string error;
+    const int32_t result =
+        ctune::package::inspectPackage(package_path, info, error);
+    if (result != CTUNE_OK) return fail(result, error);
+    last_error.clear();
+    if (out) ctune::package::fillPublicInfo(info, *out);
+    return CTUNE_OK;
+}
+
+int32_t ctune_load_package(ctune_engine_t* engine,
+                           const char* package_path,
+                           const char* extract_dir,
+                           ctune_package_info_t* out) {
+    if (!engine || !package_path || package_path[0] == '\0' ||
+        !extract_dir || extract_dir[0] == '\0') {
+        return fail(CTUNE_ERR_INVALID_ARGUMENT,
+                    "engine, package_path and extract_dir are required");
+    }
+    if (engine->running) {
+        return fail(CTUNE_ERR_INVALID_ARGUMENT,
+                    "stop playback before loading a .ctune package");
+    }
+    ctune::package::ExtractedPackage extracted;
+    std::string error;
+    int32_t result = ctune::package::extractPackage(
+        package_path, extract_dir, extracted, error);
+    if (result != CTUNE_OK) return fail(result, error);
+    result = engine->scheduler.loadScene(extracted.score_json,
+                                         extracted.asset_dir);
+    if (result != CTUNE_OK) {
+        return fail(result,
+                    "package extracted but its stems could not be "
+                    "decoded from " +
+                        extracted.asset_dir);
+    }
+    last_error.clear();
+    if (out) ctune::package::fillPublicInfo(extracted.info, *out);
+    return CTUNE_OK;
+}
+
+int32_t ctune_bounce_to_wav(ctune_engine_t* engine,
+                            const ctune_bounce_options_t* options,
+                            ctune_bounce_result_t* out) {
+    if (!engine || !options) {
+        return fail(CTUNE_ERR_INVALID_ARGUMENT,
+                    "engine and bounce options are required");
+    }
+    if (engine->running) {
+        return fail(CTUNE_ERR_INVALID_ARGUMENT,
+                    "stop playback before an offline bounce");
+    }
+    ctune_bounce_result_t result{};
+    std::string error;
+    const int32_t code =
+        ctune::bounceToWav(engine->scheduler, *options, result, error);
+    if (code != CTUNE_OK) return fail(code, error);
+    last_error.clear();
+    if (out) *out = result;
+    return CTUNE_OK;
+}
+
+int32_t ctune_reset_playback(ctune_engine_t* engine) {
+    if (!engine) {
+        return fail(CTUNE_ERR_INVALID_ARGUMENT, "engine is required");
+    }
+    if (engine->running) {
+        return fail(CTUNE_ERR_INVALID_ARGUMENT,
+                    "stop playback before resetting it");
+    }
+    const int32_t result = engine->scheduler.resetPlayback();
+    if (result != CTUNE_OK) {
+        return fail(result, "no scene is loaded");
+    }
+    last_error.clear();
+    return CTUNE_OK;
 }
 
 } // extern "C"
