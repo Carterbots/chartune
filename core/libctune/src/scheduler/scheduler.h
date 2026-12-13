@@ -1,0 +1,139 @@
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "ctune_api.h"
+#include "../astro/suncalc.h"
+#include "ring_buffer.h"
+#include "scene.h"
+#include "stem_source.h"
+
+namespace ctune {
+
+/* Adaptive-music scheduler: the heart of libctune.
+ *
+ * Threading contract:
+ *  - loadScene() runs on the main thread (allocates, decodes stems).
+ *  - updateEnvironment()/updatePeer() run on any thread and only push
+ *    into lock-free ring buffers.
+ *  - render() runs on the real-time audio thread: it drains the ring
+ *    buffers, advances the musical clock, evaluates zone/RTPC/
+ *    rendezvous triggers against preallocated state, and mixes stems.
+ *    It never allocates, locks, logs or touches the filesystem.
+ *
+ * Musical model (README 6.2): macro structure changes are quantized
+ * to the next beat/bar/phrase boundary (horizontal re-sequencing),
+ * micro emotion changes apply immediately through smoothed stem gains
+ * and reverb wet (vertical re-orchestration). Playback speed is never
+ * time-stretched; segments loop integer bars until the walker moves.
+ */
+class Scheduler {
+public:
+    Scheduler(int32_t sample_rate, int32_t channels);
+
+    /* Parse score.json and decode every referenced stem from
+     * asset_dir. Returns a ctune_result_t code. */
+    int32_t loadScene(const std::string& json_text,
+                      const std::string& asset_dir);
+
+    void updateEnvironment(const ctune_env_state_t& state);
+    void updatePeer(double lat_wgs84, double lng_wgs84,
+                    int64_t timestamp_utc_ms);
+    void setMasterGain(float gain_linear) {
+        master_gain_.store(gain_linear, std::memory_order_relaxed);
+    }
+
+    void render(float* interleaved_out, uint32_t frames);
+
+    astro::SunState sunState() const;
+    void playbackState(ctune_playback_state_t& out) const;
+
+private:
+    struct StemChannel {
+        std::unique_ptr<StemSource> source;
+        float gain = 0.0f;        /* current, audio thread only */
+        float gain_target = 0.0f; /* audio thread only */
+        float ramp_coeff = 0.0f;  /* per-sample one-pole coefficient */
+    };
+    struct EnvMessage {
+        ctune_env_state_t state;
+    };
+    struct PeerMessage {
+        double lat_wgs84;
+        double lng_wgs84;
+        int64_t timestamp_utc_ms;
+    };
+
+    void applyEnvironment(const ctune_env_state_t& state);
+    void evaluateTriggers();
+    void runActions(const std::vector<TriggerAction>& actions);
+    void requestSegment(const std::string& segment_id);
+    void switchSegment(const SceneSegment& segment, int32_t crossfade_ms);
+    void setStemGainDb(const std::string& stem, double db, int32_t ramp_ms);
+    void setStemGainLinear(StemChannel& channel, float linear,
+                           int32_t ramp_ms);
+    float rampCoeff(int32_t ramp_ms) const;
+    double peerDistanceMeters() const;
+    int64_t currentBar() const;
+    void publishIds(const char* segment_id, const char* node_id);
+
+    const int32_t sample_rate_;
+    const int32_t channels_;
+
+    Scene scene_;
+    bool scene_loaded_ = false;
+    std::unordered_map<std::string, StemChannel> stems_;
+
+    SpscRingBuffer<EnvMessage, 64> env_queue_;
+    SpscRingBuffer<PeerMessage, 64> peer_queue_;
+
+    /* Audio-thread state. */
+    ctune_env_state_t env_{};
+    bool has_env_ = false;
+    bool has_peer_ = false;
+    double peer_lat_ = 0.0;
+    double peer_lng_ = 0.0;
+    /* Fixed buffers: assigning std::string on the audio thread could
+     * allocate for ids longer than the small-string buffer. */
+    char current_segment_id_[64] = {};
+    char pending_segment_id_[64] = {};
+    int64_t pending_at_sample_ = -1; /* absolute sample of the switch */
+    int32_t pending_crossfade_ms_ = 150;
+    int64_t sample_position_ = 0;
+    double samples_per_beat_ = 0.0;
+    int64_t segment_start_bar_ = 0;
+    size_t pool_index_ = 0;
+    std::unordered_map<std::string, bool> zone_inside_;
+    std::unordered_map<std::string, bool> rendezvous_fired_;
+    float reverb_wet_ = 0.0f;
+    float reverb_wet_target_ = 0.0f;
+    float reverb_ramp_coeff_ = 0.0f;
+    std::vector<float> reverb_buffer_; /* feedback comb, preallocated */
+    size_t reverb_index_ = 0;
+
+    std::atomic<float> master_gain_{1.0f};
+    /* Published for UI queries; written on the audio thread at bar
+     * boundaries and on environment updates, read on the main thread. */
+    std::atomic<int64_t> published_bar_{0};
+    std::atomic<int32_t> published_beat_{0};
+    std::atomic<double> published_peer_distance_m_{-1.0};
+    std::atomic<double> published_nearest_distance_m_{0.0};
+    std::atomic<float> published_reverb_wet_{0.0f};
+    std::atomic<int32_t> published_sun_phase_{0};
+    /* Segment/node ids are published through fixed buffers guarded by
+     * a sequence counter so the UI never reads a torn string. */
+    mutable std::atomic<uint32_t> publish_seq_{0};
+    char published_segment_id_[64] = {};
+    char published_node_id_[64] = {};
+    std::atomic<double> sun_altitude_deg_{0.0};
+    std::atomic<double> sun_azimuth_deg_{0.0};
+    std::atomic<int64_t> sunrise_utc_ms_{0};
+    std::atomic<int64_t> sunset_utc_ms_{0};
+};
+
+} // namespace ctune
