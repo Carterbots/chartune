@@ -41,6 +41,7 @@ type config struct {
 	s3SecretAccessKey string
 	s3UsePathStyle    bool
 	cdnBaseURL        string
+	jwtSecret         string
 }
 
 func loadConfig() config {
@@ -61,6 +62,7 @@ func loadConfig() config {
 		s3SecretAccessKey: os.Getenv("S3_SECRET_ACCESS_KEY"),
 		s3UsePathStyle:    envBool("S3_USE_PATH_STYLE"),
 		cdnBaseURL:        os.Getenv("CDN_BASE_URL"),
+		jwtSecret:         os.Getenv("JWT_SECRET"),
 	}
 }
 
@@ -77,10 +79,11 @@ func envBool(key string) bool {
 }
 
 type apiServer struct {
-	geo     *geo.Store
-	weather *weather.Service
-	storage *storage.Service
-	logger  *slog.Logger
+	geo       *geo.Store
+	weather   *weather.Service
+	storage   *storage.Service
+	logger    *slog.Logger
+	jwtSecret string
 }
 
 func main() {
@@ -121,10 +124,14 @@ func main() {
 	}
 
 	server := &apiServer{
-		geo:     geoStore,
-		weather: weatherService,
-		storage: storageService,
-		logger:  logger,
+		geo:       geoStore,
+		weather:   weatherService,
+		storage:   storageService,
+		logger:    logger,
+		jwtSecret: cfg.jwtSecret,
+	}
+	if cfg.jwtSecret == "" {
+		logger.Warn("JWT_SECRET is not set; Echo/analytics endpoints will answer 503")
 	}
 	httpServer := &http.Server{
 		Addr:              cfg.addr,
@@ -173,6 +180,25 @@ func (s *apiServer) routes() http.Handler {
 		r.Post("/anchors", s.handleCreateAnchor)
 		r.Post("/storage/presign-put", s.handlePresignPut)
 		r.Get("/storage/download-url", s.handleDownloadURL)
+
+		// Authenticated Echo, walk-session and creator-analytics
+		// endpoints (Bearer HS256 JWT; see auth.go).
+		r.Group(func(r chi.Router) {
+			r.Use(s.requireAuth)
+			r.Post("/echoes/upload-url", s.handleEchoUploadURL)
+			r.Post("/echoes", s.handleCreateEcho)
+			r.Get("/scenes/{sceneID}/echoes", s.handleListSceneEchoes)
+			r.Post("/echoes/{echoID}/play", s.handlePlayEcho)
+			r.Post("/echoes/{echoID}/report", s.handleReportEcho)
+			r.Delete("/echoes/{echoID}", s.handleDeleteEcho)
+			r.Post("/echoes/{echoID}/feature", s.handleFeatureEcho)
+			r.Get("/moderation/echoes", s.handleListModerationEchoes)
+			r.Post("/moderation/echoes/{echoID}", s.handleModerateEcho)
+			r.Post("/walk-sessions", s.handleCreateWalkSession)
+			r.Post("/walk-sessions/{sessionID}/events", s.handleAddWalkEvents)
+			r.Post("/walk-sessions/{sessionID}/finish", s.handleFinishWalkSession)
+			r.Get("/creator/scenes/{sceneID}/analytics", s.handleSceneAnalytics)
+		})
 	})
 	return router
 }

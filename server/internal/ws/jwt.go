@@ -18,6 +18,12 @@ type Claims struct {
 	Subject   string `json:"sub"`
 	UserID    string `json:"user_id"`
 	RoomID    string `json:"room_id"`
+	// Role is the authorization role for REST endpoints:
+	// "" / "user" for listeners, "creator" for scene creators,
+	// "moderator" or "admin" for Echo moderation. Scene ownership
+	// is always checked against the database, never trusted from
+	// the token alone.
+	Role string `json:"role"`
 	IssuedAt  int64  `json:"iat"`
 	NotBefore int64  `json:"nbf"`
 	ExpiresAt int64  `json:"exp"`
