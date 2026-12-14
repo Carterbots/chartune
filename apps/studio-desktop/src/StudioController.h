@@ -53,6 +53,11 @@ class StudioController : public QObject {
                    playbackChanged)
     Q_PROPERTY(double sunAzimuthDeg READ sunAzimuthDeg NOTIFY playbackChanged)
     Q_PROPERTY(QString sunPhase READ sunPhase NOTIFY playbackChanged)
+    Q_PROPERTY(QVariantList lintIssues READ lintIssues NOTIFY lintChanged)
+    Q_PROPERTY(int lintErrorCount READ lintErrorCount NOTIFY lintChanged)
+    Q_PROPERTY(int lintWarningCount READ lintWarningCount NOTIFY lintChanged)
+    Q_PROPERTY(QString lastExportPath READ lastExportPath NOTIFY
+                   exportChanged)
 
 public:
     explicit StudioController(QObject* parent = nullptr);
@@ -89,6 +94,10 @@ public:
     double sunAltitudeDeg() const { return sun_altitude_deg_; }
     double sunAzimuthDeg() const { return sun_azimuth_deg_; }
     QString sunPhase() const { return sun_phase_; }
+    QVariantList lintIssues() const { return lint_issues_; }
+    int lintErrorCount() const { return lint_error_count_; }
+    int lintWarningCount() const { return lint_warning_count_; }
+    QString lastExportPath() const { return last_export_path_; }
 
     /* QML hands over the map item; it must implement MapAdapter. */
     Q_INVOKABLE void attachMap(QObject* map_item);
@@ -98,6 +107,11 @@ public:
     Q_INVOKABLE void resetWalker();
     Q_INVOKABLE void togglePlayback();
     Q_INVOKABLE void setMasterGain(double gain_linear);
+    /* Automatic health check (README 4.2): runs on openScore and on
+     * demand; returns true when there are no errors. */
+    Q_INVOKABLE bool runLint();
+    /* Lint-gated .ctune package export; see PackageExporter. */
+    Q_INVOKABLE bool exportPackage(const QUrl& file_url);
 
 signals:
     void scoreChanged();
@@ -105,6 +119,8 @@ signals:
     void simulationChanged();
     void statusChanged();
     void playbackChanged();
+    void lintChanged();
+    void exportChanged();
 
 private:
     struct RouteSample {
@@ -113,6 +129,8 @@ private:
     };
 
     void setStatus(const QString& status);
+    bool refreshLint();
+    void applyLintReport(const struct LintReport& report);
     void rebuildSegmentEstimates();
     void buildRoute(const QVector<MapNode>& nodes,
                     const QVector<QPair<QString, QString>>& edges);
@@ -160,4 +178,9 @@ private:
     double sun_altitude_deg_ = 0.0;
     double sun_azimuth_deg_ = 0.0;
     QString sun_phase_;
+
+    QVariantList lint_issues_;
+    int lint_error_count_ = 0;
+    int lint_warning_count_ = 0;
+    QString last_export_path_;
 };

@@ -28,6 +28,15 @@ ApplicationWindow {
         onAccepted: studio.openScore(selectedFile)
     }
 
+    FileDialog {
+        id: exportDialog
+        title: "导出 .ctune 空间乐谱包"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "ctune"
+        nameFilters: ["空间乐谱包 (*.ctune)"]
+        onAccepted: studio.exportPackage(selectedFile)
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -63,6 +72,16 @@ ApplicationWindow {
                     font.pixelSize: 13
                     elide: Text.ElideRight
                     Layout.maximumWidth: 520
+                }
+                Button {
+                    text: "自动体检"
+                    enabled: studio.sceneLoaded
+                    onClicked: studio.runLint()
+                }
+                Button {
+                    text: "导出 .ctune"
+                    enabled: studio.sceneLoaded
+                    onClicked: exportDialog.open()
                 }
                 Button {
                     text: "打开 score.json"
@@ -213,7 +232,7 @@ ApplicationWindow {
                     }
                     ListView {
                         Layout.fillWidth: true
-                        Layout.fillHeight: true
+                        Layout.preferredHeight: 120
                         clip: true
                         spacing: 6
                         model: studio.triggers
@@ -235,6 +254,63 @@ ApplicationWindow {
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
+                        }
+                    }
+
+                    RowLayout {
+                        Text {
+                            text: "自动体检"
+                            color: window.amber
+                            font.pixelSize: 16
+                            font.bold: true
+                        }
+                        Item { Layout.fillWidth: true }
+                        Text {
+                            text: studio.sceneLoaded
+                                  ? studio.lintErrorCount + " 错误 · "
+                                    + studio.lintWarningCount + " 警告"
+                                  : ""
+                            color: studio.lintErrorCount > 0
+                                   ? "#E36D6D" : window.cyan
+                            font.pixelSize: 12
+                        }
+                    }
+                    ListView {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        clip: true
+                        spacing: 6
+                        model: studio.lintIssues
+                        delegate: RowLayout {
+                            required property var modelData
+                            width: ListView.view.width
+                            spacing: 8
+                            Text {
+                                text: modelData.severity === "error" ? "✕"
+                                      : modelData.severity === "warning"
+                                        ? "!" : "i"
+                                color: modelData.severity === "error"
+                                       ? "#E36D6D"
+                                       : modelData.severity === "warning"
+                                         ? window.amber : window.rainBlue
+                                font.pixelSize: 13
+                                font.bold: true
+                            }
+                            Text {
+                                text: modelData.message
+                                color: window.textMain
+                                font.pixelSize: 12
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+                        }
+                        Text {
+                            anchors.centerIn: parent
+                            visible: studio.sceneLoaded
+                                     && studio.lintIssues.length === 0
+                            text: "体检通过，可导出 .ctune"
+                            color: window.cyan
+                            font.pixelSize: 12
                         }
                     }
                 }

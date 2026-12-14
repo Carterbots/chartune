@@ -24,6 +24,8 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../core/libctune
 qt_add_executable(chartune-studio
     src/main.cpp
     src/CanvasMapAdapter.cpp
+    src/PackageExporter.cpp
+    src/ScoreLint.cpp
     src/StudioController.cpp
 )
 

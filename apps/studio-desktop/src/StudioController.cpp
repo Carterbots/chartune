@@ -9,6 +9,9 @@
 #include <QJsonObject>
 #include <QtMath>
 
+#include "PackageExporter.h"
+#include "ScoreLint.h"
+
 namespace {
 
 double haversineMeters(GeoPoint a, GeoPoint b) {
@@ -235,7 +238,81 @@ bool StudioController::openScore(const QUrl& file_url) {
         for (const MapNode& node : map_nodes) map_->addNode(node);
     }
     resetWalker();
+    refreshLint();
     emit scoreChanged();
+    return true;
+}
+
+void StudioController::applyLintReport(const LintReport& report) {
+    lint_issues_.clear();
+    for (const LintIssue& issue : report.issues) {
+        QVariantMap row;
+        row["severity"] = ScoreLint::severityName(issue.severity);
+        row["code"] = issue.code;
+        row["subject"] = issue.subject;
+        row["message"] = issue.message;
+        lint_issues_.push_back(row);
+    }
+    lint_error_count_ = report.errorCount();
+    lint_warning_count_ = report.warningCount();
+    emit lintChanged();
+}
+
+bool StudioController::refreshLint() {
+    if (score_path_.isEmpty()) {
+        applyLintReport(LintReport{});
+        return false;
+    }
+    const LintReport report = ScoreLint::lintScoreFile(score_path_);
+    applyLintReport(report);
+    return !report.hasErrors();
+}
+
+bool StudioController::runLint() {
+    if (score_path_.isEmpty()) {
+        setStatus(QStringLiteral("先打开 score.json 再体检"));
+        return false;
+    }
+    const bool clean = refreshLint();
+    if (clean) {
+        setStatus(lint_warning_count_ > 0
+                      ? QStringLiteral("体检通过：0 错误，%1 个警告")
+                            .arg(lint_warning_count_)
+                      : QStringLiteral("体检通过：无错误无警告"));
+    } else {
+        setStatus(QStringLiteral("体检发现 %1 个错误、%2 个警告，"
+                                 "导出已被阻止")
+                      .arg(lint_error_count_)
+                      .arg(lint_warning_count_));
+    }
+    return clean;
+}
+
+bool StudioController::exportPackage(const QUrl& file_url) {
+    if (score_path_.isEmpty()) {
+        setStatus(QStringLiteral("先打开 score.json 再导出 .ctune"));
+        return false;
+    }
+    QString output_path = file_url.toLocalFile();
+    if (!output_path.endsWith(QStringLiteral(".ctune"),
+                              Qt::CaseInsensitive)) {
+        output_path += QStringLiteral(".ctune");
+    }
+    const ExportResult result =
+        PackageExporter::exportPackage(score_path_, output_path);
+    applyLintReport(result.lint);
+    if (!result.ok) {
+        setStatus(result.error);
+        return false;
+    }
+    last_export_path_ = result.package_path;
+    emit exportChanged();
+    setStatus(QStringLiteral("已导出 %1（%2 个文件，含 %3 条分轨，"
+                             "%4 KiB，已通过 libctune 校验）")
+                  .arg(QFileInfo(result.package_path).fileName())
+                  .arg(result.file_count)
+                  .arg(result.audio_file_count)
+                  .arg(result.package_bytes / 1024));
     return true;
 }
 
