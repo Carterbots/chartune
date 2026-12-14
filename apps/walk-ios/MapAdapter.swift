@@ -22,6 +22,22 @@ protocol MapAdapter: AnyObject {
     func mapView(nodes: [SceneNode],
                  userCoordinate: GeoCoordinate?,
                  peerCoordinate: GeoCoordinate?) -> AnyView
+    /// Same map with Echo markers (violet) at their WGS-84 spots;
+    /// display conversion stays inside the adapter.
+    func mapView(nodes: [SceneNode],
+                 echoes: [EchoItem],
+                 userCoordinate: GeoCoordinate?,
+                 peerCoordinate: GeoCoordinate?) -> AnyView
+}
+
+extension MapAdapter {
+    func mapView(nodes: [SceneNode],
+                 echoes: [EchoItem],
+                 userCoordinate: GeoCoordinate?,
+                 peerCoordinate: GeoCoordinate?) -> AnyView {
+        mapView(nodes: nodes, userCoordinate: userCoordinate,
+                peerCoordinate: peerCoordinate)
+    }
 }
 
 enum MapAdapterFactory {
@@ -117,9 +133,19 @@ final class AppleMapAdapter: MapAdapter {
     func mapView(nodes: [SceneNode],
                  userCoordinate: GeoCoordinate?,
                  peerCoordinate: GeoCoordinate?) -> AnyView {
+        mapView(nodes: nodes, echoes: [],
+                userCoordinate: userCoordinate,
+                peerCoordinate: peerCoordinate)
+    }
+
+    func mapView(nodes: [SceneNode],
+                 echoes: [EchoItem],
+                 userCoordinate: GeoCoordinate?,
+                 peerCoordinate: GeoCoordinate?) -> AnyView {
         AnyView(MapKitRouteView(
             adapter: self,
             nodes: nodes,
+            echoes: echoes,
             userCoordinate: userCoordinate,
             peerCoordinate: peerCoordinate))
     }
@@ -129,6 +155,7 @@ final class AppleMapAdapter: MapAdapter {
 private struct MapKitRouteView: UIViewRepresentable {
     let adapter: AppleMapAdapter
     let nodes: [SceneNode]
+    let echoes: [EchoItem]
     let userCoordinate: GeoCoordinate?
     let peerCoordinate: GeoCoordinate?
 
@@ -163,6 +190,16 @@ private struct MapKitRouteView: UIViewRepresentable {
             let polyline = MKPolyline(coordinates: displayPoints,
                                       count: displayPoints.count)
             mapView.addOverlay(polyline, level: .aboveRoads)
+        }
+        for echo in echoes {
+            guard let coordinate = echo.coordinate else { continue }
+            let display = adapter.displayCoordinate(forWGS84: coordinate)
+            let annotation = MKPointAnnotation()
+            annotation.coordinate = CLLocationCoordinate2D(
+                latitude: display.lat, longitude: display.lng)
+            annotation.title = echo.featured ? "精选回声" : "回声"
+            annotation.subtitle = echo.transcript
+            mapView.addAnnotation(annotation)
         }
         if let userCoordinate {
             let display = adapter.displayCoordinate(forWGS84: userCoordinate)
@@ -224,9 +261,18 @@ private struct MapKitRouteView: UIViewRepresentable {
                 ?? MKMarkerAnnotationView(annotation: annotation,
                                           reuseIdentifier: identifier)
             view.annotation = annotation
-            view.markerTintColor = annotation.title == "同伴"
-                ? UIColor(red: 0.392, green: 0.890, blue: 0.831, alpha: 1.0)
-                : UIColor(red: 0.961, green: 0.725, blue: 0.443, alpha: 1.0)
+            if annotation.title == "同伴" {
+                view.markerTintColor = UIColor(
+                    red: 0.392, green: 0.890, blue: 0.831, alpha: 1.0)
+            } else if annotation.title == "回声"
+                        || annotation.title == "精选回声" {
+                // 回声紫 #B39DDB (README 5.1).
+                view.markerTintColor = UIColor(
+                    red: 0.702, green: 0.616, blue: 0.859, alpha: 1.0)
+            } else {
+                view.markerTintColor = UIColor(
+                    red: 0.961, green: 0.725, blue: 0.443, alpha: 1.0)
+            }
             view.glyphImage = nil
             view.displayPriority = .required
             return view
@@ -254,7 +300,17 @@ final class MapLibreMapAdapter: MapAdapter {
     func mapView(nodes: [SceneNode],
                  userCoordinate: GeoCoordinate?,
                  peerCoordinate: GeoCoordinate?) -> AnyView {
+        mapView(nodes: nodes, echoes: [],
+                userCoordinate: userCoordinate,
+                peerCoordinate: peerCoordinate)
+    }
+
+    func mapView(nodes: [SceneNode],
+                 echoes: [EchoItem],
+                 userCoordinate: GeoCoordinate?,
+                 peerCoordinate: GeoCoordinate?) -> AnyView {
         AnyView(ProjectedRouteView(nodes: nodes,
+                                   echoes: echoes,
                                    userCoordinate: userCoordinate,
                                    peerCoordinate: peerCoordinate))
     }
@@ -264,6 +320,7 @@ final class MapLibreMapAdapter: MapAdapter {
 /// contour-like grid, amber route line and aurora peer marker.
 private struct ProjectedRouteView: View {
     let nodes: [SceneNode]
+    let echoes: [EchoItem]
     let userCoordinate: GeoCoordinate?
     let peerCoordinate: GeoCoordinate?
 
@@ -296,6 +353,24 @@ private struct ProjectedRouteView: View {
                 context.fill(Path(ellipseIn: rect),
                              with: .color(Color(red: 0.961, green: 0.725,
                                                 blue: 0.443)))
+            }
+            for echo in echoes {
+                guard let point = project(echo.coordinate, size: size)
+                else { continue }
+                // 回声紫 #B39DDB ring with a bright core.
+                let ring = CGRect(x: point.x - 8, y: point.y - 8,
+                                  width: 16, height: 16)
+                context.stroke(
+                    Path(ellipseIn: ring),
+                    with: .color(Color(red: 0.702, green: 0.616,
+                                       blue: 0.859).opacity(0.8)),
+                    lineWidth: 2)
+                let core = CGRect(x: point.x - 3, y: point.y - 3,
+                                  width: 6, height: 6)
+                context.fill(
+                    Path(ellipseIn: core),
+                    with: .color(Color(red: 0.702, green: 0.616,
+                                       blue: 0.859)))
             }
             if let user = project(userCoordinate, size: size) {
                 let rect = CGRect(x: user.x - 7, y: user.y - 7,
@@ -333,6 +408,7 @@ private struct ProjectedRouteView: View {
 
     private var allCoordinates: [GeoCoordinate] {
         var coordinates = nodes.map(\.coordinate)
+        coordinates += echoes.compactMap(\.coordinate)
         if let userCoordinate { coordinates.append(userCoordinate) }
         if let peerCoordinate { coordinates.append(peerCoordinate) }
         return coordinates

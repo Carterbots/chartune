@@ -34,6 +34,10 @@ final class WalkViewModel: ObservableObject {
 
     let locationManager = LocationManager()
     let syncClient: SyncClient
+    /// Echo recording / proximity playback / moderation state.
+    let echoController: EchoController
+    /// Light UGC「把这条路写成歌」flow.
+    let ugcViewModel: UGCViewModel
 
     private let config: AppConfig
     private let weatherClient: WeatherClient
@@ -51,8 +55,12 @@ final class WalkViewModel: ObservableObject {
         self.weatherClient = WeatherClient(baseURL: config.apiBaseURL)
         self.syncClient = SyncClient(baseURL: config.syncBaseURL,
                                      userId: config.userId)
+        self.echoController = EchoController(config: config)
+        self.ugcViewModel = UGCViewModel(
+            config: config, locationManager: locationManager)
         wireLocation()
         wireSync()
+        wireEcho()
     }
 
     // MARK: - Map
@@ -61,6 +69,47 @@ final class WalkViewModel: ObservableObject {
     /// mainland China, MapLibre/OSM (WGS-84) elsewhere. Business
     /// code passes WGS-84 in and out; conversion stays in the adapter.
     func currentMapAdapter() -> any MapAdapter { mapAdapter }
+
+    // MARK: - Echo wiring
+
+    private func wireEcho() {
+        echoController.onEngineDuck = { [weak self] gain in
+            self?.engine?.setMasterGain(gain)
+        }
+        echoController.isEngineRunning = { [weak self] in
+            self?.phase == .walking
+        }
+        echoController.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+    }
+
+    /// Start recording an Echo at the current spot. Allowed while
+    /// walking/paused and on the finish page (README: 完走后或在
+    /// 指定节点录制). Binds WGS-84 lat/lng, heading and the
+    /// nearest score node.
+    func beginEchoRecording() {
+        guard let scene = selectedScene,
+              let coordinate = userCoordinate
+                  ?? locationManager.lastSample?.coordinate
+        else {
+            errorMessage = "还没有定位，无法在此处留下回声"
+            return
+        }
+        let nearestNode = scene.nodes.min {
+            coordinate.distanceMeters(to: $0.coordinate)
+                < coordinate.distanceMeters(to: $1.coordinate)
+        }
+        let nodeId = nearestNode.flatMap { node in
+            coordinate.distanceMeters(to: node.coordinate) <= 100
+                ? node.id : nil
+        } ?? ""
+        echoController.startRecording(context: .init(
+            scene: scene, coordinate: coordinate,
+            headingDeg: Double(
+                locationManager.lastSample?.headingDeg ?? 0),
+            nodeId: nodeId))
+    }
 
     // MARK: - Discovery / preparation
 
@@ -77,6 +126,7 @@ final class WalkViewModel: ObservableObject {
 
     func backToDiscovery() {
         stopWalk(releaseEngine: true)
+        echoController.reset()
         selectedScene = nil
         phase = .discovering
         sortScenesByDistance()
@@ -118,6 +168,8 @@ final class WalkViewModel: ObservableObject {
         }
         startWeatherRefresh()
         startPlaybackPolling()
+        echoController.beginWalk(scene: scene,
+                                 coordinate: userCoordinate)
         if let sample = locationManager.lastSample {
             pushEnvironment(sample: sample)
         }
@@ -126,6 +178,7 @@ final class WalkViewModel: ObservableObject {
     func pauseWalk() {
         guard phase == .walking else { return }
         engine?.stop()
+        echoController.stopPlayback()
         phase = .paused
     }
 
@@ -147,6 +200,7 @@ final class WalkViewModel: ObservableObject {
 
     private func stopWalk(releaseEngine: Bool) {
         engine?.stop()
+        echoController.endWalk()
         if releaseEngine { engine = nil }
         syncClient.disconnect()
         weatherTask?.cancel()
@@ -189,6 +243,10 @@ final class WalkViewModel: ObservableObject {
         lastWalkCoordinate = sample.coordinate
         pushEnvironment(sample: sample)
         sendSyncState(sample: sample)
+        if phase == .walking {
+            echoController.updateProximity(
+                coordinate: sample.coordinate)
+        }
         checkFinish(sample: sample)
     }
 

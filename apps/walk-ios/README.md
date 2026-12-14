@@ -17,7 +17,16 @@ outside the MapKit encapsulation in `MapAdapter.swift`.
 | `LocationManager.swift` | CoreLocation background updates throttled to 250 ms WGS-84 samples |
 | `WeatherClient.swift` | `GET /api/v1/weather` against the chartune backend only; no third-party weather key in the client |
 | `SyncClient.swift` | `wss://<host>/ws/sync` peer_state send/receive, 20 s ping heartbeat, reconnect backoff |
-| `WalkViewModel.swift` | State machine: discovering → preparing → walking/paused → finished; wires location → engine → weather → sync |
+| `WalkViewModel.swift` | State machine: discovering → preparing → walking/paused → finished; wires location → engine → weather → sync → Echo |
+| `EchoModels.swift` | Echo wire models mirroring `server/cmd/api/echo.go`; proximity gain curve; local submission records |
+| `EchoClient.swift` | Authenticated Echo API (upload-url → presigned PUT → create, nearby list, play/report/delete) + generic storage presign for UGC drafts |
+| `EchoRecorder.swift` | AVAudioRecorder 3–10 s mono WAV takes; AVAudioSession coordination with libctune (`.playAndRecord` + engine master-gain duck) |
+| `EchoPlayer.swift` | CDN download into `Documents/echo-cache/`, AVAudioPlayer proximity playback with distance attenuation |
+| `EchoController.swift` | Nearby pull, walk-close triggering (40 m in / 70 m out hysteresis), recording/upload flow, moderation status persistence |
+| `EchoViews.swift` | Record/review/submit sheet, nearby + my Echoes list with moderation chips (回声紫 `#B39DDB`) |
+| `UGCModels.swift` | 「把这条路写成歌」templates, route marks, score.json draft generator (schema mirrors libctune's parser) |
+| `UGCViewModel.swift` | Track/endpoints route capture, emotion/voice/photo marks, virtual-walker audition, presigned submit, draft persistence |
+| `UGCViews.swift` | Four-step UGC flow UI |
 
 ## Xcode project setup
 
@@ -60,6 +69,13 @@ directory plus the bridging header, then:
    - `NSLocationWhenInUseUsageDescription` and
      `NSLocationAlwaysAndWhenInUseUsageDescription` — walking
      playback follows your position, including on the lock screen.
+   - `NSMicrophoneUsageDescription` — required for Echo recording
+     and UGC voice marks, e.g. "录制时空回声，把你的声音留在这条
+     路上，给未来的旅人听。" Without it the app crashes on the
+     first record tap.
+   - `NSPhotoLibraryUsageDescription` — only if the photo-mark
+     picker should also save; reading via PhotosPicker itself
+     needs no permission prompt.
    - `UIBackgroundModes`: `location` and `audio`.
    - `CHARTUNE_API_BASE_URL` (e.g. `https://api.chartune.app`),
      `CHARTUNE_SYNC_BASE_URL` (e.g. `wss://api.chartune.app`), and
@@ -80,3 +96,33 @@ directory plus the bridging header, then:
   rendering or picking points on MapKit in mainland China. A GCJ-02
   coordinate is never uploaded and never reaches the engine.
 - Timestamps are UTC Unix milliseconds (`*_ms`); distances are meters.
+
+## Echo 与轻量 UGC
+
+- **Echo 录制**：行走中或完走页点「录回声」，在当前位置录 3–10 秒
+  单声道 WAV（AVAudioRecorder 原生格式，服务端接受 wav/ogg）。
+  录音时音频会话切到 `.playAndRecord`，libctune 不停机、主增益
+  duck 到 0.12；回放时 duck 到 0.35；结束后恢复 `.playback`
+  （行走中）或停用会话（完走页）。上传走
+  `POST /api/v1/echoes/upload-url` → S3 预签名 PUT 直传 →
+  `POST /api/v1/echoes` 登记，音频不经 Go 服务器。公开回声进入
+  审核（pending），私密回声仅自己可见；审核状态保存在本地记录
+  并在「我的回声」展示，出现在附近列表后自动翻为已通过。
+- **Echo 回放**：`GET /api/v1/scenes/{sceneID}/echoes` 拉取附近
+  1 km 内的回声，地图上以回声紫标记；走近 40 m 自动播放，音量
+  随距离指数衰减（15 m 内全音量，70 m 外淡出停止，迟滞防抖），
+  每段回声每次行走最多自动播放一次，播放经
+  `POST /api/v1/echoes/{echoID}/play` 计数。
+- **鉴权与场景 id**：Echo 接口需要 Bearer JWT（登录流程注入
+  `AppConfig.authToken`）；`scene_id` 必须是服务器已登记的 UUID，
+  内置目录的 `ct_...` id 会被客户端提前拦下并提示。
+- **轻量 UGC**：发现页「把这条路写成歌」→ 选模板 → 走一遍录
+  轨迹（或选起终点直线）→ 沿途打情绪/语音/照片标记 → 自动编排
+  生成 `score.json` 草稿（节点间距约 150 m，标记成为命名节点，
+  中点设 Echo 槽）。草稿存 `Documents/ugc/<draft id>/`，可本地
+  试听（虚拟行人沿路线驱动 libctune，模板分轨需放在
+  `Documents/ctune/templates/<template id>/`，缺失会明确报错）。
+  提交走已有 `POST /api/v1/storage/presign-put` 把
+  `score.json` + `manifest.json` 直传到
+  `ugc/<user_id>/<draft id>/`；服务端尚无场景登记接口，提交
+  目前是对象存储里的草稿包 + CDN 分享链接。

@@ -49,6 +49,7 @@ struct ContentView: View {
 
 private struct DiscoveryView: View {
     @ObservedObject var viewModel: WalkViewModel
+    @State private var showsUGC = false
 
     var body: some View {
         ScrollView {
@@ -64,12 +65,51 @@ private struct DiscoveryView: View {
                                   from: viewModel.userCoordinate))
                         .onTapGesture { viewModel.select(scene: scene) }
                 }
+                ugcCard
                 if !viewModel.locationManager.isAuthorized {
                     authorizationNotice
                 }
             }
             .padding(20)
         }
+        .fullScreenCover(isPresented: $showsUGC) {
+            UGCView(viewModel: viewModel.ugcViewModel,
+                    mapAdapter: viewModel.currentMapAdapter(),
+                    userCoordinate: viewModel.userCoordinate)
+        }
+    }
+
+    private var ugcCard: some View {
+        Button {
+            showsUGC = true
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "music.note.house.fill")
+                    .font(.title2)
+                    .foregroundStyle(Color.echoViolet)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("把这条路写成歌")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Text("选个风格，走一遍你常走的路，生成只属于这条路的歌")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.65))
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .foregroundStyle(.white.opacity(0.4))
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.charcoalPanel)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16)
+                    .stroke(Color.echoViolet.opacity(0.45),
+                            lineWidth: 1))
+        }
+        .buttonStyle(.plain)
     }
 
     private var header: some View {
@@ -183,6 +223,7 @@ private struct PreparationView: View {
                 }
                 viewModel.currentMapAdapter().mapView(
                     nodes: scene.nodes,
+                    echoes: viewModel.echoController.nearbyEchoes,
                     userCoordinate: viewModel.userCoordinate,
                     peerCoordinate: nil)
                     .frame(height: 280)
@@ -288,6 +329,8 @@ private struct PreparationView: View {
 
 private struct WalkingView: View {
     @ObservedObject var viewModel: WalkViewModel
+    @State private var showsEchoRecord = false
+    @State private var showsEchoList = false
 
     var body: some View {
         VStack(spacing: 28) {
@@ -309,10 +352,58 @@ private struct WalkingView: View {
             if viewModel.selectedScene?.isDuo == true {
                 PeerRadar(peerDistanceM: viewModel.playback.peerDistanceM)
             }
+            echoBar
             Spacer()
             controls
         }
         .padding(24)
+        .sheet(isPresented: $showsEchoRecord) {
+            EchoRecordView(controller: viewModel.echoController)
+        }
+        .sheet(isPresented: $showsEchoList) {
+            EchoListView(controller: viewModel.echoController)
+        }
+    }
+
+    /// Echo entry points kept to two large targets: eyes-free
+    /// walking should not demand reading (README 5.2).
+    private var echoBar: some View {
+        VStack(spacing: 8) {
+            if viewModel.echoController.playingEchoId != nil {
+                Label("正在播放一段时空回声",
+                      systemImage: "waveform.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(Color.echoViolet)
+            } else if let nearest
+                        = viewModel.echoController.nearestEchoDistanceM {
+                Label("最近的回声在 \(formatDistance(nearest)) 外",
+                      systemImage: "waveform.circle")
+                    .font(.caption)
+                    .foregroundStyle(Color.echoViolet.opacity(0.85))
+            }
+            HStack(spacing: 16) {
+                Button {
+                    viewModel.beginEchoRecording()
+                    showsEchoRecord = true
+                } label: {
+                    Label("录回声", systemImage: "mic.circle.fill")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                }
+                .buttonStyle(.bordered)
+                .tint(Color.echoViolet)
+                Button {
+                    showsEchoList = true
+                } label: {
+                    Label("附近回声 \(viewModel.echoController.nearbyEchoes.count)",
+                          systemImage: "waveform.circle")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                }
+                .buttonStyle(.bordered)
+                .tint(Color.echoViolet)
+            }
+        }
     }
 
     private var segmentLabel: String {
@@ -452,6 +543,8 @@ private struct PeerRadar: View {
 
 private struct FinishedView: View {
     @ObservedObject var viewModel: WalkViewModel
+    @State private var showsEchoRecord = false
+    @State private var showsEchoList = false
 
     var body: some View {
         VStack(spacing: 24) {
@@ -481,6 +574,29 @@ private struct FinishedView: View {
             .background(Color.charcoalPanel)
             .clipShape(RoundedRectangle(cornerRadius: 16))
 
+            HStack(spacing: 16) {
+                Button {
+                    viewModel.beginEchoRecording()
+                    showsEchoRecord = true
+                } label: {
+                    Label("在此留一段回声",
+                          systemImage: "mic.circle.fill")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                }
+                .buttonStyle(.bordered)
+                .tint(Color.echoViolet)
+                Button {
+                    showsEchoList = true
+                } label: {
+                    Label("我的回声", systemImage: "waveform.circle")
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                }
+                .buttonStyle(.bordered)
+                .tint(Color.echoViolet)
+            }
+
             ShareLink(item: shareText) {
                 Label("分享这次演奏", systemImage: "square.and.arrow.up")
                     .frame(maxWidth: .infinity)
@@ -503,6 +619,12 @@ private struct FinishedView: View {
             Spacer()
         }
         .padding(24)
+        .sheet(isPresented: $showsEchoRecord) {
+            EchoRecordView(controller: viewModel.echoController)
+        }
+        .sheet(isPresented: $showsEchoList) {
+            EchoListView(controller: viewModel.echoController)
+        }
     }
 
     private var shareText: String {
