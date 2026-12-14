@@ -7,8 +7,11 @@
 //    OSM) are the locked map providers, both hidden behind MapAdapter.
 //  - OkHttp is the single minimal addition outside the locked stack:
 //    Android has no built-in WebSocket client API, and the sync protocol
-//    (SPEC 5.2) requires wss:// peer_state exchange. It is used only by
-//    SyncClient; weather/catalogue HTTP stays on HttpURLConnection.
+//    (SPEC 5.2) requires wss:// peer_state exchange. It serves
+//    SyncClient and the authenticated Echo/UGC HTTP clients
+//    (EchoClient.kt); weather/catalogue HTTP stays on
+//    HttpURLConnection. No other third-party library is used:
+//    recording is platform AudioRecord, playback MediaPlayer.
 plugins {
     id("com.android.application") version "8.7.3"
     id("org.jetbrains.kotlin.android") version "2.0.21"

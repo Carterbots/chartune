@@ -48,6 +48,10 @@ interface MapAdapter {
     fun moveCamera(centerWgs84: GeoPoint, zoom: Double)
     fun showRoute(routePointsWgs84: List<GeoPoint>, nodePointsWgs84: List<GeoPoint>)
     fun showUserLocation(pointWgs84: GeoPoint)
+
+    /** Echo markers (violet #B39DDB), WGS-84 in, converted inside
+     * the adapter like every other point. Default: no markers. */
+    fun showEchoes(echoPointsWgs84: List<GeoPoint>) = Unit
     /** Callback receives WGS-84, converted back inside the adapter. */
     fun setOnMapClickListener(listener: ((GeoPoint) -> Unit)?)
 }
@@ -138,6 +142,7 @@ internal object Gcj02 {
 
 private const val ROUTE_COLOR = 0xFFF5B971.toInt() // morning amber
 private const val USER_COLOR = 0xFF64E3D4.toInt() // aurora cyan
+private const val ECHO_COLOR = 0xFFB39DDB.toInt() // echo violet
 
 /** Mainland China adapter on the AMap 3D SDK. All GCJ-02 handling is
  * confined to this class. */
@@ -149,6 +154,7 @@ class AMapAdapter(
     private var aMap: AMap? = null
     private var routePolyline: Polyline? = null
     private val nodeMarkers = mutableListOf<Marker>()
+    private val echoMarkers = mutableListOf<Marker>()
     private var userMarker: Marker? = null
     private var clickListener: ((GeoPoint) -> Unit)? = null
 
@@ -193,6 +199,7 @@ class AMapAdapter(
         aMap = null
         routePolyline = null
         nodeMarkers.clear()
+        echoMarkers.clear()
         userMarker = null
     }
 
@@ -253,6 +260,24 @@ class AMapAdapter(
         }
     }
 
+    override fun showEchoes(echoPointsWgs84: List<GeoPoint>) {
+        val map = aMap ?: return
+        echoMarkers.forEach { it.remove() }
+        echoMarkers.clear()
+        echoPointsWgs84.forEach { point ->
+            map.addMarker(
+                MarkerOptions()
+                    .position(Gcj02.wgs84ToGcj02(point))
+                    .icon(
+                        BitmapDescriptorFactory.defaultMarker(
+                            BitmapDescriptorFactory.HUE_VIOLET
+                        )
+                    )
+                    .anchor(0.5f, 0.5f)
+            )?.let { echoMarkers += it }
+        }
+    }
+
     override fun setOnMapClickListener(listener: ((GeoPoint) -> Unit)?) {
         clickListener = listener
     }
@@ -268,6 +293,7 @@ class MapLibreMapAdapter(
     private var style: Style? = null
     private var pendingRoute: Pair<List<GeoPoint>, List<GeoPoint>>? = null
     private var pendingUser: GeoPoint? = null
+    private var pendingEchoes: List<GeoPoint> = emptyList()
     private var clickListener: ((GeoPoint) -> Unit)? = null
 
     init {
@@ -289,6 +315,7 @@ class MapLibreMapAdapter(
                 loadedStyle.addSource(GeoJsonSource(ROUTE_SOURCE_ID, EMPTY_LINE_GEOJSON))
                 loadedStyle.addSource(GeoJsonSource(NODE_SOURCE_ID, EMPTY_POINTS_GEOJSON))
                 loadedStyle.addSource(GeoJsonSource(USER_SOURCE_ID, EMPTY_POINTS_GEOJSON))
+                loadedStyle.addSource(GeoJsonSource(ECHO_SOURCE_ID, EMPTY_POINTS_GEOJSON))
                 loadedStyle.addLayer(
                     LineLayer(ROUTE_LAYER_ID, ROUTE_SOURCE_ID).withProperties(
                         PropertyFactory.lineColor(ROUTE_COLOR),
@@ -311,8 +338,17 @@ class MapLibreMapAdapter(
                         PropertyFactory.circleStrokeWidth(2f),
                     )
                 )
+                loadedStyle.addLayer(
+                    CircleLayer(ECHO_LAYER_ID, ECHO_SOURCE_ID).withProperties(
+                        PropertyFactory.circleColor(ECHO_COLOR),
+                        PropertyFactory.circleRadius(6f),
+                        PropertyFactory.circleStrokeColor(Color.WHITE),
+                        PropertyFactory.circleStrokeWidth(2f),
+                    )
+                )
                 pendingRoute?.let { (route, nodes) -> applyRoute(route, nodes) }
                 pendingUser?.let { applyUser(it) }
+                applyEchoes(pendingEchoes)
             }
         }
         return view
@@ -365,8 +401,19 @@ class MapLibreMapAdapter(
         if (style != null) applyUser(pointWgs84)
     }
 
+    override fun showEchoes(echoPointsWgs84: List<GeoPoint>) {
+        pendingEchoes = echoPointsWgs84
+        if (style != null) applyEchoes(echoPointsWgs84)
+    }
+
     override fun setOnMapClickListener(listener: ((GeoPoint) -> Unit)?) {
         clickListener = listener
+    }
+
+    private fun applyEchoes(points: List<GeoPoint>) {
+        val loadedStyle = style ?: return
+        (loadedStyle.getSource(ECHO_SOURCE_ID) as? GeoJsonSource)
+            ?.setGeoJson(pointsGeoJson(points))
     }
 
     private fun applyRoute(route: List<GeoPoint>, nodes: List<GeoPoint>) {
@@ -405,6 +452,8 @@ class MapLibreMapAdapter(
         const val ROUTE_LAYER_ID = "chartune-route-layer"
         const val NODE_LAYER_ID = "chartune-node-layer"
         const val USER_LAYER_ID = "chartune-user-layer"
+        const val ECHO_SOURCE_ID = "chartune-echo-source"
+        const val ECHO_LAYER_ID = "chartune-echo-layer"
         const val EMPTY_LINE_GEOJSON =
             """{"type":"Feature","geometry":{"type":"LineString","coordinates":[]},"properties":{}}"""
         const val EMPTY_POINTS_GEOJSON =

@@ -35,6 +35,8 @@ data class WalkUiState(
     val syncConnected: Boolean = false,
     val roomId: String = "",
     val userId: String = "",
+    /** Backend JWT for Echo/UGC; held in memory only. */
+    val authToken: String = "",
     val walkStartedAtUtcMs: Long = 0L,
     val walkFinishedAtUtcMs: Long = 0L,
     val walkedDistanceM: Double = 0.0,
@@ -69,6 +71,25 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         },
     )
 
+    /**
+     * Echo (record/playback/moderation) and light UGC, wired to the
+     * same location feed and engine as the walk. Ducking goes
+     * through the engine master gain: 0.12 while recording, 0.35
+     * while an Echo plays, 1.0 otherwise (see EchoController).
+     */
+    val echoController = EchoController(
+        context = appContext,
+        authTokenProvider = { _uiState.value.authToken },
+        userIdProvider = { _uiState.value.userId },
+    )
+
+    val ugcViewModel = UGCViewModel(
+        context = appContext,
+        authTokenProvider = { _uiState.value.authToken },
+        userIdProvider = { _uiState.value.userId },
+        engineSampleRate = deviceSampleRate(),
+    )
+
     private val _uiState = MutableStateFlow(
         WalkUiState(hasLocationPermission = locationTracker.hasPermission())
     )
@@ -82,6 +103,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     private var playbackPollJob: Job? = null
 
     init {
+        echoController.onEngineDuck = { gain -> engine.setMasterGain(gain) }
         if (locationTracker.hasPermission()) startLocation()
     }
 
@@ -111,6 +133,33 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(userId = userId) }
     }
 
+    fun setAuthToken(token: String) {
+        _uiState.update { it.copy(authToken = token) }
+    }
+
+    /**
+     * Begin an Echo take at the walker's current spot, bound to
+     * the selected scene, heading and nearest score node. The UI
+     * requests RECORD_AUDIO first; EchoRecorder double-checks.
+     */
+    fun beginEchoRecording() {
+        val state = _uiState.value
+        val scene = state.selectedScene
+        val point = state.location
+        if (scene == null || point == null) {
+            setError("需要先选一部作品并获得定位，才能留下回声")
+            return
+        }
+        echoController.startRecording(
+            EchoController.RecordContext(
+                scene = scene,
+                point = point,
+                headingDeg = state.headingDeg.toDouble(),
+                nodeId = state.playback?.nearestNodeId.orEmpty(),
+            )
+        )
+    }
+
     fun selectScene(scene: SceneSummary) {
         _uiState.update {
             it.copy(selectedScene = scene, screen = WalkScreen.PREPARE, errorMessage = null)
@@ -118,6 +167,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun backToDiscover() {
+        echoController.reset()
         _uiState.update { it.copy(screen = WalkScreen.DISCOVER, errorMessage = null) }
     }
 
@@ -137,6 +187,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             setError("双人模式需要房间口令和你的用户 ID")
             return
         }
+        setAuthToken(token)
         runCatching { syncClient.connect(state.roomId, token) }
             .onFailure { setError("同步连接失败：${it.message}") }
     }
@@ -179,12 +230,14 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                         errorMessage = null,
                     )
                 }
+                echoController.beginWalk(scene, lastFix?.point)
                 startPlaybackPolling()
             }.onFailure { setError(it.message ?: "出发失败") }
         }
     }
 
     fun finishWalk() {
+        echoController.endWalk()
         engine.stop()
         playbackPollJob?.cancel()
         playbackPollJob = null
@@ -205,6 +258,8 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         locationTracker.stop()
         syncClient.disconnect()
         playbackPollJob?.cancel()
+        echoController.reset()
+        ugcViewModel.close()
         engine.stop()
         engine.close()
         super.onCleared()
@@ -235,6 +290,10 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         pushEnvironment(fix)
+        if (state.screen == WalkScreen.WALKING) {
+            echoController.updateProximity(fix.point)
+        }
+        ugcViewModel.onLocationFix(fix)
         maybeSendPeerState(fix)
         refreshWeather(fix.point, force = false)
         if (catalogueFetchedFor == null) fetchCatalogue(fix.point)

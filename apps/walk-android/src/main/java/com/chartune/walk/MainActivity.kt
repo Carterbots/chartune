@@ -74,14 +74,15 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 
 // Visual identity (README 5.1): abyss black, slate, morning amber,
 // aurora cyan. Audio-first: the walking screen stays near-empty.
-private val AbyssBlack = Color(0xFF0B0D12)
-private val SlatePanel = Color(0xFF141821)
-private val ContourLine = Color(0xFF232A38)
-private val MorningAmber = Color(0xFFF5B971)
-private val AuroraCyan = Color(0xFF64E3D4)
-private val RainBlue = Color(0xFF5B8DEF)
-private val TextPrimary = Color(0xFFF2EFE9)
-private val TextMuted = Color(0xFF9AA3B2)
+internal val AbyssBlack = Color(0xFF0B0D12)
+internal val SlatePanel = Color(0xFF141821)
+internal val ContourLine = Color(0xFF232A38)
+internal val MorningAmber = Color(0xFFF5B971)
+internal val AuroraCyan = Color(0xFF64E3D4)
+internal val RainBlue = Color(0xFF5B8DEF)
+internal val TextPrimary = Color(0xFFF2EFE9)
+internal val TextMuted = Color(0xFF9AA3B2)
+internal val EchoViolet = Color(0xFFB39DDB) // echo violet
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -114,10 +115,37 @@ private enum class SceneFilter(val label: String) {
     ACCESSIBLE("无障碍"),
 }
 
+private enum class Overlay { NONE, UGC, ECHO_RECORD, ECHO_LIST }
+
 @Composable
 private fun WalkApp(viewModel: WalkViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsState()
+    val echoState by viewModel.echoController.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
+    var overlay by remember { mutableStateOf(Overlay.NONE) }
+    var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingMicAction
+        pendingMicAction = null
+        if (granted) {
+            action?.invoke()
+        }
+    }
+    val requestMicThen: (() -> Unit) -> Unit = { action ->
+        if (viewModel.echoController.recorder.hasPermission()) {
+            action()
+        } else {
+            pendingMicAction = action
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    val startEchoRecording: () -> Unit = {
+        overlay = Overlay.ECHO_RECORD
+        requestMicThen { viewModel.beginEchoRecording() }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -156,17 +184,70 @@ private fun WalkApp(viewModel: WalkViewModel = viewModel()) {
                 .background(AbyssBlack)
         ) {
             when (state.screen) {
-                WalkScreen.DISCOVER -> DiscoverScreen(state, viewModel)
-                WalkScreen.PREPARE -> PrepareScreen(state, viewModel)
-                WalkScreen.WALKING -> WalkingScreen(state, viewModel)
-                WalkScreen.FINISHED -> FinishedScreen(state, viewModel)
+                WalkScreen.DISCOVER -> DiscoverScreen(
+                    state = state,
+                    viewModel = viewModel,
+                    onOpenUgc = { overlay = Overlay.UGC },
+                )
+                WalkScreen.PREPARE -> PrepareScreen(
+                    state = state,
+                    viewModel = viewModel,
+                    echoPoints = echoState.nearbyEchoes
+                        .mapNotNull { it.point },
+                )
+                WalkScreen.WALKING -> WalkingScreen(
+                    state = state,
+                    viewModel = viewModel,
+                    echoState = echoState,
+                    onRecordEcho = startEchoRecording,
+                    onOpenEchoList = { overlay = Overlay.ECHO_LIST },
+                )
+                WalkScreen.FINISHED -> FinishedScreen(
+                    state = state,
+                    viewModel = viewModel,
+                    onRecordEcho = startEchoRecording,
+                    onOpenEchoList = { overlay = Overlay.ECHO_LIST },
+                )
+            }
+            when (overlay) {
+                Overlay.NONE -> Unit
+                Overlay.UGC -> UgcOverlay(
+                    viewModel = viewModel.ugcViewModel,
+                    onStartVoiceMark = {
+                        requestMicThen {
+                            viewModel.ugcViewModel.startVoiceMark()
+                        }
+                    },
+                    draftMap = { nodePoints ->
+                        MapPanel(
+                            state = state,
+                            scene = null,
+                            modifier = Modifier.height(200.dp),
+                            routePoints = nodePoints,
+                        )
+                    },
+                    onClose = { overlay = Overlay.NONE },
+                )
+                Overlay.ECHO_RECORD -> EchoRecordOverlay(
+                    controller = viewModel.echoController,
+                    onStartRecording = startEchoRecording,
+                    onClose = { overlay = Overlay.NONE },
+                )
+                Overlay.ECHO_LIST -> EchoListOverlay(
+                    controller = viewModel.echoController,
+                    onClose = { overlay = Overlay.NONE },
+                )
             }
         }
     }
 }
 
 @Composable
-private fun DiscoverScreen(state: WalkUiState, viewModel: WalkViewModel) {
+private fun DiscoverScreen(
+    state: WalkUiState,
+    viewModel: WalkViewModel,
+    onOpenUgc: () -> Unit,
+) {
     var filter by remember { mutableStateOf(SceneFilter.ALL) }
     val visibleScenes = state.catalogue.filter { scene ->
         when (filter) {
@@ -206,6 +287,28 @@ private fun DiscoverScreen(state: WalkUiState, viewModel: WalkViewModel) {
                     Spacer(Modifier.size(8.dp))
                     Text(
                         "同意高德地图隐私政策后显示地图",
+                        color = TextMuted,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenUgc),
+                colors = CardDefaults.cardColors(containerColor = SlatePanel),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        "把这条路写成歌",
+                        color = EchoViolet,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "选个风格，走一遍，沿途打点，生成只属于这条路的歌",
                         color = TextMuted,
                         fontSize = 13.sp,
                     )
@@ -297,9 +400,15 @@ private fun SceneCard(scene: SceneSummary, userLocation: GeoPoint?, onClick: () 
 }
 
 @Composable
-private fun PrepareScreen(state: WalkUiState, viewModel: WalkViewModel) {
+private fun PrepareScreen(
+    state: WalkUiState,
+    viewModel: WalkViewModel,
+    echoPoints: List<GeoPoint>,
+) {
     val scene = state.selectedScene ?: return
-    var token by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf(state.authToken) }
+    // The same backend JWT authorizes Echo/UGC uploads.
+    LaunchedEffect(token) { viewModel.setAuthToken(token) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -309,7 +418,12 @@ private fun PrepareScreen(state: WalkUiState, viewModel: WalkViewModel) {
         Text(scene.title, color = TextPrimary, fontSize = 26.sp, fontWeight = FontWeight.Bold)
         Text(scene.artist, color = MorningAmber, fontSize = 15.sp)
         Spacer(Modifier.height(14.dp))
-        MapPanel(state = state, scene = scene, modifier = Modifier.height(260.dp))
+        MapPanel(
+            state = state,
+            scene = scene,
+            modifier = Modifier.height(260.dp),
+            echoPoints = echoPoints,
+        )
         Spacer(Modifier.height(14.dp))
         Text(
             "全长 ${formatDistance(scene.lengthM)} · ${scene.playersMin}-${scene.playersMax} 人" +
@@ -407,7 +521,13 @@ private fun PrepareScreen(state: WalkUiState, viewModel: WalkViewModel) {
 }
 
 @Composable
-private fun WalkingScreen(state: WalkUiState, viewModel: WalkViewModel) {
+private fun WalkingScreen(
+    state: WalkUiState,
+    viewModel: WalkViewModel,
+    echoState: EchoController.EchoUiState,
+    onRecordEcho: () -> Unit,
+    onOpenEchoList: () -> Unit,
+) {
     val scene = state.selectedScene
     val transition = rememberInfiniteTransition(label = "breathing")
     val scale by transition.animateFloat(
@@ -473,15 +593,44 @@ private fun WalkingScreen(state: WalkUiState, viewModel: WalkViewModel) {
                 fontSize = 14.sp,
             )
         }
+        echoState.nearestEchoDistanceM?.let { distanceM ->
+            Text(
+                "最近的回声在 ${formatDistance(distanceM)} 外",
+                color = EchoViolet,
+                fontSize = 14.sp,
+            )
+        }
+        echoState.statusMessage?.let { status ->
+            Text(status, color = EchoViolet, fontSize = 14.sp)
+        }
         Spacer(Modifier.height(16.dp))
         Text("请收起手机，把眼睛留给风景", color = TextMuted, fontSize = 15.sp)
-        Spacer(Modifier.height(40.dp))
+        Spacer(Modifier.height(28.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(
+                onClick = onRecordEcho,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = EchoViolet,
+                    contentColor = AbyssBlack,
+                ),
+                shape = RoundedCornerShape(16.dp),
+            ) { Text("录回声", fontWeight = FontWeight.Bold) }
+            OutlinedButton(onClick = onOpenEchoList) {
+                Text("附近回声 ${echoState.nearbyEchoes.size}")
+            }
+        }
+        Spacer(Modifier.height(16.dp))
         OutlinedButton(onClick = viewModel::finishWalk) { Text("结束这次行走") }
     }
 }
 
 @Composable
-private fun FinishedScreen(state: WalkUiState, viewModel: WalkViewModel) {
+private fun FinishedScreen(
+    state: WalkUiState,
+    viewModel: WalkViewModel,
+    onRecordEcho: () -> Unit,
+    onOpenEchoList: () -> Unit,
+) {
     val elapsedMs = if (state.walkFinishedAtUtcMs > state.walkStartedAtUtcMs) {
         state.walkFinishedAtUtcMs - state.walkStartedAtUtcMs
     } else {
@@ -511,7 +660,19 @@ private fun FinishedScreen(state: WalkUiState, viewModel: WalkViewModel) {
             color = TextMuted,
             fontSize = 14.sp,
         )
-        Spacer(Modifier.height(32.dp))
+        Spacer(Modifier.height(24.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(
+                onClick = onRecordEcho,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = EchoViolet,
+                    contentColor = AbyssBlack,
+                ),
+                shape = RoundedCornerShape(16.dp),
+            ) { Text("在此留一段回声", fontWeight = FontWeight.Bold) }
+            OutlinedButton(onClick = onOpenEchoList) { Text("我的回声") }
+        }
+        Spacer(Modifier.height(16.dp))
         Button(
             onClick = viewModel::backToDiscover,
             colors = ButtonDefaults.buttonColors(
@@ -528,7 +689,13 @@ private fun FinishedScreen(state: WalkUiState, viewModel: WalkViewModel) {
  * all coordinates handed to it are WGS-84.
  */
 @Composable
-private fun MapPanel(state: WalkUiState, scene: SceneSummary?, modifier: Modifier = Modifier) {
+private fun MapPanel(
+    state: WalkUiState,
+    scene: SceneSummary?,
+    modifier: Modifier = Modifier,
+    echoPoints: List<GeoPoint> = emptyList(),
+    routePoints: List<GeoPoint>? = null,
+) {
     val context = LocalContext.current
     val needsConsent = state.region == Region.CN && !state.mapPrivacyConsented
     Box(
@@ -567,14 +734,22 @@ private fun MapPanel(state: WalkUiState, scene: SceneSummary?, modifier: Modifie
             factory = { ctx -> adapter.createMapView(ctx) },
             modifier = Modifier.fillMaxSize(),
         )
-        LaunchedEffect(adapter, scene, state.location) {
-            if (scene != null) {
+        LaunchedEffect(adapter, scene, state.location, echoPoints, routePoints) {
+            if (routePoints != null) {
+                adapter.showRoute(routePoints, routePoints)
+                routePoints.firstOrNull()?.let { start ->
+                    adapter.moveCamera(start, 15.0)
+                }
+            } else if (scene != null) {
                 adapter.showRoute(scene.routePoints, scene.routePoints)
                 adapter.moveCamera(scene.startPoint, 15.0)
             }
+            adapter.showEchoes(echoPoints)
             state.location?.let { location ->
                 adapter.showUserLocation(location)
-                if (scene == null) adapter.moveCamera(location, 14.0)
+                if (scene == null && routePoints == null) {
+                    adapter.moveCamera(location, 14.0)
+                }
             }
         }
     }
@@ -597,7 +772,7 @@ private fun textFieldColors() = OutlinedTextFieldDefaults.colors(
     unfocusedTextColor = TextPrimary,
 )
 
-private fun formatDistance(meters: Double): String =
+internal fun formatDistance(meters: Double): String =
     if (meters >= 1000.0) "%.2f km".format(meters / 1000.0)
     else "${meters.toInt()} m"
 
