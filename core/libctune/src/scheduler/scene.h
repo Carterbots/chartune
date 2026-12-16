@@ -82,6 +82,8 @@ struct EchoSlot {
 struct Scene {
     std::string id;
     std::string title;
+    std::string schema_version;
+    std::string coord_system;
     std::string mode; /* site_specific / relocatable / distributed */
     double total_distance_m = 0.0;
     double bpm = 120.0;

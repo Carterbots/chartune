@@ -69,6 +69,24 @@ std::string deflateFixed(const std::string& input) {
     return out;
 }
 
+/* zlib 1.3 raw DEFLATE (wbits=-15) of 4096 'a' bytes: one dynamic
+ * Huffman block using a length/distance back-reference. */
+const char* kDynamicDeflateHex =
+    "edc1010d000000c2a0acef5fc21e0e28000000e0dd00";
+
+std::string hexToBytes(const std::string& hex) {
+    auto nibble = [](char c) {
+        return c >= '0' && c <= '9' ? c - '0' : c - 'a' + 10;
+    };
+    std::string out;
+    out.reserve(hex.size() / 2);
+    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+        out.push_back(static_cast<char>((nibble(hex[i]) << 4) |
+                                        nibble(hex[i + 1])));
+    }
+    return out;
+}
+
 std::string buildZip(const std::vector<TestEntry>& entries) {
     std::string zip;
     std::string central;
@@ -219,6 +237,33 @@ void run_package_tests() {
     CHECK(ctune_inspect_package(deflated_path.string().c_str(), &info) ==
           CTUNE_OK);
 
+    /* Dynamic Huffman with a back-reference (SPEC 5.6). */
+    {
+        const std::string repeated(4096, 'a');
+        const std::string audio = "not really ogg, never decoded in tests";
+        const std::string checksums =
+            ctune::package::sha256Hex(kManifest) +
+            "  manifest.json\n" +
+            ctune::package::sha256Hex(kScore) + "  score.json\n" +
+            ctune::package::sha256Hex(audio) +
+            "  audio/piano_a.ogg\n" +
+            ctune::package::sha256Hex(repeated) +
+            "  audio/dynamic.ogg\n";
+        std::vector<TestEntry> dynamic = {
+            {"manifest.json", kManifest, 0, ""},
+            {"score.json", kScore, 0, ""},
+            {"checksum.sha256", checksums, 0, ""},
+            {"audio/piano_a.ogg", audio, 0, ""},
+            {"audio/dynamic.ogg", repeated, 8,
+             hexToBytes(kDynamicDeflateHex)},
+        };
+        const std::filesystem::path dynamic_path = dir / "dynamic.ctune";
+        writeFile(dynamic_path, buildZip(dynamic));
+        CHECK(ctune_inspect_package(dynamic_path.string().c_str(), &info) ==
+              CTUNE_OK);
+        CHECK(info.entry_count == 5);
+    }
+
     /* A wrong digest in checksum.sha256 is a checksum mismatch. */
     const std::filesystem::path corrupt_path = dir / "corrupt.ctune";
     writeFile(corrupt_path, buildZip(packageEntries(false, true)));
@@ -227,6 +272,17 @@ void run_package_tests() {
     char error_text[256] = {};
     CHECK(ctune_get_last_error(error_text, sizeof(error_text)) > 0);
     CHECK(std::string(error_text).find("score.json") != std::string::npos);
+
+    /* Extraction stops at the bad digest before writing that entry. */
+    {
+        ctune::package::ExtractedPackage bad;
+        std::string bad_error;
+        const std::filesystem::path bad_dir = dir / "bad_extracted";
+        CHECK(ctune::package::extractPackage(
+                  corrupt_path.string(), bad_dir.string(), bad,
+                  bad_error) == CTUNE_ERR_CHECKSUM_MISMATCH);
+        CHECK(!std::filesystem::exists(bad_dir / "score.json"));
+    }
 
     /* Zip-slip entries are rejected before anything is extracted. */
     std::vector<TestEntry> evil = packageEntries(false, false);
@@ -254,6 +310,18 @@ void run_package_tests() {
           CTUNE_OK);
     CHECK(std::filesystem::exists(extract_dir / "audio" / "piano_a.ogg"));
     CHECK(ctune_reset_playback(engine) == CTUNE_OK);
+
+    /* The package reader hands the engine its already-parsed score. */
+    {
+        ctune::package::ExtractedPackage probed;
+        std::string probe_error;
+        const std::filesystem::path probe_dir = dir / "probed";
+        CHECK(ctune::package::extractPackage(
+                  package_path.string(), probe_dir.string(), probed,
+                  probe_error) == CTUNE_OK);
+        CHECK(probed.scene.segments.size() == 1);
+        CHECK(probed.scene.bpm == 108.0);
+    }
 
     ctune_bounce_event_t events[2]{};
     events[0].offset_ms = 0;

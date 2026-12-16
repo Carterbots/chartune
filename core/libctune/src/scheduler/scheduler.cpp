@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 #include "geo.h"
 
@@ -43,6 +44,13 @@ int32_t Scheduler::loadScene(const std::string& json_text,
     Scene scene;
     std::string error;
     if (!parseSceneJson(json_text, scene, error)) {
+        return CTUNE_ERR_INVALID_SCENE;
+    }
+    return loadScene(std::move(scene), asset_dir);
+}
+
+int32_t Scheduler::loadScene(Scene scene, const std::string& asset_dir) {
+    if (scene.segments.empty()) {
         return CTUNE_ERR_INVALID_SCENE;
     }
     std::unordered_map<std::string, StemChannel> stems;

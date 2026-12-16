@@ -7,6 +7,7 @@
 #include <fstream>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "json.h"
 #include "scene.h"
@@ -370,7 +371,9 @@ bool inflate(const uint8_t* data, size_t size, size_t expected_size,
                           literal_lengths.begin() + 256, 9);
                 std::fill(literal_lengths.begin() + 256,
                           literal_lengths.begin() + 280, 7);
-                std::vector<uint8_t> distance_lengths(30, 5);
+                /* Fixed distance codes are 5-bit symbols 0..31; 30 and
+                 * 31 are unused but still part of the complete tree. */
+                std::vector<uint8_t> distance_lengths(32, 5);
                 if (!literals.build(literal_lengths) ||
                     !distances.build(distance_lengths)) {
                     return false;
@@ -473,6 +476,7 @@ struct Archive {
     std::string prefix;            /* wrapping folder, "" or "name/" */
     PackageInfo info;
     std::string score_json;
+    Scene scene;
     std::unordered_map<std::string, std::string> checksums;
 
     const ZipEntry* find(const std::string& logical) const {
@@ -685,9 +689,17 @@ int32_t readArchive(const std::string& package_path, Archive& archive,
     return CTUNE_OK;
 }
 
-/* Decompress one entry and verify its CRC-32. */
+/* One entry's uncompressed bytes. Stored entries point into the
+ * archive buffer; DEFLATE output lives in owned. */
+struct EntryData {
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+    std::vector<uint8_t> owned;
+};
+
+/* Locate one entry's payload and verify its CRC-32. */
 int32_t readEntry(const Archive& archive, const ZipEntry& entry,
-                  std::vector<uint8_t>& out, std::string& error) {
+                  EntryData& out, std::string& error) {
     const uint8_t* data = archive.bytes.data();
     const size_t size = archive.bytes.size();
     const size_t local = static_cast<size_t>(entry.local_offset);
@@ -727,12 +739,16 @@ int32_t readEntry(const Archive& archive, const ZipEntry& entry,
             error = "stored entry size mismatch: " + entry.name;
             return CTUNE_ERR_INVALID_PACKAGE;
         }
-        out.assign(compressed, compressed + compressed_size);
-    } else if (!inflate(compressed, compressed_size, expected, out)) {
+        out.data = compressed;
+        out.size = compressed_size;
+    } else if (!inflate(compressed, compressed_size, expected, out.owned)) {
         error = "DEFLATE stream is corrupt: " + entry.name;
         return CTUNE_ERR_INVALID_PACKAGE;
+    } else {
+        out.data = out.owned.data();
+        out.size = out.owned.size();
     }
-    if (crc32Update(0, out.data(), out.size()) != entry.crc) {
+    if (crc32Update(0, out.data, out.size) != entry.crc) {
         error = "CRC-32 mismatch: " + entry.logical;
         return CTUNE_ERR_CHECKSUM_MISMATCH;
     }
@@ -750,10 +766,13 @@ int32_t readTextEntry(const Archive& archive, const std::string& logical,
         error = logical + " is implausibly large";
         return CTUNE_ERR_INVALID_PACKAGE;
     }
-    std::vector<uint8_t> bytes;
+    EntryData bytes;
     const int32_t result = readEntry(archive, *entry, bytes, error);
     if (result != CTUNE_OK) return result;
-    text.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    text.assign(bytes.size == 0
+                    ? ""
+                    : reinterpret_cast<const char*>(bytes.data),
+                bytes.size);
     return CTUNE_OK;
 }
 
@@ -844,9 +863,11 @@ int32_t parseChecksums(const Archive& archive, const std::string& text,
     return CTUNE_OK;
 }
 
-/* Full validation shared by inspect and extract. */
-int32_t validatePackage(const std::string& package_path, Archive& archive,
-                        std::string& error) {
+/* Read the archive and its three documents, then parse score.json
+ * exactly once. Payload CRC/SHA checks happen in scanEntries() so both
+ * inspection and extraction read every entry only once. */
+int32_t prepareArchive(const std::string& package_path, Archive& archive,
+                       std::string& error) {
     int32_t result = readArchive(package_path, archive, error);
     if (result != CTUNE_OK) return result;
 
@@ -899,34 +920,24 @@ int32_t validatePackage(const std::string& package_path, Archive& archive,
         return CTUNE_ERR_UNSUPPORTED_PACKAGE;
     }
 
-    json::Value score_root;
-    if (!json::parse(archive.score_json, score_root, json_error) ||
-        !score_root.isObject()) {
-        error = "score.json is not a JSON object: " + json_error;
+    if (!parseSceneJson(archive.score_json, archive.scene, json_error)) {
+        error = "score.json is invalid: " + json_error;
         return CTUNE_ERR_INVALID_PACKAGE;
     }
-    info.schema_version = jsonString(score_root, "schema_version");
+    const Scene& scene = archive.scene;
+    info.schema_version = scene.schema_version;
     if (!info.schema_version.empty() &&
         schemaMajor(info.schema_version) != 1) {
         error = "unsupported score schema_version: " + info.schema_version;
         return CTUNE_ERR_UNSUPPORTED_PACKAGE;
     }
-    if (const json::Value* meta = score_root.find("meta")) {
-        const std::string score_coord = jsonString(*meta, "coord_system");
-        if (!score_coord.empty() && !isWgs84(score_coord)) {
-            error = "score coord_system must be WGS-84, got: " +
-                    score_coord;
-            return CTUNE_ERR_INVALID_PACKAGE;
-        }
-        const std::string score_id = jsonString(*meta, "id");
-        if (!score_id.empty() && score_id != info.id) {
-            error = "score meta.id does not match manifest id";
-            return CTUNE_ERR_INVALID_PACKAGE;
-        }
+    if (!scene.coord_system.empty() && !isWgs84(scene.coord_system)) {
+        error = "score coord_system must be WGS-84, got: " +
+                scene.coord_system;
+        return CTUNE_ERR_INVALID_PACKAGE;
     }
-    Scene scene;
-    if (!parseSceneJson(archive.score_json, scene, json_error)) {
-        error = "score.json is invalid: " + json_error;
+    if (!scene.id.empty() && scene.id != info.id) {
+        error = "score meta.id does not match manifest id";
         return CTUNE_ERR_INVALID_PACKAGE;
     }
     info.total_distance_m = scene.total_distance_m;
@@ -965,17 +976,29 @@ int32_t validatePackage(const std::string& package_path, Archive& archive,
             }
         }
         if (entry.logical == "cover.webp") info.has_cover = 1;
-        std::vector<uint8_t> bytes;
-        result = readEntry(archive, entry, bytes, error);
+    }
+    return CTUNE_OK;
+}
+
+/* Verify every entry (CRC-32 in readEntry, then SHA-256) and hand its
+ * single uncompressed copy to consume(). */
+template <typename Consumer>
+int32_t scanEntries(Archive& archive, Consumer&& consume,
+                    std::string& error) {
+    for (const ZipEntry& entry : archive.entries) {
+        EntryData bytes;
+        int32_t result = readEntry(archive, entry, bytes, error);
         if (result != CTUNE_OK) return result;
         const auto listed = archive.checksums.find(entry.logical);
         if (listed != archive.checksums.end() &&
-            sha256Hex(bytes.data(), bytes.size()) != listed->second) {
+            sha256Hex(bytes.data, bytes.size) != listed->second) {
             error = "SHA-256 mismatch: " + entry.logical;
             return CTUNE_ERR_CHECKSUM_MISMATCH;
         }
+        result = consume(entry, bytes);
+        if (result != CTUNE_OK) return result;
     }
-    info.checksum_verified = 1;
+    archive.info.checksum_verified = 1;
     return CTUNE_OK;
 }
 
@@ -1029,7 +1052,13 @@ std::string sha256Hex(const std::string& text) {
 int32_t inspectPackage(const std::string& package_path, PackageInfo& out,
                        std::string& error) {
     Archive archive;
-    const int32_t result = validatePackage(package_path, archive, error);
+    int32_t result = prepareArchive(package_path, archive, error);
+    if (result == CTUNE_OK) {
+        result = scanEntries(
+            archive,
+            [](const ZipEntry&, const EntryData&) { return CTUNE_OK; },
+            error);
+    }
     if (result == CTUNE_OK) out = archive.info;
     return result;
 }
@@ -1038,52 +1067,55 @@ int32_t extractPackage(const std::string& package_path,
                        const std::string& extract_dir,
                        ExtractedPackage& out, std::string& error) {
     Archive archive;
-    int32_t result = validatePackage(package_path, archive, error);
+    int32_t result = prepareArchive(package_path, archive, error);
     if (result != CTUNE_OK) return result;
 
     const std::filesystem::path root(extract_dir);
-    for (const ZipEntry& entry : archive.entries) {
-        const std::filesystem::path relative(entry.logical);
-        if (!ensureSafeDirectories(root, relative, error)) {
-            return CTUNE_ERR_IO;
-        }
-        const std::filesystem::path target = root / relative;
-        std::error_code ec;
-        if (std::filesystem::is_symlink(target, ec)) {
-            error = "refusing to overwrite a symlink: " + target.string();
-            return CTUNE_ERR_IO;
-        }
-        std::vector<uint8_t> bytes;
-        result = readEntry(archive, entry, bytes, error);
-        if (result != CTUNE_OK) return result;
-        std::ofstream file(target, std::ios::binary | std::ios::trunc);
-        if (!file ||
-            (bytes.size() > 0 &&
-             !file.write(reinterpret_cast<const char*>(bytes.data()),
-                         static_cast<std::streamsize>(bytes.size())))) {
-            error = "cannot write extracted file: " + target.string();
-            return CTUNE_ERR_IO;
-        }
-    }
+    result = scanEntries(
+        archive,
+        [&](const ZipEntry& entry, const EntryData& bytes) -> int32_t {
+            const std::filesystem::path relative(entry.logical);
+            if (!ensureSafeDirectories(root, relative, error)) {
+                return CTUNE_ERR_IO;
+            }
+            const std::filesystem::path target = root / relative;
+            std::error_code ec;
+            if (std::filesystem::is_symlink(target, ec)) {
+                error = "refusing to overwrite a symlink: " +
+                        target.string();
+                return CTUNE_ERR_IO;
+            }
+            std::ofstream file(target,
+                               std::ios::binary | std::ios::trunc);
+            if (!file ||
+                (bytes.size > 0 &&
+                 !file.write(
+                     reinterpret_cast<const char*>(bytes.data),
+                     static_cast<std::streamsize>(bytes.size)))) {
+                error = "cannot write extracted file: " + target.string();
+                return CTUNE_ERR_IO;
+            }
+            return CTUNE_OK;
+        },
+        error);
+    if (result != CTUNE_OK) return result;
 
     out.info = archive.info;
-    out.score_json = archive.score_json;
+    out.score_json = std::move(archive.score_json);
+    out.scene = std::move(archive.scene);
+    const Scene& scene = out.scene;
     /* Bare stem names resolve inside audio/; scores that already
      * prefix stems with audio/ resolve from the extraction root. */
-    Scene scene;
-    std::string scene_error;
     bool prefixed = false;
-    if (parseSceneJson(archive.score_json, scene, scene_error)) {
-        auto check_name = [&](const std::string& name) {
-            if (name.compare(0, 6, "audio/") == 0) prefixed = true;
-        };
-        for (const SceneSegment& segment : scene.segments) {
-            for (const std::string& stem : segment.stems) check_name(stem);
-            for (const std::string& stem : segment.pool) check_name(stem);
-        }
-        for (const SceneTransition& transition : scene.transitions) {
-            check_name(transition.bridge_clip);
-        }
+    auto check_name = [&](const std::string& name) {
+        if (name.compare(0, 6, "audio/") == 0) prefixed = true;
+    };
+    for (const SceneSegment& segment : scene.segments) {
+        for (const std::string& stem : segment.stems) check_name(stem);
+        for (const std::string& stem : segment.pool) check_name(stem);
+    }
+    for (const SceneTransition& transition : scene.transitions) {
+        check_name(transition.bridge_clip);
     }
     const std::filesystem::path audio_dir = root / "audio";
     std::error_code ec;

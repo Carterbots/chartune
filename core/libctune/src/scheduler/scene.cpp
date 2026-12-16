@@ -71,9 +71,11 @@ bool parseSceneJson(const std::string& json_text, Scene& out,
         return false;
     }
     Scene scene;
+    scene.schema_version = strField(root, "schema_version");
     if (const json::Value* meta = root.find("meta")) {
         scene.id = strField(*meta, "id");
         scene.title = strField(*meta, "title");
+        scene.coord_system = strField(*meta, "coord_system");
         scene.mode = strField(*meta, "mode", "site_specific");
         scene.total_distance_m = numField(*meta, "total_distance_m", 0.0);
         scene.bpm = numField(*meta, "bpm", 120.0);

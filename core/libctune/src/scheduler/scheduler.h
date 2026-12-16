@@ -40,6 +40,9 @@ public:
      * asset_dir. Returns a ctune_result_t code. */
     int32_t loadScene(const std::string& json_text,
                       const std::string& asset_dir);
+    /* Adopt an already-parsed score (the package reader parses it once
+     * during validation) and decode every referenced stem. */
+    int32_t loadScene(Scene scene, const std::string& asset_dir);
 
     void updateEnvironment(const ctune_env_state_t& state);
     void updatePeer(double lat_wgs84, double lng_wgs84,

@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "ctune_api.h"
+#include "scene.h"
 
 namespace ctune::package {
 
@@ -32,6 +33,9 @@ struct PackageInfo {
 struct ExtractedPackage {
     PackageInfo info;
     std::string score_json;
+    /* score.json parsed once while the package was validated; the
+     * engine moves it instead of parsing the document again. */
+    Scene scene;
     /* Directory the score's stem names resolve against: the extracted
      * audio/ directory when stems are bare file names, the extraction
      * root when the score already prefixes them with audio/. */

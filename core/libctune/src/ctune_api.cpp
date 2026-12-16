@@ -4,6 +4,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 
 #include "audio/audio_device.h"
 #include "audio/bounce.h"
@@ -149,7 +150,7 @@ int32_t ctune_load_package(ctune_engine_t* engine,
     int32_t result = ctune::package::extractPackage(
         package_path, extract_dir, extracted, error);
     if (result != CTUNE_OK) return fail(result, error);
-    result = engine->scheduler.loadScene(extracted.score_json,
+    result = engine->scheduler.loadScene(std::move(extracted.scene),
                                          extracted.asset_dir);
     if (result != CTUNE_OK) {
         return fail(result,
