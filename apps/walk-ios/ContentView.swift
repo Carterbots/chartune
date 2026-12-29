@@ -56,14 +56,29 @@ private struct DiscoveryView: View {
             VStack(alignment: .leading, spacing: 20) {
                 header
                 mapCard
-                Text("附近可走的音乐")
-                    .font(.headline)
-                    .foregroundStyle(.white)
+                HStack {
+                    Text("附近与已下载作品")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                    Spacer()
+                    if viewModel.isDiscovering { ProgressView().tint(Color.dawnAmber) }
+                    Button("刷新", action: viewModel.refreshCatalogue)
+                        .tint(Color.dawnAmber)
+                        .disabled(viewModel.isDiscovering)
+                }
+                if let message = viewModel.discoveryMessage {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.7))
+                }
                 ForEach(viewModel.scenes) { scene in
-                    SceneCard(scene: scene,
-                              distanceM: scene.distanceMeters(
-                                  from: viewModel.userCoordinate))
-                        .onTapGesture { viewModel.select(scene: scene) }
+                    Button {
+                        viewModel.select(scene: scene)
+                    } label: {
+                        SceneCard(scene: scene, isDownloaded: viewModel.isDownloaded(scene),
+                                  distanceM: scene.distanceMeters(from: viewModel.userCoordinate))
+                    }
+                    .buttonStyle(.plain)
                 }
                 ugcCard
                 if !viewModel.locationManager.isAuthorized {
@@ -158,6 +173,7 @@ private struct DiscoveryView: View {
 
 private struct SceneCard: View {
     let scene: WalkScene
+    let isDownloaded: Bool
     let distanceM: Double?
 
     var body: some View {
@@ -178,6 +194,11 @@ private struct SceneCard: View {
             Text(scene.subtitle)
                 .font(.subheadline)
                 .foregroundStyle(.white.opacity(0.7))
+            if isDownloaded {
+                Label("已下载", systemImage: "arrow.down.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(Color.auroraTeal)
+            }
             HStack(spacing: 16) {
                 Label(formatDistance(scene.totalDistanceM),
                       systemImage: "point.topleft.down.to.point.bottomright.curvepath")
@@ -234,6 +255,7 @@ private struct PreparationView: View {
                     duoRoomField
                 }
                 safetyNotice
+                offlinePackageControls
                 startButton
             }
             .padding(20)
@@ -310,11 +332,39 @@ private struct PreparationView: View {
             .foregroundStyle(Color.rainBlue)
     }
 
+    @ViewBuilder
+    private var offlinePackageControls: some View {
+        if scene.packageRevision != nil {
+            let downloaded = viewModel.isDownloaded(scene)
+            let hasUpdate = viewModel.packageUpdate(for: scene) != nil
+            if viewModel.isPreparingPackage {
+                ProgressView("正在准备离线包…")
+                    .tint(Color.dawnAmber)
+                    .foregroundStyle(.white)
+            } else if !downloaded || hasUpdate {
+                Button {
+                    viewModel.downloadSelectedScene()
+                } label: {
+                    Label(hasUpdate ? "更新离线包" : "下载离线包",
+                          systemImage: "arrow.down.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(Color.auroraTeal)
+            } else {
+                Label("乐谱和音频已下载，可离线播放", systemImage: "checkmark.circle")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.auroraTeal)
+            }
+        }
+    }
+
     private var startButton: some View {
         Button {
             viewModel.startWalk(roomId: roomId.isEmpty ? nil : roomId)
         } label: {
-            Text("出发 · 前往第一小节")
+            Text(scene.packageRevision != nil && !viewModel.isDownloaded(scene)
+                 ? "下载并出发" : "出发 · 前往第一小节")
                 .font(.headline)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 16)
@@ -322,6 +372,7 @@ private struct PreparationView: View {
         .buttonStyle(.borderedProminent)
         .tint(Color.dawnAmber)
         .foregroundStyle(Color.abyssBlack)
+        .disabled(viewModel.isPreparingPackage)
     }
 }
 

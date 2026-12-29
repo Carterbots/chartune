@@ -24,6 +24,10 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
     fun loadSceneJson(json: String, assetDir: String): Int =
         nativeLoadSceneJson(requireHandle(), json, assetDir)
 
+    /** Validates the archive and decodes all stems while stopped. */
+    fun loadPackage(packagePath: String, extractDir: String): Int =
+        nativeLoadPackage(requireHandle(), packagePath, extractDir)
+
     /** ctune_update_environment. Lock-free on the native side. */
     fun updateEnvironment(state: EnvState) {
         nativeUpdateEnvironment(
@@ -85,6 +89,7 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
     // --- JNI declarations, 1:1 with ctune_api.h ---
     private external fun nativeCreate(sampleRate: Int, channels: Int): Long
     private external fun nativeDestroy(handle: Long)
+    private external fun nativeLoadPackage(handle: Long, packagePath: String, extractDir: String): Int
     private external fun nativeLoadSceneJson(
         handle: Long,
         jsonStr: String,
@@ -127,6 +132,10 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
         const val CTUNE_ERR_ASSET_NOT_FOUND = -3
         const val CTUNE_ERR_NOT_SUPPORTED = -4
         const val CTUNE_ERR_DEVICE = -5
+        const val CTUNE_ERR_INVALID_PACKAGE = -6
+        const val CTUNE_ERR_CHECKSUM_MISMATCH = -7
+        const val CTUNE_ERR_UNSUPPORTED_PACKAGE = -8
+        const val CTUNE_ERR_IO = -9
 
         init {
             System.loadLibrary("ctune_jni")

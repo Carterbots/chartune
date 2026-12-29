@@ -6,6 +6,7 @@ import android.media.AudioManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,6 +25,8 @@ data class WalkUiState(
     val hasLocationPermission: Boolean = false,
     val catalogue: List<SceneSummary> = emptyList(),
     val catalogueLoading: Boolean = false,
+    val preparing: Boolean = false,
+    val updateAvailable: Boolean = false,
     val selectedScene: SceneSummary? = null,
     val location: GeoPoint? = null,
     val speedMps: Float = 0f,
@@ -54,17 +57,19 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext: Context = application.applicationContext
     private val locationTracker = LocationTracker(appContext)
     private val weatherClient = WeatherClient()
-    private val sceneClient = SceneClient()
-
-    private val engine: NativeEngine = NativeEngine(
-        sampleRate = deviceSampleRate(),
-        channels = 2,
-    )
+    private val sceneClient = SceneClient(File(appContext.noBackupFilesDir, "packages"))
+    private var nearby = emptyList<SceneSummary>()
+    private val downloaded = mutableMapOf<String, SceneSummary>()
+    private var preparationJob: Job? = null
+    private var engine: NativeEngine? = null
 
     private val syncClient = SyncClient(
         onPeerState = { peer ->
-            engine.updatePeer(peer.latWgs84, peer.lngWgs84, peer.timestampMs)
-            _uiState.update { it.copy(peer = peer) }
+            viewModelScope.launch {
+                if (!_uiState.value.syncConnected) return@launch
+                engine?.updatePeer(peer.latWgs84, peer.lngWgs84, peer.timestampMs)
+                _uiState.update { it.copy(peer = peer) }
+            }
         },
         onConnectionChanged = { connected ->
             _uiState.update { it.copy(syncConnected = connected) }
@@ -103,7 +108,11 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     private var playbackPollJob: Job? = null
 
     init {
-        echoController.onEngineDuck = { gain -> engine.setMasterGain(gain) }
+        echoController.onEngineDuck = { gain -> engine?.setMasterGain(gain) }
+        viewModelScope.launch {
+            for (scene in sceneClient.downloadedScenes()) downloaded.putIfAbsent(scene.id, scene)
+            publishCatalogue()
+        }
         if (locationTracker.hasPermission()) startLocation()
     }
 
@@ -162,13 +171,20 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectScene(scene: SceneSummary) {
         _uiState.update {
-            it.copy(selectedScene = scene, screen = WalkScreen.PREPARE, errorMessage = null)
+            it.copy(selectedScene = scene, screen = WalkScreen.PREPARE,
+                updateAvailable = hasUpdate(scene), errorMessage = null)
         }
     }
 
     fun backToDiscover() {
+        preparationJob?.cancel()
+        preparationJob = null
+        leaveRoom()
         echoController.reset()
-        _uiState.update { it.copy(screen = WalkScreen.DISCOVER, errorMessage = null) }
+        _uiState.update {
+            it.copy(screen = WalkScreen.DISCOVER, selectedScene = null,
+                preparing = false, updateAvailable = false, errorMessage = null)
+        }
     }
 
     fun refreshCatalogue() {
@@ -197,57 +213,78 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(peer = null) }
     }
 
-    /**
-     * Download score.json, load it into libctune with the sandbox stem
-     * directory, start the audio device and the foreground service.
-     */
-    fun startWalk() {
-        val scene = _uiState.value.selectedScene ?: return
-        viewModelScope.launch {
-            runCatching {
-                val scoreJson = sceneClient.downloadScoreJson(scene.scoreUrl)
-                val assetDir = File(appContext.filesDir, "scenes/${scene.id}")
-                    .apply { mkdirs() }
-                sceneClient.downloadScoreAssets(scoreJson, scene.scoreUrl, assetDir)
-                val loadResult = engine.loadSceneJson(scoreJson, assetDir.absolutePath)
-                check(loadResult == NativeEngine.CTUNE_OK) {
-                    "乐谱加载失败（$loadResult），请确认离线包已下载完整"
+    fun downloadScene() = prepareScene(start = false)
+    fun startWalk(isForeground: () -> Boolean) =
+        prepareScene(start = true, isForeground = isForeground)
+
+    private fun prepareScene(start: Boolean, isForeground: () -> Boolean = { false }) {
+        val state = _uiState.value
+        if (state.screen != WalkScreen.PREPARE || state.preparing) return
+        val selected = state.selectedScene ?: return
+        if (start && !locationTracker.hasPermission()) {
+            setError("请先授权定位，再开始行走")
+            return
+        }
+        // A new revision is opt-in. Walking always works with the saved one.
+        val scene = if (!start && state.updateAvailable) {
+            nearby.firstOrNull { it.id == selected.id } ?: return
+        } else selected
+        _uiState.update { it.copy(preparing = true, errorMessage = null) }
+        preparationJob = viewModelScope.launch {
+            var candidate: NativeEngine? = null
+            try {
+                val player = NativeEngine(deviceSampleRate(), 2)
+                candidate = player
+                val ready = sceneClient.prepare(scene, player)
+                downloaded[ready.id] = ready
+                publishCatalogue()
+                if (start) {
+                    if (!isForeground()) {
+                        setError("离线包已就绪。回到应用后再次点击出发")
+                        return@launch
+                    }
+                    val result = player.start()
+                    check(result == NativeEngine.CTUNE_OK) { "音频引擎启动失败（$result）" }
+                    WalkForegroundService.start(appContext, ready.title)
+                    engine = player
+                    candidate = null
+                    _uiState.update {
+                        it.copy(screen = WalkScreen.WALKING, playback = null,
+                            walkStartedAtUtcMs = System.currentTimeMillis(),
+                            walkFinishedAtUtcMs = 0L, walkedDistanceM = 0.0)
+                    }
+                    lastFix?.let { pushEnvironment(it) }
+                    _uiState.value.peer?.let { player.updatePeer(it.latWgs84, it.lngWgs84, it.timestampMs) }
+                    echoController.beginWalk(ready, lastFix?.point)
+                    startPlaybackPolling(player)
                 }
-                val startResult = engine.start()
-                check(startResult == NativeEngine.CTUNE_OK) {
-                    "音频引擎启动失败（$startResult）"
-                }
-                // Push the freshest environment immediately so the first
-                // bar already knows where the walker stands.
-                lastFix?.let { pushEnvironment(it) }
-                WalkForegroundService.start(appContext, scene.title)
-                _uiState.update {
-                    it.copy(
-                        screen = WalkScreen.WALKING,
-                        walkStartedAtUtcMs = System.currentTimeMillis(),
-                        walkFinishedAtUtcMs = 0L,
-                        walkedDistanceM = 0.0,
-                        errorMessage = null,
-                    )
-                }
-                echoController.beginWalk(scene, lastFix?.point)
-                startPlaybackPolling()
-            }.onFailure { setError(it.message ?: "出发失败") }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                setError(error.message ?: "作品加载失败")
+            } finally {
+                candidate?.close()
+                if (isActive) _uiState.update { it.copy(preparing = false) }
+            }
         }
     }
 
     fun finishWalk() {
+        if (_uiState.value.screen != WalkScreen.WALKING) return
         echoController.endWalk()
-        engine.stop()
+        stopPlayback()
+        _uiState.update {
+            it.copy(screen = WalkScreen.FINISHED, walkFinishedAtUtcMs = System.currentTimeMillis())
+        }
+    }
+
+    private fun stopPlayback() {
+        leaveRoom()
         playbackPollJob?.cancel()
         playbackPollJob = null
+        engine?.close()
+        engine = null
         WalkForegroundService.stop(appContext)
-        _uiState.update {
-            it.copy(
-                screen = WalkScreen.FINISHED,
-                walkFinishedAtUtcMs = System.currentTimeMillis(),
-            )
-        }
     }
 
     fun dismissError() {
@@ -256,12 +293,10 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         locationTracker.stop()
-        syncClient.disconnect()
-        playbackPollJob?.cancel()
+        preparationJob?.cancel()
+        stopPlayback()
         echoController.reset()
         ugcViewModel.close()
-        engine.stop()
-        engine.close()
         super.onCleared()
     }
 
@@ -300,8 +335,9 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun pushEnvironment(fix: LocationFix) {
+        val player = engine ?: return
         val weather = _uiState.value.weather
-        engine.updateEnvironment(
+        player.updateEnvironment(
             EnvState(
                 latWgs84 = fix.point.latWgs84,
                 lngWgs84 = fix.point.lngWgs84,
@@ -313,7 +349,6 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                 headingDeg = fix.headingDeg,
             )
         )
-        _uiState.update { it.copy(sun = engine.sunState()) }
     }
 
     private fun maybeSendPeerState(fix: LocationFix) {
@@ -357,28 +392,43 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun fetchCatalogue(center: GeoPoint) {
+        if (_uiState.value.catalogueLoading) return
         catalogueFetchedFor = center
         _uiState.update { it.copy(catalogueLoading = true) }
         viewModelScope.launch {
-            runCatching { sceneClient.fetchNearbyScenes(center) }
-                .onSuccess { scenes ->
-                    _uiState.update {
-                        it.copy(catalogue = scenes, catalogueLoading = false)
-                    }
-                }
-                .onFailure { error ->
-                    _uiState.update { it.copy(catalogueLoading = false) }
-                    setError("附近作品加载失败：${error.message}")
-                }
+            try {
+                nearby = sceneClient.fetchNearbyScenes(center)
+                publishCatalogue()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                setError(if (downloaded.isEmpty()) "附近作品加载失败：${error.message}" else "网络不可用，可播放已下载作品")
+            } finally {
+                _uiState.update { it.copy(catalogueLoading = false) }
+            }
         }
     }
 
-    private fun startPlaybackPolling() {
+    private fun hasUpdate(scene: SceneSummary): Boolean = scene.downloaded && nearby.any {
+        it.id == scene.id && (it.updatedAtMs > scene.updatedAtMs ||
+            (it.updatedAtMs == scene.updatedAtMs && it.packageObjectKey != scene.packageObjectKey))
+    }
+
+    private fun publishCatalogue() {
+        val scenes = (downloaded.values + nearby).distinctBy { it.id }
+        _uiState.update { state ->
+            val selected = state.selectedScene?.let { downloaded[it.id] ?: it }
+            state.copy(catalogue = scenes, selectedScene = selected,
+                updateAvailable = selected?.let(::hasUpdate) ?: false)
+        }
+    }
+
+    private fun startPlaybackPolling(player: NativeEngine) {
         playbackPollJob?.cancel()
         playbackPollJob = viewModelScope.launch {
             while (isActive) {
                 _uiState.update {
-                    it.copy(playback = engine.playbackState(), sun = engine.sunState())
+                    it.copy(playback = player.playbackState(), sun = player.sunState())
                 }
                 delay(PLAYBACK_POLL_INTERVAL_MS)
             }

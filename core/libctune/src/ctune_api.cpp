@@ -4,6 +4,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "audio/audio_device.h"
@@ -16,8 +17,12 @@ namespace {
  * bounce failures name the offending entry or file here. */
 thread_local std::string last_error;
 
-int32_t fail(int32_t code, const std::string& message) {
-    last_error = message;
+int32_t fail(int32_t code, std::string_view message) noexcept {
+    try {
+        last_error.assign(message);
+    } catch (...) {
+        last_error.clear();
+    }
     return code;
 }
 } // namespace
@@ -34,9 +39,12 @@ struct ctune_engine_t {
 
 extern "C" {
 
-ctune_engine_t* ctune_create(int32_t sample_rate, int32_t channels) {
+ctune_engine_t* ctune_create(int32_t sample_rate, int32_t channels) try {
     if (sample_rate <= 0 || (channels != 1 && channels != 2)) return nullptr;
     return new ctune_engine_t(sample_rate, channels);
+} catch (...) {
+    fail(CTUNE_ERR_IO, "could not allocate the audio engine");
+    return nullptr;
 }
 
 void ctune_destroy(ctune_engine_t* engine) {
@@ -46,9 +54,11 @@ void ctune_destroy(ctune_engine_t* engine) {
 }
 
 int32_t ctune_load_scene_json(ctune_engine_t* engine, const char* json_str,
-                              const char* asset_dir) {
+                              const char* asset_dir) try {
     if (!engine || !json_str) return CTUNE_ERR_INVALID_ARGUMENT;
     return engine->scheduler.loadScene(json_str, asset_dir ? asset_dir : "");
+} catch (...) {
+    return fail(CTUNE_ERR_IO, "could not read or allocate the scene");
 }
 
 void ctune_update_environment(ctune_engine_t* engine,
@@ -63,13 +73,15 @@ void ctune_update_peer(ctune_engine_t* engine, double lat_wgs84,
     engine->scheduler.updatePeer(lat_wgs84, lng_wgs84, timestamp_utc_ms);
 }
 
-int32_t ctune_start(ctune_engine_t* engine) {
+int32_t ctune_start(ctune_engine_t* engine) try {
     if (!engine) return CTUNE_ERR_INVALID_ARGUMENT;
     if (engine->running) return CTUNE_OK;
     if (!engine->device) return CTUNE_ERR_NOT_SUPPORTED;
     if (!engine->device->start(engine->scheduler)) return CTUNE_ERR_DEVICE;
     engine->running = true;
     return CTUNE_OK;
+} catch (...) {
+    return fail(CTUNE_ERR_DEVICE, "could not initialize the audio device");
 }
 
 void ctune_stop(ctune_engine_t* engine) {
@@ -118,7 +130,7 @@ int32_t ctune_get_last_error(char* out, int32_t capacity) {
 }
 
 int32_t ctune_inspect_package(const char* package_path,
-                              ctune_package_info_t* out) {
+                              ctune_package_info_t* out) try {
     if (!package_path || package_path[0] == '\0') {
         return fail(CTUNE_ERR_INVALID_ARGUMENT, "package_path is empty");
     }
@@ -130,12 +142,14 @@ int32_t ctune_inspect_package(const char* package_path,
     last_error.clear();
     if (out) ctune::package::fillPublicInfo(info, *out);
     return CTUNE_OK;
+} catch (...) {
+    return fail(CTUNE_ERR_IO, "could not read or allocate the package");
 }
 
 int32_t ctune_load_package(ctune_engine_t* engine,
                            const char* package_path,
                            const char* extract_dir,
-                           ctune_package_info_t* out) {
+                           ctune_package_info_t* out) try {
     if (!engine || !package_path || package_path[0] == '\0' ||
         !extract_dir || extract_dir[0] == '\0') {
         return fail(CTUNE_ERR_INVALID_ARGUMENT,
@@ -161,6 +175,8 @@ int32_t ctune_load_package(ctune_engine_t* engine,
     last_error.clear();
     if (out) ctune::package::fillPublicInfo(extracted.info, *out);
     return CTUNE_OK;
+} catch (...) {
+    return fail(CTUNE_ERR_IO, "could not extract or allocate the package");
 }
 
 int32_t ctune_bounce_to_wav(ctune_engine_t* engine,

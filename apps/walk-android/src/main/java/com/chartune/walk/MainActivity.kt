@@ -15,6 +15,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -258,7 +259,11 @@ private fun DiscoverScreen(
             SceneFilter.ACCESSIBLE -> scene.accessible
         }
     }
-    Column(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
         Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp)) {
             Text("chartune", color = MorningAmber, fontSize = 30.sp, fontWeight = FontWeight.Bold)
             Text("径音 · 城市是唱片，你是唱针", color = TextMuted, fontSize = 14.sp)
@@ -322,11 +327,11 @@ private fun DiscoverScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("附近可走的音乐", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                Text("附近与已下载作品", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 OutlinedButton(onClick = viewModel::refreshCatalogue) { Text("刷新") }
             }
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SceneFilter.entries.forEach { option ->
                     FilterChip(
                         selected = filter == option,
@@ -337,7 +342,7 @@ private fun DiscoverScreen(
                 }
             }
         }
-        if (state.catalogueLoading) {
+        if (state.catalogueLoading && visibleScenes.isEmpty()) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = MorningAmber)
             }
@@ -351,21 +356,14 @@ private fun DiscoverScreen(
                 color = TextMuted,
                 modifier = Modifier.padding(horizontal = 20.dp),
             )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                items(visibleScenes, key = { it.id }) { scene ->
-                    SceneCard(scene = scene, userLocation = state.location) {
-                        viewModel.selectScene(scene)
-                    }
-                }
-                item { Spacer(Modifier.height(20.dp)) }
+        }
+        }
+        items(visibleScenes, key = { it.id }) { scene ->
+            SceneCard(scene = scene, userLocation = state.location) {
+                viewModel.selectScene(scene)
             }
         }
+        item { Spacer(Modifier.height(20.dp)) }
     }
 }
 
@@ -373,6 +371,7 @@ private fun DiscoverScreen(
 private fun SceneCard(scene: SceneSummary, userLocation: GeoPoint?, onClick: () -> Unit) {
     Card(
         modifier = Modifier
+            .padding(horizontal = 20.dp)
             .fillMaxWidth()
             .clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = SlatePanel),
@@ -380,7 +379,7 @@ private fun SceneCard(scene: SceneSummary, userLocation: GeoPoint?, onClick: () 
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Text(scene.title, color = TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
-            Text(scene.artist, color = MorningAmber, fontSize = 14.sp)
+            Text(scene.artist + if (scene.downloaded) " · 已下载" else "", color = MorningAmber, fontSize = 14.sp)
             Spacer(Modifier.height(8.dp))
             val distanceText = userLocation?.let {
                 "距起点 ${formatDistance(GeoMath.haversineMeters(it, scene.startPoint))} · "
@@ -406,6 +405,7 @@ private fun PrepareScreen(
     echoPoints: List<GeoPoint>,
 ) {
     val scene = state.selectedScene ?: return
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var token by remember { mutableStateOf(state.authToken) }
     // The same backend JWT authorizes Echo/UGC uploads.
     LaunchedEffect(token) { viewModel.setAuthToken(token) }
@@ -455,6 +455,18 @@ private fun PrepareScreen(
             )
         }
         Spacer(Modifier.height(10.dp))
+        if (!scene.downloaded || state.updateAvailable) {
+            OutlinedButton(
+                onClick = viewModel::downloadScene,
+                enabled = !state.preparing,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (state.updateAvailable) "更新离线包" else "下载离线包")
+            }
+        } else {
+            Text("乐谱和音频已下载，可离线播放", color = AuroraCyan, fontSize = 14.sp)
+        }
+        Spacer(Modifier.height(10.dp))
         Text(
             "安全须知：建议开启耳机通透模式；过街时留意交通；夜间无照明路段请结伴。",
             color = TextMuted,
@@ -500,7 +512,8 @@ private fun PrepareScreen(
         }
         Spacer(Modifier.height(24.dp))
         Button(
-            onClick = viewModel::startWalk,
+            onClick = { viewModel.startWalk { lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) } },
+            enabled = !state.preparing,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(54.dp),
@@ -510,7 +523,14 @@ private fun PrepareScreen(
             ),
             shape = RoundedCornerShape(16.dp),
         ) {
-            Text("出发", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(
+                when {
+                    state.preparing -> "正在准备离线包…"
+                    scene.downloaded -> "出发"
+                    else -> "下载并出发"
+                },
+                fontSize = 18.sp, fontWeight = FontWeight.Bold,
+            )
         }
         Spacer(Modifier.height(10.dp))
         OutlinedButton(

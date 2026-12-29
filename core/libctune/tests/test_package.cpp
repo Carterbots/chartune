@@ -1,6 +1,8 @@
+#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <utility>
 #include <vector>
@@ -194,6 +196,63 @@ void writeFile(const std::filesystem::path& path, const std::string& data) {
     out << data;
 }
 
+std::string scorePackage(const std::string& score, const std::string& audio) {
+    const std::string sums =
+        ctune::package::sha256Hex(kManifest) + "  manifest.json\n" +
+        ctune::package::sha256Hex(score) + "  score.json\n" +
+        ctune::package::sha256Hex(audio) + "  audio/piano.ogg\n";
+    return buildZip({
+        {"work/manifest.json", kManifest, 0, ""},
+        {"work/score.json", score, 0, ""},
+        {"work/checksum.sha256", sums, 0, ""},
+        {"work/audio/piano.ogg", audio, 0, ""},
+    });
+}
+
+void checkAudioReferences(const std::filesystem::path& dir) {
+    const auto path = (dir / "stems.ctune").string();
+    const auto target = (dir / "stems").string();
+    const std::string score = R"({
+        "music_graph": {
+            "segments":{"intro":{"stems":["piano.ogg"],"pool":["audio/piano.ogg"]}},
+            "transitions":[{"bridge_clip":"audio/piano.ogg"}]
+        },
+        "triggers":[{"action":{"stem":"audio/piano.ogg"},
+                     "actions":[{"cmd":"set_stem_gain","stem":"audio/piano.ogg"}]}]
+    })";
+    writeFile(path, scorePackage(score, "test"));
+    ctune::package::ExtractedPackage package;
+    std::string error;
+    CHECK(ctune::package::extractPackage(path, target, package, error) == CTUNE_OK);
+    if (!package.scene.segments.empty()) {
+        CHECK(package.scene.segments.front().pool.at(0) == "piano.ogg");
+        CHECK(package.scene.transitions.at(0).bridge_clip == "piano.ogg");
+        CHECK(package.scene.triggers.at(0).rtpc_stem == "piano.ogg");
+        CHECK(package.scene.triggers.at(0).actions.at(0).stem == "piano.ogg");
+    }
+    for (const auto* name : {"../outside.ogg", "/outside.ogg", "missing.ogg"}) {
+        auto invalid = score;
+        invalid.replace(invalid.find("piano.ogg"), 9, name);
+        writeFile(path, scorePackage(invalid, "test"));
+        CHECK(ctune_inspect_package(path.c_str(), nullptr) == CTUNE_ERR_INVALID_PACKAGE);
+    }
+#ifdef CTUNE_TEST_VORBIS_FILE
+    std::ifstream input(CTUNE_TEST_VORBIS_FILE, std::ios::binary);
+    const std::string ogg{std::istreambuf_iterator<char>(input), {}};
+    CHECK(!ogg.empty());
+    writeFile(path, scorePackage(score, ogg));
+    auto* engine = ctune_create(44100, 2);
+    CHECK(ctune_load_package(engine, path.c_str(), target.c_str(), nullptr) == CTUNE_OK);
+    std::filesystem::remove_all(target);
+    std::vector<float> samples(44100 * 2);
+    ctune_render(engine, samples.data(), 44100);
+    float peak = 0;
+    for (float sample : samples) peak = std::max(peak, std::abs(sample));
+    CHECK(peak > 0.001f);
+    ctune_destroy(engine);
+#endif
+}
+
 int32_t countingProgress(void* user_data, int64_t done, int64_t total) {
     int* calls = static_cast<int*>(user_data);
     (*calls)++;
@@ -217,6 +276,7 @@ void run_package_tests() {
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
     std::filesystem::create_directories(dir);
+    checkAudioReferences(dir);
 
     const std::filesystem::path package_path = dir / "test.ctune";
     writeFile(package_path, buildZip(packageEntries(false, false)));

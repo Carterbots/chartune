@@ -703,7 +703,8 @@ int32_t readEntry(const Archive& archive, const ZipEntry& entry,
     const uint8_t* data = archive.bytes.data();
     const size_t size = archive.bytes.size();
     const size_t local = static_cast<size_t>(entry.local_offset);
-    if (local + 30 > size || read32(data + local) != 0x04034b50u) {
+    if (local > size || size - local < 30 ||
+        read32(data + local) != 0x04034b50u) {
         error = "local header missing for entry: " + entry.name;
         return CTUNE_ERR_INVALID_PACKAGE;
     }
@@ -715,7 +716,7 @@ int32_t readEntry(const Archive& archive, const ZipEntry& entry,
         error = "encrypted entry is not supported: " + entry.name;
         return CTUNE_ERR_UNSUPPORTED_PACKAGE;
     }
-    if (local_method != entry.method || local + 30 + name_len > size ||
+    if (local_method != entry.method || name_len > size - local - 30 ||
         entry.name.compare(0, entry.name.size(),
                            reinterpret_cast<const char*>(data + local + 30),
                            name_len) != 0 ||
@@ -863,6 +864,37 @@ int32_t parseChecksums(const Archive& archive, const std::string& text,
     return CTUNE_OK;
 }
 
+/* Resolve each score reference independently. A package may mix bare
+ * names and audio/ paths. Never let a score open an absolute path or
+ * pick up a leftover stem from a previous extraction. */
+bool resolvePackageAudio(Archive& archive, std::string& error) {
+    auto resolve = [&](std::string& name) {
+        if (name.starts_with("audio/")) name.erase(0, 6);
+        if (!isSafeEntryName(name) || !archive.checksums.contains("audio/" + name)) {
+            error = "invalid or missing package audio: " + name;
+            return false;
+        }
+        return true;
+    };
+    for (auto& segment : archive.scene.segments) {
+        for (auto& name : segment.stems) if (!resolve(name)) return false;
+        for (auto& name : segment.pool) if (!resolve(name)) return false;
+    }
+    for (auto& transition : archive.scene.transitions) {
+        if (!transition.bridge_clip.empty() && !resolve(transition.bridge_clip)) {
+            return false;
+        }
+    }
+    auto normalize = [](std::string& name) {
+        if (name.starts_with("audio/")) name.erase(0, 6);
+    };
+    for (auto& trigger : archive.scene.triggers) {
+        normalize(trigger.rtpc_stem);
+        for (auto& action : trigger.actions) normalize(action.stem);
+    }
+    return true;
+}
+
 /* Read the archive and its three documents, then parse score.json
  * exactly once. Payload CRC/SHA checks happen in scanEntries() so both
  * inspection and extraction read every entry only once. */
@@ -961,6 +993,7 @@ int32_t prepareArchive(const std::string& package_path, Archive& archive,
             return CTUNE_ERR_INVALID_PACKAGE;
         }
     }
+    if (!resolvePackageAudio(archive, error)) return CTUNE_ERR_INVALID_PACKAGE;
     info.entry_count = static_cast<int32_t>(archive.entries.size());
     for (const ZipEntry& entry : archive.entries) {
         info.total_uncompressed_bytes +=
@@ -1103,26 +1136,7 @@ int32_t extractPackage(const std::string& package_path,
     out.info = archive.info;
     out.score_json = std::move(archive.score_json);
     out.scene = std::move(archive.scene);
-    const Scene& scene = out.scene;
-    /* Bare stem names resolve inside audio/; scores that already
-     * prefix stems with audio/ resolve from the extraction root. */
-    bool prefixed = false;
-    auto check_name = [&](const std::string& name) {
-        if (name.compare(0, 6, "audio/") == 0) prefixed = true;
-    };
-    for (const SceneSegment& segment : scene.segments) {
-        for (const std::string& stem : segment.stems) check_name(stem);
-        for (const std::string& stem : segment.pool) check_name(stem);
-    }
-    for (const SceneTransition& transition : scene.transitions) {
-        check_name(transition.bridge_clip);
-    }
-    const std::filesystem::path audio_dir = root / "audio";
-    std::error_code ec;
-    out.asset_dir =
-        (!prefixed && std::filesystem::is_directory(audio_dir, ec))
-            ? audio_dir.string()
-            : root.string();
+    out.asset_dir = (root / "audio").string();
     return CTUNE_OK;
 }
 

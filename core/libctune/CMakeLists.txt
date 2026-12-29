@@ -31,14 +31,18 @@ endif()
 if(CTUNE_WITH_MINIAUDIO)
     include(FetchContent)
     FetchContent_Declare(miniaudio
-        URL https://github.com/mackron/miniaudio/archive/refs/heads/master.tar.gz
+        URL https://codeload.github.com/mackron/miniaudio/tar.gz/refs/tags/0.11.22
+        URL_HASH SHA256=bcb07bfb27e6fa94d34da73ba2d5642d4940b208ec2a660dbf4e52e6b7cd492f
+        SOURCE_SUBDIR extras
     )
     FetchContent_MakeAvailable(miniaudio)
-    target_sources(ctune PRIVATE src/audio/stem_source_miniaudio.cpp)
-    target_include_directories(ctune PRIVATE ${miniaudio_SOURCE_DIR})
+    target_sources(ctune PRIVATE src/audio/miniaudio_impl.c src/audio/stem_source_miniaudio.cpp)
+    target_include_directories(ctune SYSTEM PRIVATE ${miniaudio_SOURCE_DIR})
     if(CTUNE_WITH_OBOE)
+        target_compile_definitions(ctune PRIVATE MA_NO_DEVICE_IO)
         FetchContent_Declare(oboe
-            URL https://github.com/google/oboe/archive/refs/tags/1.9.3.tar.gz
+            URL https://codeload.github.com/google/oboe/tar.gz/refs/tags/1.9.3
+            URL_HASH SHA256=9d2486b74bd396d9d9112625077d5eb656fd6942392dc25ebf222b184ff4eb61
         )
         FetchContent_MakeAvailable(oboe)
         target_sources(ctune PRIVATE src/audio/device_oboe.cpp)
@@ -66,6 +70,10 @@ if(CTUNE_BUILD_TESTS)
         tests/test_package.cpp
     )
     target_include_directories(ctune_tests PRIVATE src)
+    if(CTUNE_WITH_MINIAUDIO)
+        target_compile_definitions(ctune_tests PRIVATE
+            CTUNE_TEST_VORBIS_FILE="${miniaudio_SOURCE_DIR}/data/48000-stereo.ogg")
+    endif()
     target_link_libraries(ctune_tests PRIVATE ctune)
     add_test(NAME ctune_tests COMMAND ctune_tests)
 endif()

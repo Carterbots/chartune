@@ -1,4 +1,4 @@
-/* Stem decoding via miniaudio (.ogg Vorbis/Opus and .wav). Stems are
+/* Stem decoding via miniaudio (.ogg Vorbis and .wav). Stems are
  * decoded fully into memory at scene-load time so the audio thread
  * only ever reads a flat float buffer. */
 #include <vector>

@@ -36,7 +36,7 @@ class WalkForegroundService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun buildNotification(title: String): Notification {

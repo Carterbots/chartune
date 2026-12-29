@@ -1,5 +1,7 @@
 #include <string>
 
+#include "ctune_api.h"
+#include "scheduler/json.h"
 #include "scheduler/scene.h"
 #include "test_harness.h"
 
@@ -63,4 +65,40 @@ void run_scene_tests() {
     ctune::Scene bad;
     CHECK(!ctune::parseSceneJson("{not json", bad, error));
     CHECK(!ctune::parseSceneJson("{\"meta\": {}}", bad, error));
+
+    ctune::json::Value value;
+    CHECK(!ctune::json::parse(std::string(65, '[') + "0" + std::string(65, ']'),
+                             value, error));
+    CHECK(!ctune::json::parse("1e999", value, error));
+
+    // Transition matching uses the full ID even though the ABI snapshot
+    // exposes a fixed-size string field.
+    const std::string intro = "intro_" + std::string(70, 'a');
+    const std::string score =
+        R"({"route_graph":{"nodes":[{"id":"gate","lat":30,"lng":120}]},
+          "music_graph":{"segments":{")" + intro +
+        R"(":{},"outro":{}},"transitions":[{"from":")" + intro +
+        R"(","to":"outro","quantize":"immediate"}]},
+          "triggers":[{"id":"enter","type":"zone_enter","target_node":"gate",
+                       "actions":[{"cmd":"goto_segment","segment":"outro"}]}]})";
+    auto* engine = ctune_create(48000, 1);
+    CHECK(engine != nullptr);
+    if (!engine) return;
+    CHECK(ctune_load_scene_json(engine, score.c_str(), "") == CTUNE_OK);
+    ctune_env_state_t environment{};
+    environment.lat_wgs84 = 30;
+    environment.lng_wgs84 = 120;
+    environment.timestamp_utc_ms = 1710000000000LL;
+    ctune_update_environment(engine, &environment);
+    float sample = 0;
+    ctune_render(engine, &sample, 1);
+    ctune_playback_state_t snapshot{};
+    ctune_get_playback_state(engine, &snapshot);
+    CHECK(std::string(snapshot.segment_id) == "outro");
+    CHECK(std::string(snapshot.nearest_node_id) == "gate");
+    CHECK(ctune_reset_playback(engine) == CTUNE_OK);
+    ctune_get_playback_state(engine, &snapshot);
+    CHECK(std::string(snapshot.segment_id) == intro.substr(0, 63));
+    CHECK(std::string(snapshot.nearest_node_id).empty());
+    ctune_destroy(engine);
 }

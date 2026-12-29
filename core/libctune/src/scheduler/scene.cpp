@@ -54,8 +54,8 @@ const SceneSegment* Scene::findSegment(const char* id) const {
     }
     return nullptr;
 }
-const SceneTransition* Scene::findTransition(const std::string& from,
-                                             const std::string& to) const {
+const SceneTransition* Scene::findTransition(std::string_view from,
+                                             std::string_view to) const {
     for (const auto& transition : transitions) {
         if (transition.from == from && transition.to == to) return &transition;
     }

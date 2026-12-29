@@ -11,6 +11,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QSet>
+#include <QTemporaryFile>
 #include <QtEndian>
 
 #include <algorithm>
@@ -158,7 +159,7 @@ bool writeEntryData(QIODevice& device, const Entry& entry, QString& error) {
 
 /* Write the stored-method ZIP: local headers + data, then the
  * central directory libctune's reader walks. */
-bool writeZip(QSaveFile& out, QVector<Entry>& entries,
+bool writeZip(QIODevice& out, QVector<Entry>& entries,
               qint64 timestamp_utc_ms, QString& error) {
     quint16 dos_date = 0;
     quint16 dos_time = 0;
@@ -442,32 +443,44 @@ ExportResult PackageExporter::exportPackage(const QString& score_path,
             QStringLiteral("无法创建导出目录：%1").arg(output_dir);
         return result;
     }
-    QSaveFile out(output_path);
-    if (!out.open(QIODevice::WriteOnly)) {
-        result.error = QStringLiteral("无法写入 %1：%2")
-                           .arg(output_path, out.errorString());
+    QTemporaryFile staged(QDir(output_dir).filePath(QStringLiteral(".ctune-XXXXXX")));
+    if (!staged.open()) {
+        result.error = QStringLiteral("无法创建临时离线包：%1").arg(staged.errorString());
         return result;
     }
-    if (!writeZip(out, entries, created_at_ms, result.error)) {
-        out.cancelWriting();
-        return result;
-    }
-    if (!out.commit()) {
-        result.error = QStringLiteral("写入 %1 失败：%2")
-                           .arg(output_path, out.errorString());
+    if (!writeZip(staged, entries, created_at_ms, result.error)) return result;
+    if (!staged.flush()) {
+        result.error = QStringLiteral("临时离线包写入失败：%1").arg(staged.errorString());
         return result;
     }
 
-    /* Closed loop: the package Studio just wrote must pass the
-     * same validation Walk runs before loading it. */
+    /* Validate before replacing a previously exported package. */
     ctune_package_info_t info{};
     const int32_t inspected = ctune_inspect_package(
-        output_path.toUtf8().constData(), &info);
+        staged.fileName().toUtf8().constData(), &info);
     if (inspected != CTUNE_OK) {
-        QFile::remove(output_path);
         result.error = QStringLiteral("导出包未通过 libctune 校验"
-                                      "（错误码 %1），已删除")
+                                      "（错误码 %1）")
                            .arg(inspected);
+        return result;
+    }
+
+    QSaveFile out(output_path);
+    if (!staged.seek(0) || !out.open(QIODevice::WriteOnly)) {
+        result.error = QStringLiteral("无法保存导出包：%1").arg(output_path);
+        return result;
+    }
+    for (qint64 remaining = staged.size(); remaining > 0;) {
+        const QByteArray chunk = staged.read(std::min(remaining, kChunkBytes));
+        if (chunk.isEmpty() || out.write(chunk) != chunk.size()) {
+            out.cancelWriting();
+            result.error = QStringLiteral("写入导出包失败：%1").arg(output_path);
+            return result;
+        }
+        remaining -= chunk.size();
+    }
+    if (!out.commit()) {
+        result.error = QStringLiteral("写入 %1 失败：%2").arg(output_path, out.errorString());
         return result;
     }
 

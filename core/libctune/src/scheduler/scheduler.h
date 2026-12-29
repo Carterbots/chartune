@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -95,7 +96,7 @@ private:
     float rampCoeff(int32_t ramp_ms) const;
     double peerDistanceMeters() const;
     int64_t currentBar() const;
-    void publishIds(const char* segment_id, const char* node_id);
+    void publishIds();
 
     const int32_t sample_rate_;
     const int32_t channels_;
@@ -113,10 +114,10 @@ private:
     bool has_peer_ = false;
     double peer_lat_ = 0.0;
     double peer_lng_ = 0.0;
-    /* Fixed buffers: assigning std::string on the audio thread could
-     * allocate for ids longer than the small-string buffer. */
-    char current_segment_id_[64] = {};
-    char pending_segment_id_[64] = {};
+    /* Pointers into scene_, valid until the next stopped scene load. */
+    const SceneSegment* current_segment_ = nullptr;
+    const SceneSegment* pending_segment_ = nullptr;
+    const SceneNode* nearest_node_ = nullptr;
     int64_t pending_at_sample_ = -1; /* absolute sample of the switch */
     int32_t pending_crossfade_ms_ = 150;
     int64_t sample_position_ = 0;
@@ -140,11 +141,13 @@ private:
     std::atomic<double> published_nearest_distance_m_{0.0};
     std::atomic<float> published_reverb_wet_{0.0f};
     std::atomic<int32_t> published_sun_phase_{0};
-    /* Segment/node ids are published through fixed buffers guarded by
-     * a sequence counter so the UI never reads a torn string. */
-    mutable std::atomic<uint32_t> publish_seq_{0};
-    char published_segment_id_[64] = {};
-    char published_node_id_[64] = {};
+    /* Atomic bytes keep concurrent reads safe. The sequence counter
+     * makes the two IDs an internally consistent snapshot. */
+    static_assert(std::atomic<char>::is_always_lock_free);
+    static_assert(std::atomic<uint32_t>::is_always_lock_free);
+    std::atomic<uint32_t> publish_seq_{0};
+    std::array<std::atomic<char>, 64> published_segment_id_{};
+    std::array<std::atomic<char>, 64> published_node_id_{};
     std::atomic<double> sun_altitude_deg_{0.0};
     std::atomic<double> sun_azimuth_deg_{0.0};
     std::atomic<int64_t> sunrise_utc_ms_{0};

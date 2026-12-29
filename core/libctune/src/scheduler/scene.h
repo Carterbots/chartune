@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ctune {
@@ -99,8 +100,8 @@ struct Scene {
     const SceneNode* findNode(const std::string& id) const;
     const SceneSegment* findSegment(const std::string& id) const;
     const SceneSegment* findSegment(const char* id) const;
-    const SceneTransition* findTransition(const std::string& from,
-                                          const std::string& to) const;
+    const SceneTransition* findTransition(std::string_view from,
+                                          std::string_view to) const;
 };
 
 /* Parse score.json text. Returns false with a human-readable error. */

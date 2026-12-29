@@ -36,9 +36,7 @@ struct ExtractedPackage {
     /* score.json parsed once while the package was validated; the
      * engine moves it instead of parsing the document again. */
     Scene scene;
-    /* Directory the score's stem names resolve against: the extracted
-     * audio/ directory when stems are bare file names, the extraction
-     * root when the score already prefixes them with audio/. */
+    /* All audio references in scene are relative to this directory. */
     std::string asset_dir;
 };
 

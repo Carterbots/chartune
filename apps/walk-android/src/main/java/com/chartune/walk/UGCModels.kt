@@ -317,11 +317,12 @@ object ScoreDraftGenerator {
         if (waypoints.size < 2) return null
 
         val nodes = waypoints.mapIndexed { index, waypoint ->
+            val mark = waypoint.mark
             val name = when {
                 index == 0 -> "起点"
                 index == waypoints.lastIndex -> "终点"
-                waypoint.mark != null -> waypoint.mark.note
-                    .ifBlank { waypoint.mark.kind.displayName }
+                mark != null -> mark.note
+                    .ifBlank { mark.kind.displayName }
                 else -> "途经点 $index"
             }
             DraftNode(

@@ -1,6 +1,7 @@
 #include "json.h"
 
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 
 namespace ctune::json {
@@ -91,7 +92,9 @@ struct Parser {
         ++p; /* closing quote */
         return true;
     }
-    bool parseValue(Value& out) {
+    bool parseValue(Value& out, unsigned depth = 0) {
+        constexpr unsigned kMaximumNesting = 64;
+        if (depth > kMaximumNesting) return fail("JSON nesting is too deep");
         skipWhitespace();
         if (p >= end) return fail("unexpected end of input");
         const char c = *p;
@@ -105,7 +108,7 @@ struct Parser {
                 if (!parseString(key)) return false;
                 if (!consume(':')) return fail("expected ':' in object");
                 Value member;
-                if (!parseValue(member)) return false;
+                if (!parseValue(member, depth + 1)) return false;
                 out.object.emplace_back(std::move(key), std::move(member));
                 if (consume('}')) return true;
                 if (!consume(',')) return fail("expected ',' in object");
@@ -117,7 +120,7 @@ struct Parser {
             if (consume(']')) return true;
             while (true) {
                 Value element;
-                if (!parseValue(element)) return false;
+                if (!parseValue(element, depth + 1)) return false;
                 out.array.push_back(std::move(element));
                 if (consume(']')) return true;
                 if (!consume(',')) return fail("expected ',' in array");
@@ -144,6 +147,7 @@ struct Parser {
         char* number_end = nullptr;
         const double value = std::strtod(p, &number_end);
         if (number_end == p) return fail("unexpected character");
+        if (!std::isfinite(value)) return fail("JSON number out of range");
         p = number_end;
         out.type = Value::Type::Number;
         out.number = value;

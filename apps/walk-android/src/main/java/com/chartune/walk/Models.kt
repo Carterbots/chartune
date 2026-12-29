@@ -120,9 +120,8 @@ data class PeerState(
 
 /**
  * A discoverable spatial work from GET /api/v1/scenes/nearby.
- * [scoreUrl] points at the score.json of the .ctune package on the CDN;
- * stems are downloaded into the app sandbox before playback and the
- * local directory is handed to libctune (SPEC 4.3).
+ * [packageObjectKey] and [updatedAtMs] identify the published revision.
+ * [id] is the server UUID used by Echo, independent of the score's id.
  */
 data class SceneSummary(
     val id: String,
@@ -136,7 +135,9 @@ data class SceneSummary(
     val accessible: Boolean,
     val startPoint: GeoPoint,
     val routePoints: List<GeoPoint>,
-    val scoreUrl: String,
+    val packageObjectKey: String,
+    val updatedAtMs: Long,
+    val downloaded: Boolean = false,
 )
 
 object GeoMath {

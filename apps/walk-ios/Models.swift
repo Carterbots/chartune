@@ -7,7 +7,7 @@ import Foundation
 // (SPEC iron rule 4.1). GCJ-02 exists only inside MapAdapter, at map
 // rendering time in mainland China, and never leaves that layer.
 
-struct GeoCoordinate: Codable, Equatable, Hashable {
+struct GeoCoordinate: Codable, Equatable, Hashable, Sendable {
     var lat: Double
     var lng: Double
 
@@ -73,7 +73,7 @@ struct WeatherSnapshot: Equatable {
 
 // MARK: - Scenes (spatial scores)
 
-enum SceneMode: String, Codable {
+enum SceneMode: String, Codable, Sendable {
     case siteSpecific = "site_specific"
     case relocatable = "relocatable"
     case distributed = "distributed"
@@ -87,7 +87,7 @@ enum SceneMode: String, Codable {
     }
 }
 
-struct SceneNode: Identifiable, Codable, Equatable, Hashable {
+struct SceneNode: Identifiable, Codable, Equatable, Hashable, Sendable {
     var id: String
     var name: String
     var lat: Double
@@ -103,10 +103,24 @@ struct SceneNode: Identifiable, Codable, Equatable, Hashable {
     }
 }
 
-/// A walkable work as shown in discovery. `scoreJSONString` is the
-/// score.json document of the .ctune package; audio stems live in the
-/// app sandbox under Documents/ctune/<scene id>/ after download.
-struct WalkScene: Identifiable, Equatable {
+/// A discoverable work. Published works retain their server UUID for
+/// Echo and sync. The embedded score is used only by the local demos.
+struct WalkScene: Identifiable, Codable, Equatable, Sendable {
+    struct PackageRevision: Codable, Equatable, Sendable {
+        let objectKey: String
+        let updatedAtMs: Int64
+
+        enum CodingKeys: String, CodingKey {
+            case objectKey = "package_object_key"
+            case updatedAtMs = "updated_at_ms"
+        }
+
+        func isNewer(than saved: PackageRevision) -> Bool {
+            updatedAtMs > saved.updatedAtMs
+                || (updatedAtMs == saved.updatedAtMs && objectKey != saved.objectKey)
+        }
+    }
+
     var id: String
     var title: String
     var subtitle: String
@@ -117,6 +131,7 @@ struct WalkScene: Identifiable, Equatable {
     var recommendedTime: String
     var nodes: [SceneNode]
     var scoreJSONString: String
+    var packageRevision: PackageRevision? = nil
 
     var startNode: SceneNode? { nodes.first }
     var endNode: SceneNode? { nodes.last }
@@ -212,11 +227,7 @@ extension Int64 {
 
 // MARK: - Bundled discovery catalogue
 //
-// Until the catalogue endpoint ships, discovery shows the flagship
-// works from the product plan. Their score documents reference stems
-// by file name; WalkViewModel resolves them inside the sandbox asset
-// directory for the scene, exactly as a downloaded .ctune package
-// would be laid out.
+// Local demo scores fall back to preinstalled stems in Documents.
 
 extension WalkScene {
     static let catalogue: [WalkScene] = [

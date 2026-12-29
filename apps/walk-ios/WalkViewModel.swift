@@ -24,6 +24,10 @@ final class WalkViewModel: ObservableObject {
     @Published private(set) var phase: Phase = .discovering
     @Published private(set) var scenes: [WalkScene] = WalkScene.catalogue
     @Published private(set) var selectedScene: WalkScene?
+    @Published private(set) var downloadedScenes: [String: WalkScene] = [:]
+    @Published private(set) var isPreparingPackage = false
+    @Published private(set) var isDiscovering = false
+    @Published private(set) var discoveryMessage: String?
     @Published private(set) var playback = PlaybackSnapshot()
     @Published private(set) var weather: WeatherSnapshot = .unknown
     @Published private(set) var userCoordinate: GeoCoordinate?
@@ -41,7 +45,13 @@ final class WalkViewModel: ObservableObject {
 
     private let config: AppConfig
     private let weatherClient: WeatherClient
+    private let sceneClient: SceneClient
     private var engine: EngineBridge?
+    private var nearbyScenes: [WalkScene] = []
+    private var lastCatalogueLocation: GeoCoordinate?
+    private var catalogueTask: Task<Void, Never>?
+    private var prepareTask: Task<Void, Never>?
+    private var hasStartedDiscovery = false
     private var mapAdapter: any MapAdapter = MapLibreMapAdapter()
     private var weatherTask: Task<Void, Never>?
     private var playbackTask: Task<Void, Never>?
@@ -53,6 +63,7 @@ final class WalkViewModel: ObservableObject {
     init(config: AppConfig = .fromBundle()) {
         self.config = config
         self.weatherClient = WeatherClient(baseURL: config.apiBaseURL)
+        self.sceneClient = SceneClient(baseURL: config.apiBaseURL)
         self.syncClient = SyncClient(baseURL: config.syncBaseURL,
                                      userId: config.userId)
         self.echoController = EchoController(config: config)
@@ -114,31 +125,107 @@ final class WalkViewModel: ObservableObject {
     // MARK: - Discovery / preparation
 
     func startDiscovery() {
+        guard !hasStartedDiscovery else { return }
+        hasStartedDiscovery = true
         locationManager.start()
-        sortScenesByDistance()
+        let client = sceneClient
+        Task { [weak self] in
+            guard let saved = try? await client.downloadedScenes(), let self else { return }
+            for scene in saved where self.downloadedScenes[scene.id] == nil {
+                self.downloadedScenes[scene.id] = scene
+            }
+            self.publishCatalogue()
+        }
     }
 
     func select(scene: WalkScene) {
-        selectedScene = scene
-        mapAdapter = MapAdapterFactory.make(for: scene.startNode?.coordinate)
+        guard phase == .discovering else { return }
+        let selected = downloadedScenes[scene.id] ?? scene
+        selectedScene = selected
+        mapAdapter = MapAdapterFactory.make(for: selected.startNode?.coordinate)
         phase = .preparing
     }
 
     func backToDiscovery() {
+        prepareTask?.cancel()
+        prepareTask = nil
+        isPreparingPackage = false
         stopWalk(releaseEngine: true)
         echoController.reset()
         selectedScene = nil
         phase = .discovering
-        sortScenesByDistance()
+        publishCatalogue()
+        if let userCoordinate { refreshCatalogueIfNeeded(at: userCoordinate) }
     }
 
-    private func sortScenesByDistance() {
-        guard let userCoordinate else { return }
-        scenes.sort {
-            ($0.distanceMeters(from: userCoordinate) ?? .greatestFiniteMagnitude)
-                < ($1.distanceMeters(from: userCoordinate)
-                    ?? .greatestFiniteMagnitude)
+    func refreshCatalogue() {
+        guard let userCoordinate else {
+            discoveryMessage = "等待定位后即可刷新附近作品"
+            return
         }
+        fetchCatalogue(at: userCoordinate)
+    }
+
+    private func refreshCatalogueIfNeeded(at coordinate: GeoCoordinate) {
+        if let lastCatalogueLocation,
+           lastCatalogueLocation.distanceMeters(to: coordinate) < 1_000 { return }
+        fetchCatalogue(at: coordinate)
+    }
+
+    private func fetchCatalogue(at coordinate: GeoCoordinate) {
+        guard catalogueTask == nil else { return }
+        lastCatalogueLocation = coordinate
+        isDiscovering = true
+        discoveryMessage = nil
+        let client = sceneClient
+        catalogueTask = Task { [weak self] in
+            defer {
+                self?.isDiscovering = false
+                self?.catalogueTask = nil
+            }
+            do {
+                let nearby = try await client.nearby(at: coordinate)
+                try Task.checkCancellation()
+                self?.nearbyScenes = nearby
+                self?.publishCatalogue()
+            } catch is CancellationError {
+                return
+            } catch {
+                self?.discoveryMessage = "附近作品暂时无法刷新，已下载作品仍可播放"
+            }
+        }
+    }
+
+    private func publishCatalogue() {
+        var seen: Set<String> = []
+        let all = Array(downloadedScenes.values) + nearbyScenes + WalkScene.catalogue
+        let coordinate = userCoordinate
+        scenes = all.filter { seen.insert($0.id).inserted }.sorted {
+            let left = $0.distanceMeters(from: coordinate) ?? .greatestFiniteMagnitude
+            let right = $1.distanceMeters(from: coordinate) ?? .greatestFiniteMagnitude
+            return left == right ? $0.id < $1.id : left < right
+        }
+        if phase == .discovering {
+            mapAdapter = MapAdapterFactory.make(for: userCoordinate ?? scenes.first?.startNode?.coordinate)
+        }
+    }
+
+    func isDownloaded(_ scene: WalkScene) -> Bool {
+        downloadedScenes[scene.id] != nil
+    }
+
+    func packageUpdate(for scene: WalkScene) -> WalkScene? {
+        guard let saved = downloadedScenes[scene.id]?.packageRevision,
+              let latest = nearbyScenes.first(where: { $0.id == scene.id }),
+              let revision = latest.packageRevision, revision.isNewer(than: saved)
+        else { return nil }
+        return latest
+    }
+
+    func downloadSelectedScene() {
+        guard let scene = selectedScene else { return }
+        let candidate = packageUpdate(for: scene) ?? scene
+        preparePackage(candidate, startsWalk: false, roomId: nil)
     }
 
     // MARK: - Walking
@@ -146,18 +233,65 @@ final class WalkViewModel: ObservableObject {
     /// Load the scene into libctune and start playback. Duo scenes
     /// additionally join the sync room when a room id is supplied.
     func startWalk(roomId: String?) {
-        guard let scene = selectedScene else { return }
+        guard phase == .preparing, !isPreparingPackage, let scene = selectedScene else { return }
+        guard locationManager.isAuthorized else {
+            locationManager.requestAuthorization()
+            errorMessage = "请先授权定位，再开始行走"
+            return
+        }
+        if scene.packageRevision != nil {
+            preparePackage(downloadedScenes[scene.id] ?? scene, startsWalk: true, roomId: roomId)
+            return
+        }
         do {
-            let bridge = try engine ?? EngineBridge()
-            engine = bridge
+            let bridge = try EngineBridge()
             try bridge.loadScene(
                 scoreJSONString: scene.scoreJSONString,
                 assetDirectory: try assetDirectory(for: scene))
-            try bridge.start()
+            try beginWalk(scene: scene, bridge: bridge, roomId: roomId)
         } catch {
             errorMessage = error.localizedDescription
-            return
         }
+    }
+
+    private func preparePackage(_ scene: WalkScene, startsWalk: Bool, roomId: String?) {
+        guard phase == .preparing, prepareTask == nil, scene.packageRevision != nil
+        else { return }
+        isPreparingPackage = true
+        let client = sceneClient
+        prepareTask = Task { [weak self] in
+            defer {
+                if !Task.isCancelled {
+                    self?.prepareTask = nil
+                    self?.isPreparingPackage = false
+                }
+            }
+            do {
+                let bridge = try EngineBridge()
+                let ready = try await client.prepare(scene, using: bridge)
+                try Task.checkCancellation()
+                guard let self, self.phase == .preparing, self.selectedScene?.id == ready.id
+                else { return }
+                self.downloadedScenes[ready.id] = ready
+                self.selectedScene = ready
+                self.mapAdapter = MapAdapterFactory.make(for: ready.startNode?.coordinate)
+                self.publishCatalogue()
+                if startsWalk {
+                    try self.beginWalk(scene: ready, bridge: bridge, roomId: roomId)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled { self?.errorMessage = error.localizedDescription }
+            }
+        }
+    }
+
+    private func beginWalk(scene: WalkScene, bridge: EngineBridge, roomId: String?) throws {
+        try bridge.start()
+        engine = bridge
+        playback = PlaybackSnapshot()
+        weather = .unknown
         walkedDistanceM = 0
         elapsedSeconds = 0
         walkStartedAt = Date()
@@ -231,7 +365,7 @@ final class WalkViewModel: ObservableObject {
     private func handleLocation(_ sample: LocationSample) {
         userCoordinate = sample.coordinate
         if phase == .discovering {
-            sortScenesByDistance()
+            refreshCatalogueIfNeeded(at: sample.coordinate)
         }
         guard phase == .walking || phase == .paused else { return }
         if let last = lastWalkCoordinate {
@@ -318,17 +452,15 @@ final class WalkViewModel: ObservableObject {
             ?? selectedScene?.startNode?.coordinate
         else { return }
         do {
-            weather = try await weatherClient.fetch(
+            let snapshot = try await weatherClient.fetch(
                 coordinate: coordinate, region: .current)
+            try Task.checkCancellation()
+            weather = snapshot
             if let sample = locationManager.lastSample {
                 pushEnvironment(sample: sample)
             }
         } catch {
-            // Weather is an enhancement layer; a failed refresh keeps
-            // the last snapshot and never interrupts the music.
-            if weather == .unknown {
-                errorMessage = "天气暂时不可用，将以未知天气继续"
-            }
+            // Keep the last known weather when walking offline.
         }
     }
 
@@ -353,8 +485,7 @@ final class WalkViewModel: ObservableObject {
 
     // MARK: - Assets
 
-    /// Downloaded .ctune packages unpack into
-    /// Documents/ctune/<scene id>/ with stems beside score.json.
+    /// Local demo stems live beside their embedded score's assets.
     private func assetDirectory(for scene: WalkScene) throws -> URL {
         let documents = FileManager.default.urls(
             for: .documentDirectory, in: .userDomainMask)[0]

@@ -105,6 +105,23 @@ JNIEXPORT jint JNICALL Java_com_chartune_walk_NativeEngine_nativeLoadSceneJson(
     return result;
 }
 
+JNIEXPORT jint JNICALL Java_com_chartune_walk_NativeEngine_nativeLoadPackage(
+    JNIEnv* env, jobject thiz, jlong handle, jstring package_path,
+    jstring extract_dir) {
+    (void)thiz;
+    if (!package_path || !extract_dir) return CTUNE_ERR_INVALID_ARGUMENT;
+    const char* path = (*env)->GetStringUTFChars(env, package_path, NULL);
+    if (!path) return CTUNE_ERR_INVALID_ARGUMENT;
+    const char* dir = (*env)->GetStringUTFChars(env, extract_dir, NULL);
+    int32_t result = CTUNE_ERR_INVALID_ARGUMENT;
+    if (dir) {
+        result = ctune_load_package(engine_from_handle(handle), path, dir, NULL);
+        (*env)->ReleaseStringUTFChars(env, extract_dir, dir);
+    }
+    (*env)->ReleaseStringUTFChars(env, package_path, path);
+    return result;
+}
+
 /* ctune_update_environment: primitives are assembled into the C struct
  * here so no Kotlin object layout leaks across the boundary. */
 JNIEXPORT void JNICALL

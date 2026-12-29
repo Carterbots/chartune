@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <utility>
 
 #include "geo.h"
@@ -10,16 +9,6 @@
 namespace ctune {
 namespace {
 
-void copyId(char* dst, size_t capacity, const char* src) {
-    const size_t len = std::min(capacity - 1, std::strlen(src));
-    std::memcpy(dst, src, len);
-    dst[len] = '\0';
-}
-void copyId(char* dst, size_t capacity, const std::string& src) {
-    const size_t len = std::min(capacity - 1, src.size());
-    std::memcpy(dst, src.data(), len);
-    dst[len] = '\0';
-}
 float dbToLinear(double db) {
     if (db <= -80.0) return 0.0f;
     return static_cast<float>(std::pow(10.0, db / 20.0));
@@ -85,7 +74,8 @@ int32_t Scheduler::loadScene(Scene scene, const std::string& asset_dir) {
     segment_start_bar_ = 0;
     pool_index_ = 0;
     pending_at_sample_ = -1;
-    pending_segment_id_[0] = '\0';
+    pending_segment_ = nullptr;
+    nearest_node_ = nullptr;
     has_env_ = false;
     has_peer_ = false;
     reverb_wet_ = 0.0f;
@@ -118,7 +108,8 @@ int32_t Scheduler::resetPlayback() {
     segment_start_bar_ = 0;
     pool_index_ = 0;
     pending_at_sample_ = -1;
-    pending_segment_id_[0] = '\0';
+    pending_segment_ = nullptr;
+    nearest_node_ = nullptr;
     has_env_ = false;
     has_peer_ = false;
     reverb_wet_ = 0.0f;
@@ -200,24 +191,27 @@ void Scheduler::switchSegment(const SceneSegment& segment,
             setStemGainLinear(it->second, 1.0f, crossfade_ms);
         }
     }
-    copyId(current_segment_id_, sizeof(current_segment_id_), segment.id);
+    current_segment_ = &segment;
     segment_start_bar_ = currentBar();
-    publishIds(current_segment_id_, published_node_id_);
+    publishIds();
 }
 
 void Scheduler::requestSegment(const std::string& segment_id) {
-    if (segment_id == current_segment_id_) return;
+    if (!current_segment_ || segment_id == current_segment_->id) return;
     const SceneSegment* target = scene_.findSegment(segment_id);
     if (!target) return;
-    std::string quantize = "next_bar";
+    std::string_view quantize = "next_bar";
     int32_t crossfade_ms = 150;
     if (const SceneTransition* transition =
-            scene_.findTransition(current_segment_id_, segment_id)) {
+            scene_.findTransition(current_segment_->id, segment_id)) {
         quantize = transition->quantize;
         crossfade_ms = transition->crossfade_ms;
     }
     double boundary_samples = samples_per_beat_ * scene_.beats_per_bar;
     if (quantize == "immediate") {
+        pending_segment_ = nullptr;
+        pending_at_sample_ = -1;
+        pool_index_ = 0;
         switchSegment(*target, crossfade_ms);
         return;
     }
@@ -228,7 +222,7 @@ void Scheduler::requestSegment(const std::string& segment_id) {
     }
     const double next = std::ceil((sample_position_ + 1) / boundary_samples) *
                         boundary_samples;
-    copyId(pending_segment_id_, sizeof(pending_segment_id_), segment_id);
+    pending_segment_ = target;
     pending_at_sample_ = static_cast<int64_t>(next);
     pending_crossfade_ms_ = crossfade_ms;
 }
@@ -281,8 +275,10 @@ void Scheduler::evaluateTriggers() {
     }
     published_nearest_distance_m_.store(nearest_distance,
                                         std::memory_order_relaxed);
-    publishIds(current_segment_id_,
-               nearest ? nearest->id.c_str() : "");
+    if (nearest != nearest_node_) {
+        nearest_node_ = nearest;
+        publishIds();
+    }
     const double peer_distance = peerDistanceMeters();
     published_peer_distance_m_.store(peer_distance,
                                      std::memory_order_relaxed);
@@ -362,17 +358,15 @@ void Scheduler::render(float* interleaved_out, uint32_t frames) {
     while (rendered < frames) {
         if (pending_at_sample_ >= 0 &&
             sample_position_ >= pending_at_sample_) {
-            if (const SceneSegment* target =
-                    scene_.findSegment(pending_segment_id_)) {
+            if (const SceneSegment* target = pending_segment_) {
                 pool_index_ = 0;
                 switchSegment(*target, pending_crossfade_ms_);
             }
             pending_at_sample_ = -1;
-            pending_segment_id_[0] = '\0';
+            pending_segment_ = nullptr;
         }
         /* Variation pool rotation at the segment's bar cycle end. */
-        if (const SceneSegment* current =
-                scene_.findSegment(current_segment_id_)) {
+        if (const SceneSegment* current = current_segment_) {
             if (!current->pool.empty() && current->bars > 0 &&
                 currentBar() - segment_start_bar_ >= current->bars) {
                 pool_index_ = (pool_index_ + 1) % current->pool.size();
@@ -435,11 +429,17 @@ void Scheduler::render(float* interleaved_out, uint32_t frames) {
     published_reverb_wet_.store(reverb_wet_, std::memory_order_relaxed);
 }
 
-void Scheduler::publishIds(const char* segment_id, const char* node_id) {
-    publish_seq_.fetch_add(1, std::memory_order_acq_rel); /* odd: writing */
-    copyId(published_segment_id_, sizeof(published_segment_id_), segment_id);
-    copyId(published_node_id_, sizeof(published_node_id_), node_id);
-    publish_seq_.fetch_add(1, std::memory_order_acq_rel); /* even: stable */
+void Scheduler::publishIds() {
+    auto store = [](auto& buffer, std::string_view id) {
+        const size_t length = std::min(id.size(), buffer.size() - 1);
+        for (size_t i = 0; i < buffer.size(); ++i) {
+            buffer[i].store(i < length ? id[i] : '\0');
+        }
+    };
+    publish_seq_.fetch_add(1); /* odd: writing */
+    store(published_segment_id_, current_segment_ ? std::string_view(current_segment_->id) : "");
+    store(published_node_id_, nearest_node_ ? std::string_view(nearest_node_->id) : "");
+    publish_seq_.fetch_add(1); /* even: stable */
 }
 
 astro::SunState Scheduler::sunState() const {
@@ -454,15 +454,17 @@ astro::SunState Scheduler::sunState() const {
 }
 
 void Scheduler::playbackState(ctune_playback_state_t& out) const {
-    uint32_t seq_before = 0;
-    do {
-        seq_before = publish_seq_.load(std::memory_order_acquire);
+    for (;;) {
+        const uint32_t seq_before = publish_seq_.load();
         if (seq_before % 2 != 0) continue;
-        std::memcpy(out.segment_id, published_segment_id_,
-                    sizeof(out.segment_id));
-        std::memcpy(out.nearest_node_id, published_node_id_,
-                    sizeof(out.nearest_node_id));
-    } while (publish_seq_.load(std::memory_order_acquire) != seq_before);
+        for (size_t i = 0; i < published_segment_id_.size(); ++i) {
+            out.segment_id[i] = published_segment_id_[i].load();
+        }
+        for (size_t i = 0; i < published_node_id_.size(); ++i) {
+            out.nearest_node_id[i] = published_node_id_[i].load();
+        }
+        if (publish_seq_.load() == seq_before) break;
+    }
     out.distance_to_nearest_node_m =
         published_nearest_distance_m_.load(std::memory_order_relaxed);
     out.peer_distance_m =

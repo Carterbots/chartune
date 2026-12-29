@@ -1,6 +1,4 @@
-/* miniaudio playback device (desktop + iOS). This translation unit
- * also carries the miniaudio implementation for the whole library. */
-#define MINIAUDIO_IMPLEMENTATION
+/* miniaudio playback device (desktop + iOS). */
 #include "miniaudio.h"
 
 #include "../scheduler/scheduler.h"

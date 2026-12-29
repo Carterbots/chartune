@@ -132,19 +132,19 @@ QStringList ScoreLint::referencedAudioFiles(const QJsonObject& root) {
 }
 
 QString ScoreLint::packageAudioPath(const QString& stem_name) {
-    const QString name = stem_name.trimmed();
-    if (name.isEmpty() || name.contains('\\') ||
-        QDir::isAbsolutePath(name)) {
+    const QString prefix = QStringLiteral("audio/");
+    const QString name = stem_name.startsWith(prefix) ? stem_name.mid(prefix.size()) : stem_name;
+    if (name.isEmpty() || name != name.trimmed() || name.contains('\\') ||
+        name.contains(QChar::Null) || name.contains('\n') || name.contains('\r') ||
+        QDir::isAbsolutePath(name) || (name.size() >= 2 && name.at(1) == ':')) {
         return {};
     }
-    const QString cleaned = QDir::cleanPath(name);
-    if (cleaned == QStringLiteral(".") ||
-        cleaned.startsWith(QStringLiteral("../")) ||
-        cleaned == QStringLiteral("..")) {
-        return {};
+    for (const QString& part : name.split('/')) {
+        if (part.isEmpty() || part == QStringLiteral(".") || part == QStringLiteral("..")) {
+            return {};
+        }
     }
-    if (cleaned.startsWith(QStringLiteral("audio/"))) return cleaned;
-    return QStringLiteral("audio/") + cleaned;
+    return prefix + name;
 }
 
 QString ScoreLint::resolveAudioFile(const QString& score_dir,

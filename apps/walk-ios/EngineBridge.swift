@@ -10,7 +10,7 @@ import Foundation
 /// with a lock so a destroy can never race an update; the C update
 /// calls themselves are lock-free inside the engine and only push
 /// into its ring buffers. Coordinates passed in are always WGS-84.
-final class EngineBridge {
+final class EngineBridge: @unchecked Sendable {
     enum EngineError: Error, LocalizedError {
         case createFailed
         case invalidArgument
@@ -18,6 +18,10 @@ final class EngineBridge {
         case assetNotFound
         case notSupported
         case deviceFailed
+        case invalidPackage
+        case checksumMismatch
+        case unsupportedPackage
+        case packageIO
         case unknown(Int32)
 
         init(resultCode: Int32) {
@@ -29,6 +33,10 @@ final class EngineBridge {
             case CTUNE_ERR_ASSET_NOT_FOUND.rawValue: self = .assetNotFound
             case CTUNE_ERR_NOT_SUPPORTED.rawValue: self = .notSupported
             case CTUNE_ERR_DEVICE.rawValue: self = .deviceFailed
+            case CTUNE_ERR_INVALID_PACKAGE.rawValue: self = .invalidPackage
+            case CTUNE_ERR_CHECKSUM_MISMATCH.rawValue: self = .checksumMismatch
+            case CTUNE_ERR_UNSUPPORTED_PACKAGE.rawValue: self = .unsupportedPackage
+            case CTUNE_ERR_IO.rawValue: self = .packageIO
             default: self = .unknown(resultCode)
             }
         }
@@ -41,6 +49,10 @@ final class EngineBridge {
             case .assetNotFound: return "音频分轨缺失，请先下载离线包"
             case .notSupported: return "当前构建不支持设备播放"
             case .deviceFailed: return "音频设备启动失败"
+            case .invalidPackage: return "离线包无效"
+            case .checksumMismatch: return "离线包校验失败"
+            case .unsupportedPackage: return "暂不支持此离线包格式"
+            case .packageIO: return "离线包读写失败，请检查可用空间"
             case .unknown(let code): return "引擎错误（\(code)）"
             }
         }
@@ -48,7 +60,7 @@ final class EngineBridge {
 
     private var engine: OpaquePointer?
     private let lock = NSLock()
-    private(set) var isRunning = false
+    private var isRunning = false
     private var interruptionObserver: NSObjectProtocol?
 
     init(sampleRate: Int32 = 48_000, channels: Int32 = 2) throws {
@@ -81,6 +93,22 @@ final class EngineBridge {
         let result = scoreJSONString.withCString { jsonPointer in
             assetDirectory.path.withCString { dirPointer in
                 ctune_load_scene_json(engine, jsonPointer, dirPointer)
+            }
+        }
+        guard result == CTUNE_OK.rawValue else {
+            throw EngineError(resultCode: result)
+        }
+    }
+
+    /// Validate and decode the package while playback is stopped.
+    func loadPackage(at archive: URL, extractingTo directory: URL) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let engine else { throw EngineError.createFailed }
+        guard !isRunning else { throw EngineError.invalidArgument }
+        let result = archive.path.withCString { path in
+            directory.path.withCString { target in
+                ctune_load_package(engine, path, target, nil)
             }
         }
         guard result == CTUNE_OK.rawValue else {
@@ -128,6 +156,8 @@ final class EngineBridge {
         try activateAudioSession()
         let result = ctune_start(engine)
         guard result == CTUNE_OK.rawValue else {
+            try? AVAudioSession.sharedInstance().setActive(
+                false, options: .notifyOthersOnDeactivation)
             throw EngineError(resultCode: result)
         }
         isRunning = true
@@ -218,14 +248,12 @@ final class EngineBridge {
                     AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                 let options = AVAudioSession.InterruptionOptions(
                     rawValue: optionsRaw)
-                if options.contains(.shouldResume), self.isRunning {
-                    try? self.activateAudioSession()
-                    self.lock.lock()
-                    if let engine = self.engine {
-                        _ = ctune_start(engine)
-                    }
-                    self.lock.unlock()
-                }
+                guard options.contains(.shouldResume) else { return }
+                self.lock.lock()
+                defer { self.lock.unlock() }
+                guard let engine = self.engine, self.isRunning else { return }
+                try? self.activateAudioSession()
+                _ = ctune_start(engine)
             @unknown default:
                 break
             }

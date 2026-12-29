@@ -150,8 +150,9 @@ int32_t ctune_get_last_error(char* out, int32_t capacity);
  * (including AES-256 paid packages) and ZIP64 archives return
  * CTUNE_ERR_UNSUPPORTED_PACKAGE: the locked stack carries no crypto
  * or ZIP dependency, so decryption happens before this API.
- * checksum.sha256 is required and must cover at least manifest.json
- * and score.json; every listed file is verified, as is every entry's
+ * checksum.sha256 must cover manifest.json, score.json and all audio.
+ * Stem, pool and bridge filenames are relative to audio/ and may
+ * include that prefix. Every listed file is verified, as is each
  * ZIP CRC-32. Entry paths that are absolute, contain ".." or a
  * backslash, or are symlinks are rejected (zip-slip guard). */
 
@@ -172,7 +173,7 @@ typedef struct {
 
 /* Validate a .ctune package without loading or extracting it:
  * ZIP structure, manifest, score and every checksum. out may be
- * NULL when only the result code matters. Main thread only. */
+ * NULL when only the result code matters. Not real-time safe. */
 int32_t ctune_inspect_package(const char* package_path,
                               ctune_package_info_t* out);
 
@@ -180,7 +181,8 @@ int32_t ctune_inspect_package(const char* package_path,
  * files are overwritten, nothing outside extract_dir is touched),
  * then load score.json with the extracted audio/ directory as the
  * asset dir. Replaces any previous scene like ctune_load_scene_json.
- * Playback must be stopped. out may be NULL. */
+ * Playback must be stopped. Call on a control or worker thread with
+ * exclusive access to the engine. out may be NULL. */
 int32_t ctune_load_package(ctune_engine_t* engine,
                            const char* package_path,
                            const char* extract_dir,
