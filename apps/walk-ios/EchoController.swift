@@ -18,6 +18,7 @@ import Foundation
 final class EchoController: ObservableObject {
     enum RecordPhase: Equatable {
         case idle
+        case requestingPermission
         case recording
         case reviewing
         case uploading
@@ -45,7 +46,9 @@ final class EchoController: ObservableObject {
     private var scene: WalkScene?
     private var lastCoordinate: GeoCoordinate?
     private var playedThisWalk: Set<String> = []
-    private var proximityTask: Task<Void, Never>?
+    private var playbackRequest: (id: UUID, task: Task<Void, Never>)?
+    private var nearbyRequest: (id: UUID, task: Task<Void, Never>)?
+    private var manualPlaybackID: String?
     private var cancellables: Set<AnyCancellable> = []
 
     private static let myEchoesDefaultsKey = "chartune.myEchoes.v1"
@@ -61,8 +64,12 @@ final class EchoController: ObservableObject {
             self?.finishRecording(fileURL: fileURL,
                                   durationMs: durationMs)
         }
+        recorder.onFailure = { [weak self] error in
+            self?.handleRecordingFailure(error)
+        }
         player.onPlaybackEnded = { [weak self] in
             guard let self else { return }
+            self.manualPlaybackID = nil
             self.onEngineDuck?(1.0)
             EchoAudioSession.endPlayback(
                 engineRunning: self.isEngineRunning())
@@ -93,32 +100,36 @@ final class EchoController: ObservableObject {
     // MARK: - Walk lifecycle (called by WalkViewModel)
 
     func beginWalk(scene: WalkScene, coordinate: GeoCoordinate?) {
+        cancelPlaybackRequest()
+        cancelNearbyRequest()
+        player.stopImmediately()
         self.scene = scene
         playedThisWalk = []
         nearbyEchoes = []
         nearestEchoDistanceM = nil
+        lastCoordinate = coordinate
         if let coordinate {
-            lastCoordinate = coordinate
             refreshNearby(coordinate: coordinate)
         }
     }
 
     func endWalk() {
-        player.fadeOutAndStop()
-        proximityTask?.cancel()
-        proximityTask = nil
+        stopPlayback()
+        cancelNearbyRequest()
     }
 
     func reset() {
         endWalk()
-        if recordPhase == .recording {
-            recorder.cancel()
-            onEngineDuck?(1.0)
-            EchoAudioSession.endRecording(
-                engineRunning: isEngineRunning())
+        cancelRecording()
+        if recordPhase == .uploading {
+            // The detached upload owns its file until the request completes.
+            player.stopImmediately()
+            draft = nil
+        } else {
+            discardDraft()
         }
-        discardDraft()
         scene = nil
+        lastCoordinate = nil
         nearbyEchoes = []
         nearestEchoDistanceM = nil
         recordPhase = .idle
@@ -129,24 +140,35 @@ final class EchoController: ObservableObject {
     func refreshNearby(coordinate: GeoCoordinate) {
         guard let scene else { return }
         lastCoordinate = coordinate
-        Task { @MainActor [weak self] in
+        cancelNearbyRequest()
+        let id = UUID()
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer {
+                if self.nearbyRequest?.id == id { self.nearbyRequest = nil }
+            }
             do {
                 let echoes = try await self.client.listEchoes(
                     sceneId: scene.id, coordinate: coordinate,
                     radiusM: 1000, limit: 50)
+                guard self.nearbyRequest?.id == id else { return }
                 self.nearbyEchoes = echoes
                 self.reconcileMyEchoes(with: echoes)
                 self.updateNearestDistance()
             } catch {
-                // Echoes are an enhancement layer; a failed pull
-                // (offline, not logged in, scene not registered on
-                // the server yet) never interrupts the music.
+                guard self.nearbyRequest?.id == id else { return }
                 if self.nearbyEchoes.isEmpty {
                     self.statusMessage = "附近回声暂时不可用"
                 }
             }
         }
+        nearbyRequest = (id, task)
+    }
+
+    private func cancelNearbyRequest() {
+        let task = nearbyRequest?.task
+        nearbyRequest = nil
+        task?.cancel()
     }
 
     /// A public Echo of mine appearing in the nearby list has been
@@ -175,6 +197,7 @@ final class EchoController: ObservableObject {
         updateNearestDistance()
 
         if let playingId = player.playingEchoId {
+            if playingId == manualPlaybackID { return }
             guard let echo = nearbyEchoes.first(where: {
                 $0.id == playingId
             }), let echoCoordinate = echo.coordinate else {
@@ -191,7 +214,7 @@ final class EchoController: ObservableObject {
         }
 
         guard recordPhase == .idle,
-              proximityTask == nil,
+              playbackRequest == nil,
               let candidate = nearbyByDistance.first(where: {
                   $0.distanceM <= EchoProximity.triggerRadiusM
                       && !playedThisWalk.contains($0.echo.id)
@@ -199,50 +222,67 @@ final class EchoController: ObservableObject {
               })
         else { return }
 
-        playedThisWalk.insert(candidate.echo.id)
-        let echo = candidate.echo
-        let distance = candidate.distanceM
-        proximityTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer { self.proximityTask = nil }
-            do {
-                try await self.player.play(echo: echo,
-                                           distanceM: distance)
-                self.onEngineDuck?(Self.playbackDuckGain)
-                self.statusMessage = echo.featured
-                    ? "精选回声 · 来自一位旅人"
-                    : "你听见了一段时空回声"
-                // Play counting is best-effort and never blocks.
-                _ = try? await self.client.recordPlay(echoId: echo.id)
-            } catch {
-                // Download/playback failure: stay silent, keep
-                // walking; the Echo remains listed in the sheet.
-            }
-        }
+        requestPlayback(echo: candidate.echo, manual: false)
     }
 
     /// Manual play from the nearby list (also used to hear my own
     /// approved/private Echo again).
     func playManually(echo: EchoItem) {
-        let distance = lastCoordinate.flatMap { coordinate in
-            echo.coordinate.map { coordinate.distanceMeters(to: $0) }
-        } ?? EchoProximity.fullVolumeRadiusM
-        Task { @MainActor [weak self] in
+        guard recordPhase == .idle else { return }
+        requestPlayback(echo: echo, manual: true)
+    }
+
+    private func requestPlayback(echo: EchoItem, manual: Bool) {
+        cancelPlaybackRequest()
+        let id = UUID()
+        let task = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer {
+                if self.playbackRequest?.id == id { self.playbackRequest = nil }
+            }
             do {
-                try await self.player.play(
-                    echo: echo,
-                    distanceM: min(distance,
-                                   EchoProximity.fullVolumeRadiusM))
+                try await self.player.play(echo: echo) {
+                    guard self.playbackRequest?.id == id, self.recordPhase == .idle else {
+                        return nil
+                    }
+                    if manual { return EchoProximity.fullVolumeRadiusM }
+                    guard let center = self.lastCoordinate,
+                          let point = self.nearbyEchoes.first(where: { $0.id == echo.id })?.coordinate
+                    else { return nil }
+                    let distance = center.distanceMeters(to: point)
+                    return distance <= EchoProximity.exitRadiusM ? distance : nil
+                }
+                guard self.playbackRequest?.id == id else { return }
+                self.manualPlaybackID = manual ? echo.id : nil
+                if !manual {
+                    self.playedThisWalk.insert(echo.id)
+                    self.statusMessage = echo.featured
+                        ? "精选回声 · 来自一位旅人"
+                        : "你听见了一段时空回声"
+                }
                 self.onEngineDuck?(Self.playbackDuckGain)
+                self.playbackRequest = nil
+                // Play accounting does not own the current playback request.
                 _ = try? await self.client.recordPlay(echoId: echo.id)
+            } catch is CancellationError {
+                return
             } catch {
-                self.errorMessage = error.localizedDescription
+                if manual, self.playbackRequest?.id == id {
+                    self.errorMessage = error.localizedDescription
+                }
             }
         }
+        playbackRequest = (id, task)
+    }
+
+    private func cancelPlaybackRequest() {
+        let task = playbackRequest?.task
+        playbackRequest = nil
+        task?.cancel()
     }
 
     func stopPlayback() {
+        cancelPlaybackRequest()
         player.fadeOutAndStop()
     }
 
@@ -272,24 +312,40 @@ final class EchoController: ObservableObject {
     }
 
     private var pendingContext: RecordContext?
+    private var recordingStartTask: Task<Void, Never>?
 
     func startRecording(context: RecordContext) {
         guard recordPhase == .idle else { return }
+        cancelPlaybackRequest()
+        errorMessage = nil
         pendingContext = context
         scene = context.scene
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        recordPhase = .requestingPermission
+        recordingStartTask = Task { @MainActor [weak self] in
             do {
-                onEngineDuck?(Self.recordingDuckGain)
-                try await recorder.start()
-                recordPhase = .recording
+                try await EchoAudioSession.requireMicrophonePermission()
+                guard !Task.isCancelled, let self,
+                      self.recordPhase == .requestingPermission else { return }
+                try self.beginAuthorizedRecording()
+                self.recordingStartTask = nil
+                self.recordPhase = .recording
             } catch {
-                onEngineDuck?(1.0)
-                EchoAudioSession.endRecording(
-                    engineRunning: isEngineRunning())
-                errorMessage = error.localizedDescription
-                pendingContext = nil
+                // The system prompt can outlive the sheet. Never let its
+                // result clear a newer request or change playback state.
+                guard !Task.isCancelled else { return }
+                self?.handleRecordingFailure(error)
             }
+        }
+    }
+
+    private func beginAuthorizedRecording() throws {
+        player.stopImmediately()
+        onEngineDuck?(Self.recordingDuckGain)
+        do {
+            try recorder.startAuthorizedRecording(engineRunning: isEngineRunning())
+        } catch {
+            onEngineDuck?(1.0)
+            throw error
         }
     }
 
@@ -300,31 +356,42 @@ final class EchoController: ObservableObject {
             finishRecording(fileURL: take.fileURL,
                             durationMs: take.durationMs)
         } catch {
-            onEngineDuck?(1.0)
-            EchoAudioSession.endRecording(
-                engineRunning: isEngineRunning())
-            errorMessage = error.localizedDescription
-            recordPhase = .idle
-            pendingContext = nil
+            handleRecordingFailure(error)
         }
     }
 
     func cancelRecording() {
-        recorder.cancel()
+        switch recordPhase {
+        case .requestingPermission:
+            recordingStartTask?.cancel()
+            recordingStartTask = nil
+        case .recording:
+            recorder.cancel()
+            restoreRecordingAudio()
+        case .idle, .reviewing, .uploading:
+            return
+        }
+        pendingContext = nil
+        recordPhase = .idle
+    }
+
+    private func restoreRecordingAudio() {
         onEngineDuck?(1.0)
         EchoAudioSession.endRecording(engineRunning: isEngineRunning())
-        recordPhase = .idle
-        pendingContext = nil
+    }
+
+    private func handleRecordingFailure(_ error: Error) {
+        cancelRecording()
+        errorMessage = error.localizedDescription
     }
 
     private func finishRecording(fileURL: URL, durationMs: Int64) {
-        onEngineDuck?(1.0)
-        EchoAudioSession.endRecording(engineRunning: isEngineRunning())
-        guard let context = pendingContext else {
-            try? FileManager.default.removeItem(at: fileURL)
-            recordPhase = .idle
+        guard recordPhase == .recording, let context = pendingContext else {
+            EchoRecorder.deleteRecording(at: fileURL)
+            cancelRecording()
             return
         }
+        restoreRecordingAudio()
         draft = EchoDraft(
             fileURL: fileURL,
             durationMs: durationMs,
@@ -339,7 +406,7 @@ final class EchoController: ObservableObject {
     }
 
     func previewDraft() {
-        guard let draft else { return }
+        guard let draft, recordPhase == .reviewing else { return }
         do {
             try player.playDraft(fileURL: draft.fileURL)
             onEngineDuck?(Self.playbackDuckGain)
@@ -371,6 +438,7 @@ final class EchoController: ObservableObject {
             errorMessage = "这部作品尚未在服务器登记，暂时无法发布回声"
             return
         }
+        player.stopImmediately()
         recordPhase = .uploading
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -398,6 +466,7 @@ final class EchoController: ObservableObject {
                 myEchoes.insert(record, at: 0)
                 saveMyEchoes()
                 try? FileManager.default.removeItem(at: draft.fileURL)
+                guard self.draft?.fileURL == draft.fileURL else { return }
                 self.draft = nil
                 recordPhase = .idle
                 statusMessage = visibility == .public
@@ -407,6 +476,10 @@ final class EchoController: ObservableObject {
                     refreshNearby(coordinate: coordinate)
                 }
             } catch {
+                guard self.draft?.fileURL == draft.fileURL else {
+                    try? FileManager.default.removeItem(at: draft.fileURL)
+                    return
+                }
                 recordPhase = .reviewing
                 errorMessage = error.localizedDescription
             }

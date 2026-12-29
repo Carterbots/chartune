@@ -34,6 +34,7 @@ final class WalkViewModel: ObservableObject {
     @Published private(set) var peerCoordinate: GeoCoordinate?
     @Published private(set) var elapsedSeconds: TimeInterval = 0
     @Published private(set) var walkedDistanceM: Double = 0
+    @Published private(set) var hasArrived = false
     @Published var errorMessage: String?
 
     let locationManager = LocationManager()
@@ -99,13 +100,14 @@ final class WalkViewModel: ObservableObject {
     /// walking/paused and on the finish page (docs/architecture.md §4.3).
     /// Binds WGS-84 lat/lng, heading and the
     /// nearest score node.
-    func beginEchoRecording() {
+    func beginEchoRecording() -> Bool {
+        if echoController.recordPhase != .idle { return true }
         guard let scene = selectedScene,
               let coordinate = userCoordinate
                   ?? locationManager.lastSample?.coordinate
         else {
             errorMessage = "还没有定位，无法在此处留下回声"
-            return
+            return false
         }
         let nearestNode = scene.nodes.min {
             coordinate.distanceMeters(to: $0.coordinate)
@@ -120,6 +122,7 @@ final class WalkViewModel: ObservableObject {
             headingDeg: Double(
                 locationManager.lastSample?.headingDeg ?? 0),
             nodeId: nodeId))
+        return true
     }
 
     // MARK: - Discovery / preparation
@@ -294,6 +297,7 @@ final class WalkViewModel: ObservableObject {
         weather = .unknown
         walkedDistanceM = 0
         elapsedSeconds = 0
+        hasArrived = false
         walkStartedAt = Date()
         lastWalkCoordinate = userCoordinate
         phase = .walking
@@ -333,6 +337,7 @@ final class WalkViewModel: ObservableObject {
     }
 
     private func stopWalk(releaseEngine: Bool) {
+        echoController.cancelRecording()
         engine?.stop()
         echoController.endWalk()
         if releaseEngine { engine = nil }
@@ -381,7 +386,7 @@ final class WalkViewModel: ObservableObject {
             echoController.updateProximity(
                 coordinate: sample.coordinate)
         }
-        checkFinish(sample: sample)
+        checkArrival(sample: sample)
     }
 
     private func pushEnvironment(sample: LocationSample) {
@@ -402,10 +407,10 @@ final class WalkViewModel: ObservableObject {
                         timestampUtcMs: sample.timestampUtcMs)
     }
 
-    /// Reaching the final node after actually walking the route ends
-    /// the piece; the rendezvous chorus is the engine's business.
-    private func checkFinish(sample: LocationSample) {
-        guard phase == .walking,
+    /// Arrival is geographic, not musical completion. Keep playback
+    /// and sync running until the walker explicitly finishes.
+    private func checkArrival(sample: LocationSample) {
+        guard !hasArrived, phase == .walking,
               let scene = selectedScene,
               let endNode = scene.endNode,
               elapsedSeconds > 60,
@@ -414,7 +419,7 @@ final class WalkViewModel: ObservableObject {
         let distance = sample.coordinate.distanceMeters(
             to: endNode.coordinate)
         if distance <= endNode.radiusM {
-            finishWalk()
+            hasArrived = true
         }
     }
 
@@ -422,16 +427,21 @@ final class WalkViewModel: ObservableObject {
 
     private func wireSync() {
         syncClient.onPeerState = { [weak self] peerState in
-            Task { @MainActor in
-                guard let self else { return }
-                self.peerCoordinate = peerState.coordinate
-                self.engine?.updatePeer(
-                    coordinate: peerState.coordinate,
-                    timestampUtcMs: peerState.timestampMs)
-            }
+            guard let self else { return }
+            self.peerCoordinate = peerState.coordinate
+            self.engine?.updatePeer(
+                coordinate: peerState.coordinate,
+                timestampUtcMs: peerState.timestampMs)
         }
         syncClient.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+        syncClient.$state
+            .sink { [weak self] state in
+                guard state != .connected, let self else { return }
+                self.peerCoordinate = nil
+                self.engine?.clearPeer()
+            }
             .store(in: &cancellables)
     }
 

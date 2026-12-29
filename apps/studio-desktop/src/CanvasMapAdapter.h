@@ -8,7 +8,7 @@
 
 /* Built-in vector map canvas: deep-abyss background, fine contour
  * grid, glowing amber route, node fences with hysteresis outer ring,
- * cyan virtual walker. Used whenever MapLibre Native is not linked
+ * amber walker and cyan companion. Used whenever MapLibre Native is not linked
  * (CTUNE_STUDIO_WITH_MAPLIBRE=OFF), so Studio always builds. All
  * coordinates are WGS-84; display conversion hooks stay identity. */
 class CanvasMapAdapter : public QQuickPaintedItem, public MapAdapter {
@@ -38,6 +38,8 @@ signals:
     void metersPerPixelChanged();
 
 protected:
+    void geometryChange(const QRectF& new_geometry,
+                        const QRectF& old_geometry) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
@@ -46,6 +48,7 @@ private:
     QPointF geoToScreen(GeoPoint point) const;
     GeoPoint screenToGeo(QPointF screen) const;
     void fitToScene();
+    void applyMetersPerPixel(double value);
     void drawContours(QPainter* painter) const;
     void drawRoute(QPainter* painter) const;
     void drawNodes(QPainter* painter) const;
@@ -54,6 +57,7 @@ private:
 
     GeoPoint center_{30.2431, 120.1412};
     double meters_per_pixel_ = 2.0;
+    bool auto_fit_ = false;
     QVector<MapNode> nodes_;
     QVector<MapRoute> routes_;
     bool has_walker_ = false;

@@ -1,0 +1,341 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="径音（chartune）是一套空间音乐创作与播放工具。用 Studio 把音乐写进路线，再用 Walk 边走边听。">
+  <meta name="color-scheme" content="light dark">
+  <title>径音 chartune — 空间音乐创作与播放</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f9f7f1;
+      --sky: #faecd5;
+      --panel: #fffdf8;
+      --line: #d4c9b7;
+      --text: #28231e;
+      --muted: #61584d;
+      --amber: #8a4510;
+      --amber-hover: #6f340b;
+      --on-amber: #fffdf8;
+      --mint: #1d6258;
+      --icon-glow: #f9e6c6;
+      --icon-shadow: #35241520;
+      --map-base: #f2ebdc;
+      --map-grid: #e2d9c6;
+      --map-water: #cfe3ea;
+      --map-street: #bcb099;
+      --map-contour: #9fac91;
+      --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
+    }
+
+  </style>
+  <style id="night-theme" media="(prefers-color-scheme: dark)">
+    :root {
+      color-scheme: dark;
+      --bg: #0b0d12;
+      --sky: #18232a;
+      --panel: #141821;
+      --line: #303846;
+      --text: #f3f2ef;
+      --muted: #b1bac8;
+      --amber: #f5b971;
+      --amber-hover: #ffd199;
+      --on-amber: #0b0d12;
+      --mint: #64e3d4;
+      --icon-glow: #293139;
+      --icon-shadow: #0005;
+      --map-base: #101720;
+      --map-grid: #26313d;
+      --map-water: #172938;
+      --map-street: #354454;
+      --map-contour: #344b48;
+    }
+  </style>
+  <script>
+    (() => {
+      const storageKey = 'chartune.theme';
+      const nightTheme = document.getElementById('night-theme');
+      const systemQuery = nightTheme.media;
+
+      function applyTheme(theme) {
+        if (theme === 'dark' || theme === 'light') {
+          nightTheme.media = theme === 'dark' ? 'all' : 'not all';
+          return theme;
+        }
+        nightTheme.media = systemQuery;
+        return 'system';
+      }
+
+      function readTheme() {
+        try {
+          return localStorage.getItem(storageKey);
+        } catch {
+          // Storage can be disabled. Keep the system default in that case.
+          return 'system';
+        }
+      }
+
+      const initialTheme = applyTheme(readTheme());
+      document.addEventListener('DOMContentLoaded', () => {
+        const choice = document.getElementById('theme-choice');
+        choice.value = initialTheme;
+        choice.addEventListener('change', () => {
+          const theme = applyTheme(choice.value);
+          try {
+            localStorage.setItem(storageKey, theme);
+          } catch (error) {
+            console.warn('无法保存外观设置；本页仍会使用所选外观。', error);
+          }
+        });
+        document.getElementById('theme-picker').hidden = false;
+      }, { once: true });
+    })();
+  </script>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: radial-gradient(ellipse at 75% 0, var(--sky), transparent 42rem), var(--bg);
+      color: var(--text);
+      font-family: system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.65;
+    }
+
+    h1, h2, h3, p, figure { margin: 0; }
+    a { color: inherit; text-underline-offset: 0.22em; }
+    a:hover { color: var(--amber); }
+    a:focus-visible, select:focus-visible { outline: 2px solid var(--mint); outline-offset: 4px; }
+
+    .wrap { width: min(70rem, calc(100% - 2rem)); margin-inline: auto; }
+
+    .masthead, .site-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 0.5rem 1.5rem;
+      padding-block: 1.25rem;
+    }
+
+    .masthead { border-bottom: 1px solid var(--line); }
+
+    .wordmark { font-size: 1rem; font-weight: 750; text-decoration: none; }
+    .masthead nav, .site-footer { color: var(--muted); font-size: 0.875rem; }
+    .masthead nav { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem 1.25rem; }
+
+    .theme-picker:not([hidden]) { display: inline-flex; align-items: center; gap: 0.4rem; }
+    .theme-picker select {
+      min-height: 2.25rem;
+      padding: 0.25rem 0.5rem;
+      border: 1px solid var(--line);
+      border-radius: 0.5rem;
+      background: var(--panel);
+      color: var(--text);
+      font: inherit;
+    }
+
+    .hero {
+      display: grid;
+      justify-items: center;
+      gap: clamp(1.75rem, 5vw, 3rem);
+      padding-block: clamp(3rem, 7vw, 5rem);
+      text-align: center;
+    }
+
+    .app-icon {
+      display: inline-grid;
+      place-items: center;
+      border: 1px solid var(--line);
+      border-radius: 1.4rem;
+      padding: 0.875rem;
+      background: linear-gradient(150deg, var(--icon-glow), var(--panel));
+      color: var(--amber);
+      box-shadow: 0 0.5rem 2rem var(--icon-shadow);
+    }
+
+    .card-label {
+      color: var(--amber);
+      font: 650 0.8rem / 1.5 var(--mono);
+      letter-spacing: 0.08em;
+    }
+
+    h1 {
+      margin-block: 0.75rem 0.35rem;
+      font-size: clamp(2.5rem, 7vw, 4.5rem);
+      font-weight: 800;
+      line-height: 1.15;
+    }
+
+    h1 span { color: var(--muted); font-size: 0.52em; font-weight: 650; }
+    .tagline { color: var(--amber); font-size: clamp(1.25rem, 4vw, 2rem); font-weight: 700; }
+    .intro { max-width: 36em; margin: 0.5rem auto 0; color: var(--muted); }
+    .platforms { margin-top: 0.85rem; color: var(--muted); font-size: 0.875rem; }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      margin-top: 1.25rem;
+    }
+
+    .button {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.65rem;
+      min-height: 2.75rem;
+      padding: 0.5rem 0.95rem;
+      border: 1px solid var(--line);
+      border-radius: 0.5rem;
+      font-size: 0.9375rem;
+      font-weight: 700;
+      text-decoration: none;
+    }
+
+    .button:hover { border-color: var(--amber); }
+    .button-primary { border-color: var(--amber); background: var(--amber); color: var(--on-amber); }
+    .button-primary:hover { background: var(--amber-hover); color: var(--on-amber); }
+
+    .route {
+      width: min(100%, 46rem);
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 1rem;
+      background: var(--panel);
+    }
+
+    .route svg { display: block; width: 100%; height: auto; }
+
+    .route figcaption {
+      padding: 0.75rem 1rem;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 0.875rem;
+    }
+
+    .route figcaption strong { color: var(--mint); font-weight: 650; }
+
+    .experience {
+      padding-block: clamp(2.5rem, 5vw, 4rem);
+      border-top: 1px solid var(--line);
+    }
+
+    h2 { margin-bottom: 1.25rem; font-size: clamp(1.55rem, 4vw, 2.25rem); line-height: 1.3; }
+    .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+
+    .card {
+      padding: clamp(1.25rem, 3vw, 2rem);
+      border: 1px solid var(--line);
+      border-radius: 0.75rem;
+      background: var(--panel);
+    }
+
+    .card + .card .card-label { color: var(--mint); }
+    h3 { margin-block: 0.65rem 0.45rem; font-size: 1.25rem; }
+    .card p:not(.card-label) { color: var(--muted); }
+    .site-footer { border-top: 1px solid var(--line); }
+
+    @media (max-width: 40rem) {
+      .cards { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="masthead wrap" id="top">
+    <a class="wordmark" href="#top">chartune 径音</a>
+    <nav aria-label="主导航">
+      <a href="#experience">Studio 与 Walk</a>
+      <a href="https://github.com/Carterbots/chartune">GitHub</a>
+      <label class="theme-picker" id="theme-picker" hidden>
+        外观
+        <select id="theme-choice">
+          <option value="system">跟随系统</option>
+          <option value="light">昼间</option>
+          <option value="dark">夜间</option>
+        </select>
+      </label>
+    </nav>
+  </header>
+
+  <main class="wrap">
+    <section class="hero" aria-labelledby="hero-title">
+      <div>
+        <div class="app-icon" aria-hidden="true">
+          <svg focusable="false" width="52" height="52" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.5">
+            <circle cx="12" cy="15" r="8"/>
+            <circle cx="12" cy="15" r="4.5"/>
+            <path d="M12 15 23 4v7" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <h1 id="hero-title">径音 <span lang="en">chartune</span></h1>
+        <p class="tagline">把音乐写进路线，边走边听。</p>
+        <p class="intro">径音是一套空间音乐创作与播放工具。把不同声部放在路线上，走到相应地点，就能听到它们加入。</p>
+        <p class="platforms">开发中 · Studio 桌面端 · Walk（iOS 和 Android）</p>
+        <div class="actions">
+          <a class="button button-primary" href="https://github.com/Carterbots/chartune">查看 GitHub 项目 <span aria-hidden="true">↗</span></a>
+          <a class="button" href="https://github.com/Carterbots/chartune/blob/main/docs/ctune-format.md">了解空间乐谱</a>
+        </div>
+      </div>
+
+      <figure class="route">
+        <svg aria-hidden="true" focusable="false" viewBox="0 0 560 400" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <pattern id="grid" width="28" height="28" patternUnits="userSpaceOnUse">
+              <path d="M 28 0 H 0 V 28" fill="none" stroke="var(--map-grid)"/>
+            </pattern>
+          </defs>
+          <rect width="560" height="400" fill="var(--map-base)"/>
+          <rect width="560" height="400" fill="url(#grid)"/>
+          <path d="M0 222c68-42 104-31 162-3s106 68 161 44c71-31 84-121 156-136 29-6 57-3 81 6v73c-36-13-60-11-86 4-39 22-60 81-124 110-77 35-151-16-213-42C87 257 44 262 0 295Z" fill="var(--map-water)"/>
+          <g fill="none" stroke="var(--map-street)" stroke-width="1.5">
+            <path d="M0 168 139 107 187 17M3 190l148-65L210 7M0 358l124-49 64 10 40 81M295 400l-37-73-72-27M560 268l-112 42-35 90M560 289l-95 35-29 76"/>
+            <path d="M259 0l-15 56 43 49 92 6 54-37 127 7M285 0l-12 49 29 35 73 5 53-36 132 7M120 0 93 66 0 91M0 115l111-28 34-87"/>
+          </g>
+          <g fill="none" stroke="var(--map-contour)" stroke-width="1.5">
+            <path d="M344 173c-17-35-79-42-103-18s-1 64 24 71 81-10 84-31c1-8-1-15-5-22Z"/>
+            <path d="M326 176c-12-25-54-30-71-12s1 41 18 46 52-7 55-20c1-5 0-10-2-14Z"/>
+            <path d="M309 179c-7-14-29-17-39-7s2 24 12 26 28-4 29-12c0-3-1-5-2-7Z"/>
+          </g>
+          <path d="M83 318 120 253l40-16 26-64 49-46 75 12 60-21 63 23 44-41" fill="none" stroke="var(--amber)" stroke-opacity=".18" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M83 318 120 253l40-16 26-64 49-46 75 12 60-21 63 23 44-41" fill="none" stroke="var(--amber)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          <g fill="var(--map-base)" stroke="var(--amber)" stroke-width="2">
+            <circle cx="83" cy="318" r="6"/>
+            <circle cx="235" cy="127" r="6"/>
+            <circle cx="477" cy="100" r="6"/>
+          </g>
+          <g fill="none" stroke="var(--mint)">
+            <circle cx="370" cy="118" r="21" stroke-opacity=".25"/>
+            <circle cx="370" cy="118" r="13" stroke-opacity=".55"/>
+            <circle cx="370" cy="118" r="5" fill="var(--mint)"/>
+          </g>
+        </svg>
+        <figcaption><strong>路线示意</strong> · 城市是唱片，你是唱针。</figcaption>
+      </figure>
+    </section>
+
+    <section class="experience" id="experience" aria-labelledby="experience-title">
+      <h2 id="experience-title">在地图上写，在路上听</h2>
+      <div class="cards">
+        <article class="card">
+          <p class="card-label">桌面创作</p>
+          <h3><span lang="en">Studio</span>：为一条路编曲</h3>
+          <p>导入空间乐谱，在地图上预览路线与触发区，模拟行走，再导出 <code>.ctune</code> 作品包。</p>
+        </article>
+        <article class="card">
+          <p class="card-label">iOS / Android</p>
+          <h3><span lang="en">Walk</span>：用脚步播放作品</h3>
+          <p>戴上耳机，听不同声部随你的位置加入。提前下载 <code>.ctune</code> 作品包，即可离线播放。</p>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer wrap">
+    <p>chartune 径音 · 开发中</p>
+    <a href="https://github.com/Carterbots/chartune/blob/main/LICENSE">MITNC-1.1 许可证</a>
+  </footer>
+</body>
+</html>

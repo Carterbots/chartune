@@ -1,7 +1,9 @@
 package com.chartune.walk
 
 import android.content.Context
+import android.util.Log
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -9,7 +11,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 
@@ -30,7 +34,7 @@ import org.json.JSONArray
  */
 class EchoController(
     context: Context,
-    authTokenProvider: () -> String,
+    private val authTokenProvider: () -> String,
     private val userIdProvider: () -> String,
 ) {
     enum class RecordPhase { IDLE, RECORDING, REVIEWING, UPLOADING }
@@ -74,7 +78,9 @@ class EchoController(
     private var scene: SceneSummary? = null
     private var lastPoint: GeoPoint? = null
     private var playedThisWalk: MutableSet<String> = mutableSetOf()
-    private var proximityJob: Job? = null
+    private var nearbyJob: Job? = null
+    private var playbackRequestJob: Job? = null
+    private var tracksPlaybackDistance = false
     private var pendingContext: RecordContext? = null
 
     init {
@@ -82,6 +88,7 @@ class EchoController(
             scope.launch { finishRecording(file, durationMs) }
         }
         player.onPlaybackEnded = {
+            tracksPlaybackDistance = false
             onEngineDuck?.invoke(1.0f)
             _uiState.update { it.copy(playingEchoId = null) }
         }
@@ -102,30 +109,38 @@ class EchoController(
     // --- Walk lifecycle (called by WalkViewModel) ---
 
     fun beginWalk(scene: SceneSummary, point: GeoPoint?) {
+        nearbyJob?.cancel()
+        stopImmediately()
         this.scene = scene
+        lastPoint = point
         playedThisWalk = mutableSetOf()
         _uiState.update {
             it.copy(nearbyEchoes = emptyList(), nearestEchoDistanceM = null)
         }
-        if (point != null) {
-            lastPoint = point
-            refreshNearby(point)
-        }
+        if (point != null) refreshNearby(point)
     }
 
     fun endWalk() {
-        player.fadeOutAndStop()
-        proximityJob?.cancel()
-        proximityJob = null
+        // The finished screen still offers the list and new manual playback.
+        stopPlayback()
     }
 
     fun reset() {
-        endWalk()
+        nearbyJob?.cancel()
+        nearbyJob = null
+        lastPoint = null
         if (_uiState.value.recordPhase == RecordPhase.RECORDING) {
             recorder.cancel()
             onEngineDuck?.invoke(1.0f)
         }
-        discardDraft()
+        if (_uiState.value.recordPhase == RecordPhase.UPLOADING) {
+            // The detached upload owns its file until the request completes.
+            stopImmediately()
+            _uiState.update { it.copy(draft = null) }
+        } else {
+            discardDraft()
+        }
+        pendingContext = null
         scene = null
         _uiState.update {
             it.copy(
@@ -141,26 +156,25 @@ class EchoController(
     fun refreshNearby(point: GeoPoint) {
         val currentScene = scene ?: return
         lastPoint = point
-        scope.launch {
-            runCatching {
-                client.listEchoes(
+        nearbyJob?.cancel()
+        nearbyJob = scope.launch {
+            try {
+                val echoes = client.listEchoes(
                     sceneId = currentScene.id,
                     center = point,
                     radiusM = EchoProximity.NEARBY_RADIUS_M,
                     limit = 50,
                 )
-            }.onSuccess { echoes ->
+                ensureActive()
                 _uiState.update { it.copy(nearbyEchoes = echoes) }
                 reconcileMyEchoes(echoes)
                 updateNearestDistance()
-            }.onFailure {
-                // Echoes are an enhancement layer; a failed pull
-                // (offline, not logged in, scene not registered on
-                // the server yet) never interrupts the music.
-                if (_uiState.value.nearbyEchoes.isEmpty()) {
-                    _uiState.update {
-                        it.copy(statusMessage = "附近回声暂时不可用")
-                    }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // A failed pull never interrupts the walk.
+                if (isActive && _uiState.value.nearbyEchoes.isEmpty()) {
+                    _uiState.update { it.copy(statusMessage = "附近回声暂时不可用") }
                 }
             }
         }
@@ -203,6 +217,7 @@ class EchoController(
 
         val playingId = player.state.value.playingEchoId
         if (playingId != null) {
+            if (!tracksPlaybackDistance) return
             val echo = _uiState.value.nearbyEchoes
                 .firstOrNull { it.id == playingId }
             val echoPoint = echo?.point
@@ -219,8 +234,8 @@ class EchoController(
             return
         }
 
-        if (_uiState.value.recordPhase != RecordPhase.IDLE) return
-        if (proximityJob?.isActive == true) return
+        if (_uiState.value.recordPhase != RecordPhase.IDLE || player.state.value.isPreviewingDraft) return
+        if (playbackRequestJob?.isActive == true) return
         val userId = userIdProvider()
         val candidate = nearbyByDistance().firstOrNull { (echo, distanceM) ->
             distanceM <= EchoProximity.TRIGGER_RADIUS_M &&
@@ -228,49 +243,71 @@ class EchoController(
                 echo.userId != userId
         } ?: return
 
-        val (echo, distanceM) = candidate
-        playedThisWalk += echo.id
-        proximityJob = scope.launch {
-            runCatching {
-                player.play(echo, distanceM)
-            }.onSuccess {
-                onEngineDuck?.invoke(PLAYBACK_DUCK_GAIN)
-                _uiState.update {
-                    it.copy(
-                        playingEchoId = echo.id,
-                        statusMessage = if (echo.featured) {
-                            "精选回声 · 来自一位旅人"
-                        } else {
-                            "你听见了一段时空回声"
-                        },
-                    )
-                }
-                // Play counting is best-effort and never blocks.
-                runCatching { client.recordPlay(echo.id) }
-            }
-            // Download/playback failure: stay silent, keep walking;
-            // the Echo remains listed in the sheet.
-        }
+        requestPlayback(candidate.first, manual = false)
     }
 
     /** Manual play from the nearby list (also used to hear my own
      * approved/private Echo again). */
     fun playManually(echo: EchoItem) {
-        scope.launch {
-            runCatching {
-                player.play(echo, EchoProximity.FULL_VOLUME_RADIUS_M)
-            }.onSuccess {
-                onEngineDuck?.invoke(PLAYBACK_DUCK_GAIN)
-                _uiState.update { it.copy(playingEchoId = echo.id) }
-                runCatching { client.recordPlay(echo.id) }
-            }.onFailure { error ->
-                setError(error.message ?: "回声播放失败")
+        if (_uiState.value.recordPhase != RecordPhase.IDLE) return
+        if (_uiState.value.nearbyEchoes.none { it.id == echo.id }) return
+        requestPlayback(echo, manual = true)
+    }
+
+    private fun requestPlayback(echo: EchoItem, manual: Boolean) {
+        stopImmediately()
+        playbackRequestJob = scope.launch {
+            try {
+                val started = player.play(echo) {
+                    // Location and list membership can change during download.
+                    val current = _uiState.value.nearbyEchoes.firstOrNull { it.id == echo.id }
+                        ?: return@play null
+                    if (manual) return@play EchoProximity.FULL_VOLUME_RADIUS_M
+                    val center = lastPoint ?: return@play null
+                    val point = current.point ?: return@play null
+                    GeoMath.haversineMeters(center, point).takeIf { it <= EchoProximity.EXIT_RADIUS_M }
+                }
+                if (!started) return@launch
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // Proximity failures are silent; manual playback can be retried.
+                if (manual && isActive) setError("回声播放失败")
+                return@launch
+            }
+            if (!manual) playedThisWalk += echo.id
+            tracksPlaybackDistance = !manual
+            onEngineDuck?.invoke(PLAYBACK_DUCK_GAIN)
+            _uiState.update {
+                val status = when {
+                    manual -> it.statusMessage
+                    echo.featured -> "精选回声 · 来自一位旅人"
+                    else -> "你听见了一段时空回声"
+                }
+                it.copy(playingEchoId = echo.id, statusMessage = status)
+            }
+            playbackRequestJob = null // Play accounting must not block the next trigger.
+            try {
+                client.recordPlay(echo.id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.d("EchoController", "Play count unavailable: ${error.javaClass.simpleName}")
             }
         }
     }
 
     fun stopPlayback() {
+        playbackRequestJob?.cancel()
+        playbackRequestJob = null
+        tracksPlaybackDistance = false
         player.fadeOutAndStop()
+    }
+
+    private fun stopImmediately() {
+        playbackRequestJob?.cancel()
+        playbackRequestJob = null
+        player.stopImmediately()
     }
 
     fun report(echo: EchoItem, reason: String) {
@@ -291,6 +328,7 @@ class EchoController(
 
     fun startRecording(context: RecordContext) {
         if (_uiState.value.recordPhase != RecordPhase.IDLE) return
+        stopImmediately()
         pendingContext = context
         scene = context.scene
         onEngineDuck?.invoke(RECORDING_DUCK_GAIN)
@@ -351,14 +389,16 @@ class EchoController(
     }
 
     fun previewDraft() {
+        if (_uiState.value.recordPhase != RecordPhase.REVIEWING) return
         val draft = _uiState.value.draft ?: return
+        stopImmediately()
         runCatching { player.playDraft(draft.file) }
             .onSuccess { onEngineDuck?.invoke(PLAYBACK_DUCK_GAIN) }
             .onFailure { error -> setError(error.message ?: "试听失败") }
     }
 
     fun discardDraft() {
-        player.stopImmediately()
+        stopImmediately()
         _uiState.value.draft?.file?.delete()
         _uiState.update {
             it.copy(
@@ -387,12 +427,15 @@ class EchoController(
             setError("这部作品尚未在服务器登记，暂时无法发布回声")
             return
         }
+        val token = authTokenProvider().trim()
+        val uploadClient = EchoClient { token }
+        stopImmediately()
         _uiState.update { it.copy(recordPhase = RecordPhase.UPLOADING) }
         scope.launch {
             runCatching {
-                val ticket = client.requestUploadTicket(draft.sceneId)
-                client.uploadAudio(draft.file, ticket)
-                client.createEcho(
+                val ticket = uploadClient.requestUploadTicket(draft.sceneId)
+                uploadClient.uploadAudio(draft.file, ticket)
+                uploadClient.createEcho(
                     sceneId = draft.sceneId,
                     nodeId = draft.nodeId,
                     objectKey = ticket.objectKey,
@@ -410,6 +453,11 @@ class EchoController(
                 )
                 val updated = listOf(record) + _uiState.value.myEchoes
                 draft.file.delete()
+                saveMyEchoes(updated)
+                if (_uiState.value.draft?.file != draft.file) {
+                    _uiState.update { it.copy(myEchoes = updated) }
+                    return@onSuccess
+                }
                 _uiState.update {
                     it.copy(
                         myEchoes = updated,
@@ -424,9 +472,12 @@ class EchoController(
                         },
                     )
                 }
-                saveMyEchoes(updated)
                 lastPoint?.let { refreshNearby(it) }
             }.onFailure { error ->
+                if (_uiState.value.draft?.file != draft.file) {
+                    draft.file.delete()
+                    return@onFailure
+                }
                 _uiState.update {
                     it.copy(recordPhase = RecordPhase.REVIEWING)
                 }

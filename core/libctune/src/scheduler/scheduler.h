@@ -19,9 +19,10 @@ namespace ctune {
 /* Adaptive-music scheduler: the heart of libctune.
  *
  * Threading contract:
- *  - loadScene() runs on the main thread (allocates, decodes stems).
- *  - updateEnvironment()/updatePeer() run on any thread and only push
- *    into lock-free ring buffers.
+ *  - loadScene() runs on a control thread with rendering stopped
+ *    (allocates, decodes stems).
+ *  - updateEnvironment()/updatePeer() each have one producer and push
+ *    into lock-free ring buffers. clearPeer() shares the peer producer.
  *  - render() runs on the real-time audio thread: it drains the ring
  *    buffers, advances the musical clock, evaluates zone/RTPC/
  *    rendezvous triggers against preallocated state, and mixes stems.
@@ -40,14 +41,19 @@ public:
     /* Parse score.json and decode every referenced stem from
      * asset_dir. Returns a ctune_result_t code. */
     int32_t loadScene(const std::string& json_text,
-                      const std::string& asset_dir);
+                      const std::string& asset_dir,
+                      ctune_asset_resolver_t resolver = nullptr,
+                      void* resolver_data = nullptr);
     /* Adopt an already-parsed score (the package reader parses it once
      * during validation) and decode every referenced stem. */
-    int32_t loadScene(Scene scene, const std::string& asset_dir);
+    int32_t loadScene(Scene scene, const std::string& asset_dir,
+                      ctune_asset_resolver_t resolver = nullptr,
+                      void* resolver_data = nullptr);
 
     void updateEnvironment(const ctune_env_state_t& state);
     void updatePeer(double lat_wgs84, double lng_wgs84,
                     int64_t timestamp_utc_ms);
+    void clearPeer();
     void setMasterGain(float gain_linear) {
         master_gain_.store(gain_linear, std::memory_order_relaxed);
     }
@@ -65,6 +71,8 @@ public:
      * and peer updates, trigger state, stem gains/playheads and the
      * reverb tail. Returns a ctune_result_t code. */
     int32_t resetPlayback();
+    // Only when no render call is active.
+    void discardPendingInput();
 
     astro::SunState sunState() const;
     void playbackState(ctune_playback_state_t& out) const;
@@ -83,6 +91,7 @@ private:
         double lat_wgs84;
         double lng_wgs84;
         int64_t timestamp_utc_ms;
+        uint32_t generation;
     };
 
     void applyEnvironment(const ctune_env_state_t& state);
@@ -107,6 +116,8 @@ private:
 
     SpscRingBuffer<EnvMessage, 64> env_queue_;
     SpscRingBuffer<PeerMessage, 64> peer_queue_;
+    std::atomic<uint32_t> peer_generation_{0};
+    uint32_t rendered_peer_generation_ = 0;
 
     /* Audio-thread state. */
     ctune_env_state_t env_{};

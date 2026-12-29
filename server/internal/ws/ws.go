@@ -9,6 +9,8 @@ package ws
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -118,9 +120,15 @@ type Server struct {
 	redis  *redis.Client
 	logger *slog.Logger
 
-	mu    sync.Mutex
-	rooms map[string]*room
-	seq   atomic.Uint64
+	mu         sync.Mutex
+	rooms      map[string]*room
+	instanceID string
+	seq        atomic.Uint64
+}
+
+// Redis broadcasts reach every server, including nodes with the same local sequence.
+func (s *Server) nextConnectionID() string {
+	return fmt.Sprintf("%s/%d", s.instanceID, s.seq.Add(1))
 }
 
 // New builds the sync server. JWTSecret is required.
@@ -131,8 +139,13 @@ func New(cfg Config, logger *slog.Logger) (*Server, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	var instanceID [16]byte
+	if _, err := rand.Read(instanceID[:]); err != nil {
+		return nil, fmt.Errorf("ws: generate instance ID: %w", err)
+	}
 	return &Server{
-		cfg: cfg,
+		instanceID: hex.EncodeToString(instanceID[:]),
+		cfg:        cfg,
 		redis: redis.NewClient(&redis.Options{
 			Addr:     cfg.RedisAddr,
 			Password: cfg.RedisPassword,
@@ -189,7 +202,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(maxMessageLen)
 	c := &client{
-		id:     fmt.Sprintf("%s/%d", claims.EffectiveUserID(), s.seq.Add(1)),
+		id:     s.nextConnectionID(),
 		userID: claims.EffectiveUserID(),
 		roomID: roomID,
 		conn:   conn,

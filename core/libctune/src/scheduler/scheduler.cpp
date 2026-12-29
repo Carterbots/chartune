@@ -29,24 +29,34 @@ Scheduler::Scheduler(int32_t sample_rate, int32_t channels)
 }
 
 int32_t Scheduler::loadScene(const std::string& json_text,
-                             const std::string& asset_dir) {
+                             const std::string& asset_dir,
+                             ctune_asset_resolver_t resolver, void* resolver_data) {
     Scene scene;
     std::string error;
     if (!parseSceneJson(json_text, scene, error)) {
         return CTUNE_ERR_INVALID_SCENE;
     }
-    return loadScene(std::move(scene), asset_dir);
+    return loadScene(std::move(scene), asset_dir, resolver, resolver_data);
 }
 
-int32_t Scheduler::loadScene(Scene scene, const std::string& asset_dir) {
+int32_t Scheduler::loadScene(Scene scene, const std::string& asset_dir,
+                             ctune_asset_resolver_t resolver, void* resolver_data) {
     if (scene.segments.empty()) {
         return CTUNE_ERR_INVALID_SCENE;
     }
     std::unordered_map<std::string, StemChannel> stems;
     auto load_stem = [&](const std::string& name) -> bool {
         if (name.empty() || stems.count(name) > 0) return true;
-        auto source = loadStemSource(joinPath(asset_dir, name), sample_rate_,
-                                     channels_);
+        std::string path;
+        if (resolver) {
+            if (name.find('\0') != std::string::npos) return false;
+            const char* resolved = resolver(name.c_str(), resolver_data);
+            if (!resolved || resolved[0] == '\0') return false;
+            path = resolved;
+        } else {
+            path = joinPath(asset_dir, name);
+        }
+        auto source = loadStemSource(path, sample_rate_, channels_);
         if (!source) return false;
         StemChannel channel;
         channel.source = std::move(source);
@@ -67,43 +77,37 @@ int32_t Scheduler::loadScene(Scene scene, const std::string& asset_dir) {
         }
     }
 
+    /* Stage the trigger maps before replacing the active scene, so no
+     * fallible allocations remain once the scheduler adopts it. */
+    decltype(zone_inside_) zone_inside;
+    decltype(rendezvous_fired_) rendezvous_fired;
+    for (const auto& trigger : scene.triggers) {
+        zone_inside.emplace(trigger.id, false);
+        rendezvous_fired.emplace(trigger.id, false);
+    }
     scene_ = std::move(scene);
     stems_ = std::move(stems);
+    zone_inside_ = std::move(zone_inside);
+    rendezvous_fired_ = std::move(rendezvous_fired);
     scene_loaded_ = true;
-    sample_position_ = 0;
-    segment_start_bar_ = 0;
-    pool_index_ = 0;
-    pending_at_sample_ = -1;
-    pending_segment_ = nullptr;
-    nearest_node_ = nullptr;
-    has_env_ = false;
-    has_peer_ = false;
-    reverb_wet_ = 0.0f;
-    reverb_wet_target_ = 0.0f;
-    std::fill(reverb_buffer_.begin(), reverb_buffer_.end(), 0.0f);
     samples_per_beat_ = sample_rate_ * 60.0 / scene_.bpm;
-    /* Pre-populate trigger state so the audio thread never inserts
-     * into a hash map (which could allocate). */
-    zone_inside_.clear();
-    rendezvous_fired_.clear();
-    for (const auto& trigger : scene_.triggers) {
-        zone_inside_[trigger.id] = false;
-        rendezvous_fired_[trigger.id] = false;
-    }
-    switchSegment(scene_.segments.front(), 500);
-    return CTUNE_OK;
+    return resetPlayback();
 }
 
-int32_t Scheduler::resetPlayback() {
-    if (!scene_loaded_ || scene_.segments.empty()) {
-        return CTUNE_ERR_NO_SCENE;
-    }
+void Scheduler::discardPendingInput() {
     EnvMessage env_message;
     while (env_queue_.pop(env_message)) {
     }
     PeerMessage peer_message;
     while (peer_queue_.pop(peer_message)) {
     }
+}
+
+int32_t Scheduler::resetPlayback() {
+    if (!scene_loaded_ || scene_.segments.empty()) {
+        return CTUNE_ERR_NO_SCENE;
+    }
+    discardPendingInput();
     sample_position_ = 0;
     segment_start_bar_ = 0;
     pool_index_ = 0;
@@ -132,6 +136,11 @@ int32_t Scheduler::resetPlayback() {
     published_peer_distance_m_.store(-1.0, std::memory_order_relaxed);
     published_nearest_distance_m_.store(0.0, std::memory_order_relaxed);
     published_reverb_wet_.store(0.0f, std::memory_order_relaxed);
+    published_sun_phase_.store(CTUNE_SUN_NIGHT, std::memory_order_relaxed);
+    sun_altitude_deg_.store(0.0, std::memory_order_relaxed);
+    sun_azimuth_deg_.store(0.0, std::memory_order_relaxed);
+    sunrise_utc_ms_.store(0, std::memory_order_relaxed);
+    sunset_utc_ms_.store(0, std::memory_order_relaxed);
     switchSegment(scene_.segments.front(), 500);
     return CTUNE_OK;
 }
@@ -142,7 +151,13 @@ void Scheduler::updateEnvironment(const ctune_env_state_t& state) {
 
 void Scheduler::updatePeer(double lat_wgs84, double lng_wgs84,
                            int64_t timestamp_utc_ms) {
-    peer_queue_.push(PeerMessage{lat_wgs84, lng_wgs84, timestamp_utc_ms});
+    peer_queue_.push(PeerMessage{lat_wgs84, lng_wgs84, timestamp_utc_ms,
+                                 peer_generation_.load(std::memory_order_relaxed)});
+}
+
+void Scheduler::clearPeer() {
+    // A disconnect must take effect even if the position queue is full.
+    peer_generation_.fetch_add(1, std::memory_order_release);
 }
 
 int64_t Scheduler::currentBar() const {
@@ -302,12 +317,12 @@ void Scheduler::evaluateTriggers() {
                 if (trigger.type == "zone_exit") runActions(trigger.actions);
             }
         } else if (trigger.type == "rtpc_continuous" &&
-                   trigger.source == "peer_distance_m" &&
-                   peer_distance >= 0.0) {
+                   trigger.source == "peer_distance_m") {
             const double span = trigger.range_far_m - trigger.range_near_m;
-            double t = span > 0.0
-                           ? (trigger.range_far_m - peer_distance) / span
-                           : 1.0;
+            double t = 0.0;
+            if (peer_distance >= 0.0) {
+                t = span > 0.0 ? (trigger.range_far_m - peer_distance) / span : 1.0;
+            }
             t = std::clamp(t, 0.0, 1.0);
             const double db = trigger.rtpc_db_far +
                               (trigger.rtpc_db_near - trigger.rtpc_db_far) *
@@ -341,10 +356,22 @@ void Scheduler::render(float* interleaved_out, uint32_t frames) {
         env_changed = true;
     }
     PeerMessage peer_message;
-    bool peer_changed = false;
+    PeerMessage latest_peer{};
+    bool received_peer = false;
     while (peer_queue_.pop(peer_message)) {
-        peer_lat_ = peer_message.lat_wgs84;
-        peer_lng_ = peer_message.lng_wgs84;
+        latest_peer = peer_message;
+        received_peer = true;
+    }
+    const uint32_t generation = peer_generation_.load(std::memory_order_acquire);
+    bool peer_changed = false;
+    if (rendered_peer_generation_ != generation) {
+        peer_changed = has_peer_;
+        has_peer_ = false;
+        rendered_peer_generation_ = generation;
+    }
+    if (received_peer && latest_peer.generation == generation) {
+        peer_lat_ = latest_peer.lat_wgs84;
+        peer_lng_ = latest_peer.lng_wgs84;
         has_peer_ = true;
         peer_changed = true;
     }

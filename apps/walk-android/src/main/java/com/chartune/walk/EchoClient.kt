@@ -278,35 +278,35 @@ class StorageClient(authTokenProvider: () -> String) {
         authTokenProvider = authTokenProvider,
     )
 
-    suspend fun presignPut(
-        objectKey: String,
-        contentType: String,
+    private suspend fun presignPut(
+        draftId: String,
+        fileName: String,
     ): StoragePresignTicket {
         val json = api.requestJson(
             method = "POST",
             path = "api/v1/storage/presign-put",
             jsonBody = JSONObject()
-                .put("object_key", objectKey)
-                .put("content_type", contentType)
-                .put("expires_in_seconds", 900),
-            requiresAuth = false,
+                .put("draft_id", draftId)
+                .put("file_name", fileName),
         )
         return StoragePresignTicket(
-            objectKey = json.optString("object_key", objectKey),
+            objectKey = json.getString("object_key").ifBlank {
+                throw ChartuneApiException("上传凭据缺少文件标识")
+            },
             uploadUrl = json.getString("upload_url"),
             downloadUrl = json.optString("download_url")
-                .takeIf { it.isNotBlank() },
+                .takeIf { !json.isNull("download_url") && it.isNotBlank() },
             expiresAtMs = json.optLong("expires_at_ms", 0L),
         )
     }
 
     suspend fun uploadBytes(
         bytes: ByteArray,
-        objectKey: String,
-        contentType: String,
+        draftId: String,
+        fileName: String,
     ): StoragePresignTicket {
-        val ticket = presignPut(objectKey, contentType)
-        api.putBytes(bytes, ticket.uploadUrl, contentType)
+        val ticket = presignPut(draftId, fileName)
+        api.putBytes(bytes, ticket.uploadUrl, "application/json")
         return ticket
     }
 }

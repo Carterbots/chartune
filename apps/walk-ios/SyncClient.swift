@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 
 /// Multiplayer position sync over `wss://<host>/ws/sync`
@@ -19,17 +20,17 @@ final class SyncClient: ObservableObject {
     @Published private(set) var state: ConnectionState = .disconnected
 
     /// Peer states from other walkers in the room (own echoes filtered).
-    var onPeerState: ((PeerState) -> Void)?
-    var onError: ((Error) -> Void)?
+    var onPeerState: (@MainActor (PeerState) -> Void)?
+    var onError: (@MainActor (Error) -> Void)?
 
     private let baseURL: URL
     private let userId: String
     private var task: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
     private var heartbeatTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
     private var roomId: String?
     private var token: String?
-    private var manualDisconnect = false
     private var reconnectAttempt = 0
 
     init(baseURL: URL, userId: String) {
@@ -38,15 +39,14 @@ final class SyncClient: ObservableObject {
     }
 
     func connect(roomId: String, token: String) {
+        teardown()
         self.roomId = roomId
         self.token = token
-        manualDisconnect = false
         reconnectAttempt = 0
         openConnection()
     }
 
     func disconnect() {
-        manualDisconnect = true
         roomId = nil
         token = nil
         teardown()
@@ -69,7 +69,7 @@ final class SyncClient: ObservableObject {
         task.send(.string(text)) { [weak self] error in
             guard let error else { return }
             Task { @MainActor in
-                self?.handleFailure(error)
+                self?.handleFailure(error, on: task)
             }
         }
     }
@@ -81,12 +81,18 @@ final class SyncClient: ObservableObject {
         guard var components = URLComponents(
             url: baseURL.appendingPathComponent("ws/sync"),
             resolvingAgainstBaseURL: false)
-        else { return }
+        else {
+            state = .disconnected
+            return
+        }
         components.queryItems = [
             URLQueryItem(name: "room_id", value: roomId),
             URLQueryItem(name: "token", value: token),
         ]
-        guard let url = components.url else { return }
+        guard let url = components.url else {
+            state = .disconnected
+            return
+        }
 
         state = reconnectAttempt == 0
             ? .connecting
@@ -94,48 +100,55 @@ final class SyncClient: ObservableObject {
         let task = URLSession.shared.webSocketTask(with: url)
         self.task = task
         task.resume()
-        state = .connected
         startReceiving(on: task)
         startHeartbeat(on: task)
     }
 
     private func teardown() {
+        let oldTask = task
+        task = nil
         receiveTask?.cancel()
         heartbeatTask?.cancel()
+        reconnectTask?.cancel()
         receiveTask = nil
         heartbeatTask = nil
-        task?.cancel(with: .goingAway, reason: nil)
-        task = nil
+        reconnectTask = nil
+        oldTask?.cancel(with: .goingAway, reason: nil)
     }
 
-    private func handleFailure(_ error: Error) {
-        guard !manualDisconnect else { return }
-        onError?(error)
+    private func handleFailure(_ error: Error, on task: URLSessionWebSocketTask) {
+        // Receive, send, and ping can all fail for the same socket. Only
+        // the first failure for the current socket can retire it and retry.
+        guard self.task === task else { return }
         teardown()
         reconnectAttempt += 1
         let delaySeconds = min(pow(2.0, Double(reconnectAttempt)), 30.0)
-        state = .reconnecting(attempt: reconnectAttempt)
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(
-                nanoseconds: UInt64(delaySeconds * 1_000_000_000))
-            guard let self, !self.manualDisconnect, self.roomId != nil
-            else { return }
+        reconnectTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(
+                    nanoseconds: UInt64(delaySeconds * 1_000_000_000))
+                try Task.checkCancellation()
+            } catch {
+                return
+            }
+            guard let self else { return }
+            self.reconnectTask = nil
             self.openConnection()
         }
+        state = .reconnecting(attempt: reconnectAttempt)
+        onError?(error)
     }
 
     private func startReceiving(on task: URLSessionWebSocketTask) {
-        receiveTask?.cancel()
         receiveTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 do {
                     let message = try await task.receive()
-                    guard let self else { return }
-                    self.reconnectAttempt = 0
+                    guard let self, self.task === task else { return }
+                    self.confirmConnection(on: task)
                     self.handle(message: message)
                 } catch {
-                    guard let self, !Task.isCancelled else { return }
-                    self.handleFailure(error)
+                    self?.handleFailure(error, on: task)
                     return
                 }
             }
@@ -161,17 +174,29 @@ final class SyncClient: ObservableObject {
         onPeerState?(peerState)
     }
 
+    private func confirmConnection(on task: URLSessionWebSocketTask) {
+        guard self.task === task, state != .connected else { return }
+        reconnectAttempt = 0
+        state = .connected
+    }
+
     private func startHeartbeat(on task: URLSessionWebSocketTask) {
-        heartbeatTask?.cancel()
         heartbeatTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 20_000_000_000)
-                guard !Task.isCancelled else { return }
-                task.sendPing { error in
-                    guard let error else { return }
-                    Task { @MainActor in
-                        self?.handleFailure(error)
+            while !Task.isCancelled, self?.task === task {
+                do {
+                    // The initial pong confirms an established socket even in an empty room.
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                        task.sendPing { error in
+                            if let error { continuation.resume(throwing: error) }
+                            else { continuation.resume() }
+                        }
                     }
+                    guard !Task.isCancelled else { return }
+                    self?.confirmConnection(on: task)
+                    try await Task.sleep(nanoseconds: 20_000_000_000)
+                } catch {
+                    if !Task.isCancelled { self?.handleFailure(error, on: task) }
+                    return
                 }
             }
         }

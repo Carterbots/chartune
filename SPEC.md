@@ -34,24 +34,52 @@
 
 ## 3. 仓库目录结构（严格遵循，禁止自创目录）
 
+下图列出模块边界与主要入口，省略部分源文件。在仓库内构建时，建议将 CMake 产物放在根目录或对应模块下的 `build/`，将发布产物放在根目录的 `dist/`。这些目录由 `.gitignore` 排除。
+
 ```text
 /
-├── SPEC.md
+├── README.md                    # 项目概览、模块入口与发布说明
+├── SPEC.md                      # 技术栈、目录约定与跨端数据契约
+├── LICENSE
+├── .gitignore                   # 本地配置、构建产物与缓存的忽略规则
+├── .github/workflows/
+│   └── build-release.yml         # 手动构建与发布预发行版
+├── docs/                        # 项目文档与 GitHub Pages 发布目录
+│   ├── index.html               # 中文静态项目主页（原生 HTML / CSS / SVG / JS）
+│   ├── .nojekyll                # 禁用 Jekyll 处理
+│   ├── architecture.md
+│   ├── build-and-release.md
+│   ├── ctune-format.md
+│   └── product.md
 ├── core/
 │   └── libctune/                # C++20 共享音频与天文计算核心
 │       ├── CMakeLists.txt
 │       ├── include/
 │       │   └── ctune_api.h      # 【唯一对外接口】纯 C99 头文件，供 Qt/Swift/JNI 调用
 │       ├── src/
-│       │   ├── scheduler/       # 自研音频调度器
+│       │   ├── ctune_api.cpp    # C 接口实现
+│       │   ├── scheduler/       # 乐谱解析、作品包读取与音频调度
 │       │   ├── audio/           # miniaudio / Oboe 封装层
 │       │   └── astro/           # 本地 SunCalc C++ 实现（计算日出日落、太阳高度角）
-│       └── tests/
+│       └── tests/               # 核心库单元测试
 ├── apps/
-│   ├── studio-desktop/          # Qt 6 + MapLibre Native 桌面端
-│   ├── walk-ios/                # SwiftUI iOS 客户端
-│   └── walk-android/            # Kotlin + Compose Android 客户端
+│   ├── studio-desktop/          # Qt 6 桌面端
+│   │   ├── CMakeLists.txt
+│   │   ├── qml/                 # Qt Quick 界面，入口 Main.qml
+│   │   └── src/                 # C++ 入口、地图适配、乐谱检查与导出
+│   ├── walk-ios/                # SwiftUI 客户端，Swift 源文件位于模块根目录
+│   │   ├── README.md            # Xcode 接入与文件职责
+│   │   ├── ChartuneWalkApp.swift
+│   │   └── ChartuneWalk-Bridging-Header.h
+│   └── walk-android/            # Kotlin + Compose 客户端
+│       ├── build.gradle.kts
+│       └── src/main/
+│           ├── AndroidManifest.xml
+│           ├── java/com/chartune/walk/  # Kotlin 源码，入口 MainActivity.kt
+│           └── cpp/                     # CMake 与 C 语言 JNI 桥接
 └── server/                      # Go 后端服务（API + WebSocket 同步）
+    ├── go.mod
+    ├── go.sum
     ├── cmd/
     │   ├── api/                 # REST API 入口（业务、PostGIS、天气代理、S3 签名）
     │   └── sync/                # WebSocket 实时同步服务入口（连接 Redis Pub/Sub）
@@ -99,6 +127,7 @@
 
    ctune_engine_t* ctune_create(int32_t sample_rate, int32_t channels);
    void ctune_destroy(ctune_engine_t* engine);
+   // 加载前必须停止内置音频设备及宿主的 ctune_render 调用。
    int32_t ctune_load_scene_json(ctune_engine_t* engine, const char* json_str, const char* asset_dir);
    // 客户端每 100ms~500ms 调用一次，内部自动运行 SunCalc 并平滑更新音频参数
    void ctune_update_environment(ctune_engine_t* engine, const ctune_env_state_t* state);
@@ -121,7 +150,7 @@
 1. **天文（离线本地算）**：在 `core/libctune/src/astro/` 中用纯 C++ `<cmath>` 实现 `SunCalc` 算法。输入 `(lat_wgs84, lng_wgs84, timestamp_utc_ms)`，直接算出太阳高度角（Altitude）、方位角（Azimuth）及晨昏蒙影阶段（Dawn/Day/Dusk/Night）。**禁止联网查询日出日落**。
 2. **天气（后端缓存代理）**：
    - 客户端请求 `GET /api/v1/weather?lat=xx&lng=xx&region=CN|GLOBAL`。
-   - Go 后端将经纬度按小数点后 2 位截断（约 1.1km 网格）作为 Redis Key：`weather:{grid_lat}:{grid_lng}`，缓存 **15 分钟**。
+   - Go 后端将经纬度按小数点后 2 位截断（约 1.1km 网格），并将规范化后的区域纳入 Redis Key：`weather:{region}:{grid_lat}:{grid_lng}`，缓存 **15 分钟**。
    - 缓存未命中时，`region=CN` 调和风天气 API，`region=GLOBAL` 调 OpenWeather API，清洗为统一的内部枚举 `weather_code` 后返回。
 
 ### 5.2 多人实时同步 (`server/cmd/sync`)
@@ -145,6 +174,7 @@
 2. 地理围栏/声音锚点表必须使用 `GEOGRAPHY(Point, 4326)` 或 `GEOGRAPHY(Polygon, 4326)` 类型（**注意用 `GEOGRAPHY` 而非 `GEOMETRY`**，以确保全球范围内直接以“米”为单位精确计算球面距离，并使用 `GIST` 索引）。
 3. 附近音频场景查询标准写法：`ST_DWithin(location, ST_SetSRID(ST_MakePoint($1, $2), 4326)::geography, $3)`（`$1`=经度, `$2`=纬度, `$3`=半径米数）。
 4. 音频文件**严禁**存入数据库或流经 Go 业务服务器内存；客户端上传时向 Go 申请 S3 `Presigned PUT URL` 直传，读取时直接走 CDN 域名。
+5. UGC 草稿通过 Bearer JWT 调用 `POST /api/v1/storage/presign-put`，只提交 `draft_id` 和 `file_name`（`score.json` 或 `manifest.json`）；对象键由服务端按已验证的身份生成，直传使用 `application/json`。
 
 ---
 

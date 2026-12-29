@@ -35,16 +35,19 @@ final class UGCViewModel: ObservableObject {
     @Published private(set) var isAuditioning = false
     @Published private(set) var auditionDistanceM: Double = 0
     @Published var auditionSpeedMultiplier: Double = 10
-    @Published private(set) var isSubmitting = false
+    @Published private(set) var submittingDraftID: String?
+    @Published private(set) var submissionErrors: [String: String] = [:]
+    @Published var submissionToken: String
+    @Published private(set) var isRequestingVoicePermission = false
     @Published private(set) var isRecordingVoiceMark = false
     @Published var errorMessage: String?
     @Published var statusMessage: String?
 
     let voiceRecorder = EchoRecorder()
 
-    private let config: AppConfig
+    private var voiceStartTask: Task<Void, Never>?
     private let locationManager: LocationManager
-    private let storageClient: StorageClient
+    private let apiBaseURL: URL
     private var locationCancellable: AnyCancellable?
     private var auditionEngine: EngineBridge?
     private var auditionTimer: Timer?
@@ -52,12 +55,15 @@ final class UGCViewModel: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
 
     init(config: AppConfig, locationManager: LocationManager) {
-        self.config = config
         self.locationManager = locationManager
-        storageClient = StorageClient(baseURL: config.apiBaseURL,
-                                      authToken: config.authToken)
+        apiBaseURL = config.apiBaseURL
+        submissionToken = config.authToken
         voiceRecorder.onAutoStop = { [weak self] fileURL, _ in
             self?.finishVoiceMark(fileURL: fileURL)
+        }
+        voiceRecorder.onFailure = { [weak self] error in
+            self?.cancelVoiceMark()
+            self?.errorMessage = error.localizedDescription
         }
         voiceRecorder.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -173,16 +179,33 @@ final class UGCViewModel: ObservableObject {
     }
 
     func startVoiceMark() {
-        guard !isRecordingVoiceMark else { return }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
+        guard !isRecordingVoiceMark, voiceStartTask == nil else { return }
+        isRequestingVoicePermission = true
+        voiceStartTask = Task { @MainActor [weak self] in
             do {
-                try await voiceRecorder.start()
-                isRecordingVoiceMark = true
+                try await EchoAudioSession.requireMicrophonePermission()
+                guard !Task.isCancelled, let self else { return }
+                self.stopAudition()
+                try self.voiceRecorder.startAuthorizedRecording(engineRunning: false)
+                self.voiceStartTask = nil
+                self.isRequestingVoicePermission = false
+                self.isRecordingVoiceMark = true
             } catch {
-                errorMessage = error.localizedDescription
+                guard !Task.isCancelled else { return }
+                self?.cancelVoiceMark()
+                self?.errorMessage = error.localizedDescription
             }
         }
+    }
+
+    func cancelVoiceMark() {
+        voiceStartTask?.cancel()
+        voiceStartTask = nil
+        isRequestingVoicePermission = false
+        guard isRecordingVoiceMark else { return }
+        voiceRecorder.cancel()
+        isRecordingVoiceMark = false
+        EchoAudioSession.endRecording(engineRunning: false)
     }
 
     func stopVoiceMark() {
@@ -286,7 +309,8 @@ final class UGCViewModel: ObservableObject {
         }
     }
 
-    func openSavedDraft(_ saved: UGCDraft) {
+    func openSavedDraft(_ draftID: String) {
+        guard let saved = savedDrafts.first(where: { $0.id == draftID }) else { return }
         stopAudition()
         draft = saved
         title = saved.title
@@ -303,16 +327,24 @@ final class UGCViewModel: ObservableObject {
         }
     }
 
-    func deleteSavedDraft(_ saved: UGCDraft) {
-        if draft?.id == saved.id {
+    func deleteSavedDraft(_ draftID: String) {
+        guard savedDrafts.contains(where: { $0.id == draftID }) else { return }
+        do {
+            let directory = try Self.draftDirectory(id: draftID, create: false)
+            try FileManager.default.removeItem(at: directory)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            // The local draft is already absent.
+        } catch {
+            errorMessage = "无法删除草稿：\(error.localizedDescription)"
+            return
+        }
+        if draft?.id == draftID {
             stopAudition()
             draft = nil
             draftNodes = []
         }
-        if let directory = try? Self.draftDirectory(id: saved.id) {
-            try? FileManager.default.removeItem(at: directory)
-        }
-        savedDrafts = Self.loadSavedDrafts()
+        savedDrafts.removeAll { $0.id == draftID }
+        submissionErrors[draftID] = nil
     }
 
     // MARK: - Local audition (virtual walker)
@@ -323,7 +355,8 @@ final class UGCViewModel: ObservableObject {
     /// must exist in Documents/ctune/templates/<template id>/;
     /// missing stems surface as assetNotFound, never silence.
     func startAudition() {
-        guard let draft, !isAuditioning else { return }
+        guard let draft, !isAuditioning, !isRecordingVoiceMark,
+              !isRequestingVoicePermission else { return }
         do {
             let scoreData = try Data(contentsOf: Self.draftDirectory(
                 id: draft.id).appendingPathComponent("score.json"))
@@ -419,20 +452,24 @@ final class UGCViewModel: ObservableObject {
     /// the draft package in object storage and returns its CDN
     /// share URL when configured; the local draft stays editable.
     func submitDraft() {
-        guard var draft, !isSubmitting else { return }
-        isSubmitting = true
+        guard let draft, submittingDraftID == nil else { return }
+        let token = submissionToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else {
+            submissionErrors[draft.id] = ChartuneAPIError.missingAuthToken.localizedDescription
+            return
+        }
+        let storageClient = StorageClient(baseURL: apiBaseURL, authToken: token)
+        submittingDraftID = draft.id
+        submissionErrors[draft.id] = nil
         Task { @MainActor [weak self] in
             guard let self else { return }
-            defer { isSubmitting = false }
+            defer { submittingDraftID = nil }
             do {
-                let directory = try Self.draftDirectory(id: draft.id)
-                let scoreData = try Data(contentsOf: directory
-                    .appendingPathComponent("score.json"))
-                let scoreKey = "ugc/\(config.userId)/\(draft.id)"
-                    + "/score.json"
+                let directory = try Self.draftDirectory(id: draft.id, create: false)
+                let scoreData = try Data(contentsOf: directory.appendingPathComponent("score.json"))
                 let ticket = try await storageClient.uploadData(
-                    scoreData, objectKey: scoreKey,
-                    contentType: "application/json")
+                    scoreData, draftID: draft.id, file: .score)
+                guard savedDrafts.contains(where: { $0.id == draft.id }) else { return }
                 let manifest = UGCManifest(
                     id: draft.id, title: draft.title,
                     templateId: draft.templateId,
@@ -440,23 +477,35 @@ final class UGCViewModel: ObservableObject {
                     totalDistanceM: draft.totalDistanceM,
                     nodeCount: draft.nodeCount,
                     markCount: draft.marks.count,
-                    scoreObjectKey: scoreKey)
-                let manifestData = try JSONEncoder().encode(manifest)
+                    scoreObjectKey: ticket.objectKey)
                 _ = try await storageClient.uploadData(
-                    manifestData,
-                    objectKey: "ugc/\(config.userId)/\(draft.id)"
-                        + "/manifest.json",
-                    contentType: "application/json")
-                draft.submittedObjectKey = scoreKey
-                draft.submittedAtMs = Int64.nowUtcMs
-                draft.shareURL = ticket.downloadUrl
-                try saveDraftMetadata(draft)
-                self.draft = draft
-                savedDrafts = Self.loadSavedDrafts()
-                statusMessage = "已提交，分享链接可以送给想送的人"
+                    JSONEncoder().encode(manifest), draftID: draft.id, file: .manifest)
+                try applySubmission(draftID: draft.id, directory: directory, ticket: ticket)
             } catch {
-                errorMessage = error.localizedDescription
+                if savedDrafts.contains(where: { $0.id == draft.id }) {
+                    submissionErrors[draft.id] = error.localizedDescription
+                }
             }
+        }
+    }
+
+    private func applySubmission(draftID: String, directory: URL,
+                                 ticket: StoragePresignResponse) throws {
+        guard let index = savedDrafts.firstIndex(where: { $0.id == draftID }) else { return }
+        let metadata = directory.appendingPathComponent("draft.json")
+        guard FileManager.default.fileExists(atPath: directory.appendingPathComponent("score.json").path),
+              FileManager.default.fileExists(atPath: metadata.path)
+        else { return }
+
+        var submitted = savedDrafts[index]
+        submitted.submittedObjectKey = ticket.objectKey
+        submitted.submittedAtMs = Int64.nowUtcMs
+        submitted.shareURL = ticket.downloadUrl.flatMap { $0.isEmpty ? nil : $0 }
+        try writeDraftMetadata(submitted, to: metadata)
+        savedDrafts[index] = submitted
+        if draft?.id == draftID {
+            draft = submitted
+            statusMessage = submitted.shareURL == nil ? "草稿已提交" : "草稿已提交，可以分享链接"
         }
     }
 
@@ -505,20 +554,25 @@ final class UGCViewModel: ObservableObject {
 
     private func saveDraftMetadata(_ draft: UGCDraft) throws {
         let directory = try Self.draftDirectory(id: draft.id)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(draft).write(
-            to: directory.appendingPathComponent("draft.json"))
+        try writeDraftMetadata(draft, to: directory.appendingPathComponent("draft.json"))
     }
 
-    static func draftDirectory(id: String) throws -> URL {
+    private func writeDraftMetadata(_ draft: UGCDraft, to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        try encoder.encode(draft).write(to: url, options: .atomic)
+    }
+
+    static func draftDirectory(id: String, create: Bool = true) throws -> URL {
         let documents = FileManager.default.urls(
             for: .documentDirectory, in: .userDomainMask)[0]
         let directory = documents
             .appendingPathComponent("ugc", isDirectory: true)
             .appendingPathComponent(id, isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: directory, withIntermediateDirectories: true)
+        if create {
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true)
+        }
         return directory
     }
 

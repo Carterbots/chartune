@@ -6,17 +6,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -50,6 +46,8 @@ import kotlin.math.sin
  * MainActivity; recording itself is driven by EchoController.
  */
 
+private val ECHO_ACTION_MIN_HEIGHT = 52.dp
+
 @Composable
 internal fun EchoRecordOverlay(
     controller: EchoController,
@@ -75,103 +73,53 @@ internal fun EchoRecordOverlay(
         previousPhase = state.recordPhase
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(AbyssBlack),
+    WalkOverlay(
+        title = "时空回声",
+        subtitle = "在你站的地方，留下一段声音给未来的旅人",
+        onClose = {
+            if (state.recordPhase == EchoController.RecordPhase.RECORDING) {
+                controller.cancelRecording()
+            }
+            onClose()
+        },
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            Row(verticalAlignment = Alignment.Top) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "时空回声",
-                        color = TextPrimary,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        "在你站的地方，留下一段声音给未来的旅人",
-                        color = TextMuted,
-                        fontSize = 14.sp,
-                    )
-                }
-                TextButton(onClick = {
-                    if (state.recordPhase ==
-                        EchoController.RecordPhase.RECORDING
-                    ) {
-                        controller.cancelRecording()
-                    }
+        when (state.recordPhase) {
+            EchoController.RecordPhase.IDLE -> EchoIdleCard(
+                onStartRecording = onStartRecording,
+            )
+            EchoController.RecordPhase.RECORDING -> EchoRecordingCard(
+                elapsedMs = recorderState.elapsedMs,
+                level = recorderState.level,
+                onStop = controller::stopRecording,
+                onCancel = {
+                    controller.cancelRecording()
                     onClose()
-                }) { Text("关闭", color = TextMuted) }
-            }
-
-            when (state.recordPhase) {
-                EchoController.RecordPhase.IDLE -> EchoIdleCard(
-                    onStartRecording = onStartRecording,
-                )
-                EchoController.RecordPhase.RECORDING -> EchoRecordingCard(
-                    elapsedMs = recorderState.elapsedMs,
-                    level = recorderState.level,
-                    onStop = controller::stopRecording,
-                    onCancel = {
-                        controller.cancelRecording()
-                        onClose()
-                    },
-                )
-                EchoController.RecordPhase.REVIEWING,
-                EchoController.RecordPhase.UPLOADING -> EchoReviewCard(
-                    state = state,
-                    visibility = visibility,
-                    onVisibilityChange = { visibility = it },
-                    transcript = transcript,
-                    onTranscriptChange = { transcript = it },
-                    onPreview = controller::previewDraft,
-                    onSubmit = {
-                        controller.submitDraft(visibility, transcript)
-                    },
-                    onDiscard = {
-                        controller.discardDraft()
-                        onClose()
-                    },
-                )
-            }
-
-            state.statusMessage?.let { status ->
-                Text(status, color = EchoViolet, fontSize = 14.sp)
-            }
-            state.errorMessage?.let { error ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        error,
-                        color = Color(0xFFE57373),
-                        fontSize = 14.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = controller::dismissError) {
-                        Text("知道了", color = EchoViolet)
-                    }
-                }
-            }
+                },
+            )
+            EchoController.RecordPhase.REVIEWING,
+            EchoController.RecordPhase.UPLOADING -> EchoReviewCard(
+                state = state,
+                visibility = visibility,
+                onVisibilityChange = { visibility = it },
+                transcript = transcript,
+                onTranscriptChange = { transcript = it },
+                onPreview = controller::previewDraft,
+                onSubmit = {
+                    controller.submitDraft(visibility, transcript)
+                },
+                onDiscard = {
+                    controller.discardDraft()
+                    onClose()
+                },
+            )
         }
+        EchoFeedback(state, onDismissError = controller::dismissError)
     }
 }
 
 @Composable
 private fun EchoIdleCard(onStartRecording: () -> Unit) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(SlatePanel)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
+    WalkOverlayPanel(spacing = 14.dp) {
         Text(
             "录 3~10 秒：环境音、哼唱，或一句话寄语",
             color = TextPrimary,
@@ -191,12 +139,12 @@ private fun EchoIdleCard(onStartRecording: () -> Unit) {
             onClick = onStartRecording,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
+                .heightIn(min = ECHO_ACTION_MIN_HEIGHT),
             colors = ButtonDefaults.buttonColors(
                 containerColor = EchoViolet,
                 contentColor = AbyssBlack,
             ),
-            shape = RoundedCornerShape(16.dp),
+            shape = WALK_CARD_SHAPE,
         ) {
             Text("开始录制", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
@@ -210,15 +158,7 @@ private fun EchoRecordingCard(
     onStop: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(SlatePanel)
-            .padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
+    WalkOverlayPanel(spacing = 18.dp, horizontalAlignment = Alignment.CenterHorizontally) {
         LevelMeter(level = level)
         Text(
             "%.1f / 10 秒".format(elapsedMs / 1000.0),
@@ -233,12 +173,12 @@ private fun EchoRecordingCard(
             onClick = onStop,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
+                .heightIn(min = ECHO_ACTION_MIN_HEIGHT),
             colors = ButtonDefaults.buttonColors(
                 containerColor = EchoViolet,
                 contentColor = AbyssBlack,
             ),
-            shape = RoundedCornerShape(16.dp),
+            shape = WALK_CARD_SHAPE,
         ) {
             Text("录好了", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
@@ -261,28 +201,18 @@ private fun EchoReviewCard(
 ) {
     val uploading =
         state.recordPhase == EchoController.RecordPhase.UPLOADING
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(SlatePanel)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
+    WalkOverlayPanel(spacing = 16.dp) {
         state.draft?.let { draft ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "已录 %.1f 秒 · %s".format(
-                        draft.durationMs / 1000.0,
-                        draft.sceneTitle,
-                    ),
-                    color = TextPrimary,
-                    fontSize = 15.sp,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedButton(onClick = onPreview) {
-                    Text("试听", color = EchoViolet)
-                }
+            Text(
+                "已录 %.1f 秒 · %s".format(
+                    draft.durationMs / 1000.0,
+                    draft.sceneTitle,
+                ),
+                color = TextPrimary,
+                fontSize = 15.sp,
+            )
+            OutlinedButton(onClick = onPreview, enabled = !uploading, modifier = Modifier.fillMaxWidth()) {
+                Text("试听", color = EchoViolet)
             }
         }
         EchoVisibility.entries.forEach { option ->
@@ -316,12 +246,12 @@ private fun EchoReviewCard(
             enabled = !uploading,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(52.dp),
+                .heightIn(min = ECHO_ACTION_MIN_HEIGHT),
             colors = ButtonDefaults.buttonColors(
                 containerColor = EchoViolet,
                 contentColor = AbyssBlack,
             ),
-            shape = RoundedCornerShape(16.dp),
+            shape = WALK_CARD_SHAPE,
         ) {
             if (uploading) {
                 CircularProgressIndicator(
@@ -384,38 +314,15 @@ internal fun EchoListOverlay(
     onClose: () -> Unit,
 ) {
     val state by controller.uiState.collectAsState()
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(AbyssBlack),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "回声",
-                    color = TextPrimary,
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = onClose) {
-                    Text("关闭", color = TextMuted)
-                }
-            }
-
+    WalkOverlay(title = "回声", onClose = onClose) {
+        val nearby = controller.nearbyByDistance()
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
                 "附近的回声",
                 color = EchoViolet,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.SemiBold,
             )
-            val nearby = controller.nearbyByDistance()
             if (nearby.isEmpty()) {
                 Text(
                     "这条路上还没有回声。走近回声标记时，它会自动响起。",
@@ -424,55 +331,19 @@ internal fun EchoListOverlay(
                 )
             }
             nearby.forEach { (echo, distanceM) ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(SlatePanel)
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            echo.transcript.ifBlank {
-                                if (echo.featured) {
-                                    "精选回声"
-                                } else {
-                                    "一段时空回声"
-                                }
-                            },
-                            color = TextPrimary,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                        )
-                        Text(
-                            "${formatDistance(distanceM)} 外 · " +
-                                "${echo.durationMs / 1000} 秒 · " +
-                                "被听过 ${echo.playCount} 次",
-                            color = TextMuted,
-                            fontSize = 12.sp,
-                        )
-                    }
-                    if (state.playingEchoId == echo.id) {
-                        TextButton(onClick = controller::stopPlayback) {
-                            Text("停止", color = EchoViolet)
-                        }
-                    } else {
-                        TextButton(
-                            onClick = { controller.playManually(echo) }
-                        ) {
-                            Text("播放", color = EchoViolet)
-                        }
-                    }
-                    TextButton(
-                        onClick = { controller.report(echo, "内容不适") }
-                    ) {
-                        Text("举报", color = TextMuted)
-                    }
-                }
+                val isPlaying = state.playingEchoId == echo.id
+                NearbyEchoCard(
+                    echo = echo,
+                    distanceM = distanceM,
+                    isPlaying = isPlaying,
+                    onTogglePlayback = {
+                        if (isPlaying) controller.stopPlayback() else controller.playManually(echo)
+                    },
+                    onReport = { controller.report(echo, "内容不适") },
+                )
             }
-
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
                 "我的回声",
                 color = MorningAmber,
@@ -483,68 +354,84 @@ internal fun EchoListOverlay(
                 Text("你还没有留下回声。", color = TextMuted, fontSize = 14.sp)
             }
             state.myEchoes.forEach { record ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(SlatePanel)
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            record.transcript.ifBlank { record.sceneTitle },
-                            color = TextPrimary,
-                            fontSize = 15.sp,
-                            maxLines = 1,
-                        )
-                        Text(
-                            (if (record.visibility == EchoVisibility.PUBLIC) {
-                                "公开"
-                            } else {
-                                "私密"
-                            }) + " · ${record.durationMs / 1000} 秒",
-                            color = TextMuted,
-                            fontSize = 12.sp,
-                        )
-                        if (record.moderationStatus ==
-                            EchoModerationStatus.REJECTED &&
-                            record.moderationReason.isNotBlank()
-                        ) {
-                            Text(
-                                record.moderationReason,
-                                color = Color(0xFFE57373),
-                                fontSize = 12.sp,
-                            )
-                        }
-                    }
-                    ModerationChip(status = record.moderationStatus)
-                    TextButton(
-                        onClick = { controller.deleteMyEcho(record) }
-                    ) {
-                        Text("删除", color = Color(0xFFE57373))
-                    }
-                }
+                MyEchoCard(record, onDelete = { controller.deleteMyEcho(record) })
             }
+        }
+        EchoFeedback(state, onDismissError = controller::dismissError)
+    }
+}
 
-            state.statusMessage?.let { status ->
-                Text(status, color = EchoViolet, fontSize = 14.sp)
+@Composable
+private fun NearbyEchoCard(
+    echo: EchoItem,
+    distanceM: Double,
+    isPlaying: Boolean,
+    onTogglePlayback: () -> Unit,
+    onReport: () -> Unit,
+) {
+    WalkOverlayPanel(spacing = 8.dp) {
+        Text(
+            echo.transcript.ifBlank { if (echo.featured) "精选回声" else "一段时空回声" },
+            color = TextPrimary,
+            fontSize = 15.sp,
+        )
+        Text(
+            "${formatDistance(distanceM)} 外 · " +
+                "${echo.durationMs / 1000} 秒 · 被听过 ${echo.playCount} 次",
+            color = TextMuted,
+            fontSize = 12.sp,
+        )
+        WalkOverlayCardActions {
+            TextButton(onClick = onTogglePlayback) {
+                Text(if (isPlaying) "停止" else "播放", color = EchoViolet)
             }
-            state.errorMessage?.let { error ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        error,
-                        color = Color(0xFFE57373),
-                        fontSize = 14.sp,
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(onClick = controller::dismissError) {
-                        Text("知道了", color = EchoViolet)
-                    }
-                }
+            TextButton(onClick = onReport) {
+                Text("举报", color = TextMuted)
             }
-            Spacer(Modifier.height(12.dp))
+        }
+    }
+}
+
+@Composable
+private fun MyEchoCard(record: LocalEchoRecord, onDelete: () -> Unit) {
+    val visibility = if (record.visibility == EchoVisibility.PUBLIC) "公开" else "私密"
+    WalkOverlayPanel(spacing = 8.dp) {
+        Text(
+            record.transcript.ifBlank { record.sceneTitle },
+            color = TextPrimary,
+            fontSize = 15.sp,
+        )
+        Text("$visibility · ${record.durationMs / 1000} 秒", color = TextMuted, fontSize = 12.sp)
+        ModerationChip(status = record.moderationStatus)
+        if (record.moderationStatus == EchoModerationStatus.REJECTED &&
+            record.moderationReason.isNotBlank()
+        ) {
+            Text(record.moderationReason, color = Color(0xFFE57373), fontSize = 12.sp)
+        }
+        WalkOverlayCardActions {
+            TextButton(onClick = onDelete) {
+                Text("删除", color = Color(0xFFE57373))
+            }
+        }
+    }
+}
+
+@Composable
+private fun EchoFeedback(state: EchoController.EchoUiState, onDismissError: () -> Unit) {
+    state.statusMessage?.let { status ->
+        Text(status, color = EchoViolet, fontSize = 14.sp)
+    }
+    state.errorMessage?.let { error ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                error,
+                color = Color(0xFFE57373),
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onDismissError) {
+                Text("知道了", color = EchoViolet)
+            }
         }
     }
 }

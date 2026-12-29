@@ -32,7 +32,9 @@ outside the MapKit encapsulation in `MapAdapter.swift`.
 
 There is no checked-in `.xcodeproj`; create an iOS App project
 (SwiftUI lifecycle, Swift 5.10+) and add every `.swift` file in this
-directory plus the bridging header, then:
+directory plus the bridging header. Include `WalkAppearance.swift` in
+the app target's Target Membership; it provides the shared colors and
+layout helpers used by `ContentView.swift` and the other views. Then:
 
 1. **Build libctune** for the target architecture, e.g. for a device:
 
@@ -122,7 +124,8 @@ directory plus the bridging header, then:
   中点设 Echo 槽）。草稿存 `Documents/ugc/<draft id>/`，可本地
   试听（虚拟行人沿路线驱动 libctune，模板分轨需放在
   `Documents/ctune/templates/<template id>/`，缺失会明确报错）。
-  提交走已有 `POST /api/v1/storage/presign-put` 把
-  `score.json` + `manifest.json` 直传到
-  `ugc/<user_id>/<draft id>/`；服务端尚无场景登记接口，提交
-  目前是对象存储里的草稿包 + CDN 分享链接。
+  提交时填写有效的访问令牌（JWT），或通过 `ContentView(config:)` 注入；令牌仅保存在内存中。
+  客户端向 `POST /api/v1/storage/presign-put` 发送 `draft_id` 和 `file_name`，
+  服务端从已验证的身份生成对象键。`score.json` 和 `manifest.json`
+  直传到 `ugc/<user_id>/<draft id>/`。服务端尚无场景登记接口；
+  配置 CDN 后才会返回分享链接。

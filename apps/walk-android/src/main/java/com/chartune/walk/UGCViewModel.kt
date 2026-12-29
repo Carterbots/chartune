@@ -1,8 +1,13 @@
 package com.chartune.walk
 
 import android.content.Context
+import androidx.annotation.MainThread
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,8 +34,7 @@ import org.json.JSONObject
  */
 class UGCViewModel(
     context: Context,
-    authTokenProvider: () -> String,
-    private val userIdProvider: () -> String,
+    private val authTokenProvider: () -> String,
     private val engineSampleRate: Int,
 ) {
     enum class RouteMode(val displayName: String) {
@@ -54,14 +58,14 @@ class UGCViewModel(
         val isAuditioning: Boolean = false,
         val auditionDistanceM: Double = 0.0,
         val auditionSpeedMultiplier: Double = 10.0,
-        val isSubmitting: Boolean = false,
+        val submittingDraftId: String? = null,
+        val submissionErrors: Map<String, String> = emptyMap(),
         val isRecordingVoiceMark: Boolean = false,
         val errorMessage: String? = null,
         val statusMessage: String? = null,
     )
 
     private val appContext = context.applicationContext
-    private val storageClient = StorageClient(authTokenProvider)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     val voiceRecorder = EchoRecorder(appContext)
@@ -252,6 +256,12 @@ class UGCViewModel(
             }
     }
 
+    fun cancelVoiceMark() {
+        if (!_uiState.value.isRecordingVoiceMark) return
+        voiceRecorder.cancel()
+        _uiState.update { it.copy(isRecordingVoiceMark = false) }
+    }
+
     private fun finishVoiceMark(file: File) {
         _uiState.update { it.copy(isRecordingVoiceMark = false) }
         val fileName = "mark-voice-${System.currentTimeMillis()}.wav"
@@ -318,6 +328,7 @@ class UGCViewModel(
 
     // --- Generation ---
 
+    @MainThread
     fun generateDraft() {
         val state = _uiState.value
         val route = effectiveTrack(state)
@@ -364,7 +375,9 @@ class UGCViewModel(
             }
     }
 
-    fun openSavedDraft(saved: UgcDraft) {
+    @MainThread
+    fun openSavedDraft(draftId: String) {
+        val saved = _uiState.value.savedDrafts.firstOrNull { it.id == draftId } ?: return
         stopAudition()
         val generated = ScoreDraftGenerator.generate(
             draftId = saved.id,
@@ -387,13 +400,25 @@ class UGCViewModel(
         }
     }
 
-    fun deleteSavedDraft(saved: UgcDraft) {
-        if (_uiState.value.draft?.id == saved.id) {
-            stopAudition()
-            _uiState.update { it.copy(draft = null, draftNodes = emptyList()) }
+    @MainThread
+    fun deleteSavedDraft(draftId: String) {
+        if (_uiState.value.savedDrafts.none { it.id == draftId }) return
+        val directory = draftDirectory(draftId)
+        val deleted = !directory.exists() || directory.deleteRecursively()
+        if (!deleted) setError("草稿删除失败，请重试")
+
+        // A partial delete can still remove draft.json; drop that draft from the editor too.
+        if (!deleted && File(directory, "draft.json").isFile) return
+        if (_uiState.value.draft?.id == draftId) stopAudition()
+        _uiState.update { state ->
+            val wasSelected = state.draft?.id == draftId
+            state.copy(
+                draft = if (wasSelected) null else state.draft,
+                draftNodes = if (wasSelected) emptyList() else state.draftNodes,
+                savedDrafts = state.savedDrafts.filterNot { it.id == draftId },
+                submissionErrors = state.submissionErrors - draftId,
+            )
         }
-        draftDirectory(saved.id).deleteRecursively()
-        _uiState.update { it.copy(savedDrafts = loadSavedDrafts()) }
     }
 
     // --- Local audition (virtual walker) ---
@@ -532,18 +557,24 @@ class UGCViewModel(
      */
     fun submitDraft() {
         val draft = _uiState.value.draft ?: return
-        if (_uiState.value.isSubmitting) return
-        _uiState.update { it.copy(isSubmitting = true) }
+        if (_uiState.value.submittingDraftId != null) return
+        val token = authTokenProvider().trim()
+        if (token.isEmpty()) {
+            _uiState.update {
+                it.copy(submissionErrors = it.submissionErrors + (draft.id to "需要有效的访问令牌（JWT）"))
+            }
+            return
+        }
+        val storageClient = StorageClient { token }
+        _uiState.update {
+            it.copy(submittingDraftId = draft.id, submissionErrors = it.submissionErrors - draft.id)
+        }
         scope.launch {
-            runCatching {
-                val userId = userIdProvider().ifBlank { "anonymous" }
-                val scoreFile = File(draftDirectory(draft.id), "score.json")
-                val scoreKey = "ugc/$userId/${draft.id}/score.json"
-                val ticket = storageClient.uploadBytes(
-                    bytes = scoreFile.readBytes(),
-                    objectKey = scoreKey,
-                    contentType = "application/json",
-                )
+            try {
+                val directory = draftDirectory(draft.id)
+                val scoreFile = File(directory, "score.json")
+                val ticket = storageClient.uploadBytes(scoreFile.readBytes(), draft.id, "score.json")
+                if (_uiState.value.savedDrafts.none { it.id == draft.id }) return@launch
                 val manifest = JSONObject()
                     .put("id", draft.id)
                     .put("title", draft.title)
@@ -552,31 +583,49 @@ class UGCViewModel(
                     .put("total_distance_m", draft.totalDistanceM)
                     .put("node_count", draft.nodeCount)
                     .put("mark_count", draft.marks.size)
-                    .put("score_object_key", scoreKey)
+                    .put("score_object_key", ticket.objectKey)
                 storageClient.uploadBytes(
-                    bytes = manifest.toString().toByteArray(Charsets.UTF_8),
-                    objectKey = "ugc/$userId/${draft.id}/manifest.json",
-                    contentType = "application/json",
+                    manifest.toString().toByteArray(Charsets.UTF_8), draft.id, "manifest.json",
                 )
-                draft.copy(
-                    submittedObjectKey = scoreKey,
-                    submittedAtMs = System.currentTimeMillis(),
-                    shareUrl = ticket.downloadUrl,
-                )
-            }.onSuccess { submitted ->
-                runCatching { saveDraftMetadata(submitted) }
-                _uiState.update {
-                    it.copy(
-                        draft = submitted,
-                        savedDrafts = loadSavedDrafts(),
-                        isSubmitting = false,
-                        statusMessage = "已提交，分享链接可以送给想送的人",
-                    )
+                applySubmission(draft.id, ticket)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update { state ->
+                    if (state.savedDrafts.none { it.id == draft.id }) state
+                    else state.copy(submissionErrors = state.submissionErrors +
+                        (draft.id to (error.message ?: "提交失败")))
                 }
-            }.onFailure { error ->
-                _uiState.update { it.copy(isSubmitting = false) }
-                setError(error.message ?: "提交失败")
+            } finally {
+                _uiState.update { it.copy(submittingDraftId = null) }
             }
+        }
+    }
+
+    private fun applySubmission(draftId: String, ticket: StoragePresignTicket) {
+        val saved = _uiState.value.savedDrafts.firstOrNull { it.id == draftId } ?: return
+        val directory = draftDirectory(draftId)
+        val metadata = File(directory, "draft.json")
+        if (!metadata.isFile || !File(directory, "score.json").isFile) return
+        val submitted = saved.copy(
+            submittedObjectKey = ticket.objectKey,
+            submittedAtMs = System.currentTimeMillis(),
+            shareUrl = ticket.downloadUrl,
+        )
+        val temporary = File.createTempFile("draft-", ".json.tmp", directory)
+        try {
+            temporary.writeText(submitted.toJson().toString(2), Charsets.UTF_8)
+            Files.move(temporary.toPath(), metadata.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        } finally {
+            Files.deleteIfExists(temporary.toPath())
+        }
+        _uiState.update { state ->
+            val selected = state.draft?.id == draftId
+            state.copy(
+                draft = if (selected) submitted else state.draft,
+                savedDrafts = state.savedDrafts.map { if (it.id == draftId) submitted else it },
+                statusMessage = if (selected) "草稿已提交" else state.statusMessage,
+            )
         }
     }
 
@@ -591,6 +640,7 @@ class UGCViewModel(
 
     private fun save(draft: UgcDraft, scoreJson: JSONObject) {
         val directory = draftDirectory(draft.id)
+        Files.createDirectories(directory.toPath())
         File(directory, "score.json")
             .writeText(scoreJson.toString(2), Charsets.UTF_8)
         saveDraftMetadata(draft)
@@ -610,7 +660,7 @@ class UGCViewModel(
     }
 
     private fun draftDirectory(id: String): File =
-        File(File(appContext.filesDir, "ugc"), id).apply { mkdirs() }
+        File(File(appContext.filesDir, "ugc"), id)
 
     private fun templateDirectory(templateId: String): File =
         File(
@@ -626,11 +676,10 @@ class UGCViewModel(
         val entries = root.listFiles() ?: return emptyList()
         return entries.mapNotNull { directory ->
             val metadata = File(directory, "draft.json")
-            if (!metadata.isFile) return@mapNotNull null
+            if (!metadata.isFile || !File(directory, "score.json").isFile) return@mapNotNull null
             runCatching {
-                UgcDraft.fromJson(
-                    JSONObject(metadata.readText(Charsets.UTF_8))
-                )
+                UgcDraft.fromJson(JSONObject(metadata.readText(Charsets.UTF_8)))
+                    .takeIf { it.id == directory.name && UUID.fromString(it.id).toString() == it.id }
             }.getOrNull()
         }.sortedByDescending { it.createdAtMs }
     }

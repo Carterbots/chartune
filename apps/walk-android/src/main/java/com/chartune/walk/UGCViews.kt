@@ -4,22 +4,19 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,8 +40,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+private val UGC_ACTION_MIN_HEIGHT = 48.dp
+private val UGC_GENERATE_MIN_HEIGHT = 52.dp
+private val UGC_STEP_BADGE_MIN_SIZE = 20.dp
+private val UGC_AUDITION_SPEEDS = listOf(1.0, 5.0, 10.0, 20.0)
 
 /**
  * 「把这条路写成歌」: template -> route -> marks -> draft ->
@@ -58,6 +62,8 @@ import androidx.compose.ui.unit.sp
 @Composable
 internal fun UgcOverlay(
     viewModel: UGCViewModel,
+    authToken: String,
+    onSetAuthToken: (String) -> Unit,
     onStartVoiceMark: () -> Unit,
     draftMap: @Composable (List<GeoPoint>) -> Unit,
     onClose: () -> Unit,
@@ -83,454 +89,61 @@ internal fun UgcOverlay(
 
     DisposableEffect(Unit) {
         onDispose {
+            viewModel.cancelVoiceMark()
             viewModel.stopAudition()
             viewModel.stopTrackRecording()
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(AbyssBlack),
+    WalkOverlay(
+        title = "把这条路写成歌",
+        subtitle = "选个风格，走一遍，沿途打点，剩下的交给径音",
+        onClose = onClose,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
-        ) {
-            Row(verticalAlignment = Alignment.Top) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "把这条路写成歌",
-                        color = TextPrimary,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        "选个风格，走一遍，沿途打点，剩下的交给径音",
-                        color = TextMuted,
-                        fontSize = 14.sp,
-                    )
-                }
-                TextButton(onClick = onClose) {
-                    Text("关闭", color = TextMuted)
-                }
-            }
+        OutlinedTextField(
+            value = state.title,
+            onValueChange = viewModel::setTitle,
+            label = { Text("给这首歌起个名字（例如：毕业那天的湖边）") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            colors = echoTextFieldColors(),
+        )
 
-            OutlinedTextField(
-                value = state.title,
-                onValueChange = viewModel::setTitle,
-                label = { Text("给这首歌起个名字（例如：毕业那天的湖边）") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                colors = echoTextFieldColors(),
-            )
-
-            // Step 1: template
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             StepTitle(1, "选音乐模板")
             SongTemplate.catalogue.forEach { template ->
-                val selected = state.template.id == template.id
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(SlatePanel)
-                        .border(
-                            width = 1.5.dp,
-                            color = if (selected) {
-                                MorningAmber
-                            } else {
-                                ContourLine
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                        )
-                        .clickable { viewModel.setTemplate(template) }
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            template.name,
-                            color = TextPrimary,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (selected) {
-                            Text("已选", color = MorningAmber, fontSize = 13.sp)
-                        }
-                    }
-                    Text(template.mood, color = TextMuted, fontSize = 12.sp)
-                    Text(
-                        "${template.bpm.toInt()} BPM · ${template.key}",
-                        color = AuroraCyan,
-                        fontSize = 11.sp,
-                    )
-                }
-            }
-
-            // Step 2: route
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(SlatePanel)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                StepTitle(2, "选一段路")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    UGCViewModel.RouteMode.entries.forEach { mode ->
-                        FilterChip(
-                            selected = state.routeMode == mode,
-                            onClick = { viewModel.setRouteMode(mode) },
-                            label = { Text(mode.displayName) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MorningAmber,
-                                selectedLabelColor = AbyssBlack,
-                                labelColor = TextMuted,
-                            ),
-                        )
-                    }
-                }
-                if (state.routeMode == UGCViewModel.RouteMode.TRACK) {
-                    if (state.isRecordingTrack) {
-                        Button(
-                            onClick = viewModel::stopTrackRecording,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = EchoViolet,
-                                contentColor = AbyssBlack,
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Text("走完了", fontWeight = FontWeight.Bold)
-                        }
-                    } else {
-                        Button(
-                            onClick = viewModel::startTrackRecording,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MorningAmber,
-                                contentColor = AbyssBlack,
-                            ),
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Text(
-                                if (state.track.isEmpty()) {
-                                    "开始走，录轨迹"
-                                } else {
-                                    "重新走一遍"
-                                },
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                    Text(
-                        "已录 ${formatDistance(state.trackDistanceM)}" +
-                            " · ${state.track.size} 个轨迹点",
-                        color = AuroraCyan,
-                        fontSize = 12.sp,
-                    )
-                } else {
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        OutlinedButton(
-                            onClick = viewModel::setStartPoint,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(
-                                if (state.startPoint == null) {
-                                    "把当前位置设为起点"
-                                } else {
-                                    "起点已定"
-                                },
-                                color = MorningAmber,
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = viewModel::setEndPoint,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text(
-                                if (state.endPoint == null) {
-                                    "把当前位置设为终点"
-                                } else {
-                                    "终点已定"
-                                },
-                                color = AuroraCyan,
-                            )
-                        }
-                    }
-                    val distanceM = viewModel.effectiveDistanceM(state)
-                    if (distanceM > 0) {
-                        Text(
-                            "直线距离 ${formatDistance(distanceM)}",
-                            color = AuroraCyan,
-                            fontSize = 12.sp,
-                        )
-                    }
-                }
-            }
-
-            // Step 3: marks
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(SlatePanel)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                StepTitle(3, "沿途打点（可选）")
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = emotionNote,
-                        onValueChange = { emotionNote = it },
-                        label = { Text("此刻的心情…") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                        colors = echoTextFieldColors(),
-                    )
-                    Button(
-                        onClick = {
-                            viewModel.addEmotionMark(emotionNote)
-                            emotionNote = ""
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = EchoViolet,
-                            contentColor = AbyssBlack,
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("情绪打点")
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (state.isRecordingVoiceMark) {
-                        OutlinedButton(
-                            onClick = viewModel::stopVoiceMark,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("录好了", color = EchoViolet)
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = onStartVoiceMark,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("语音标记", color = EchoViolet)
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = { photoPicker.launch("image/*") },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("照片标记", color = RainBlue)
-                    }
-                }
-                state.marks.forEach { mark ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            mark.note.ifBlank { mark.kind.displayName },
-                            color = TextPrimary,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            formatDistance(mark.distanceAlongM),
-                            color = TextMuted,
-                            fontSize = 12.sp,
-                        )
-                        TextButton(
-                            onClick = { viewModel.removeMark(mark) }
-                        ) {
-                            Text("删除", color = Color(0xFFE57373))
-                        }
-                    }
-                }
-            }
-
-            // Step 4: generate
-            StepTitle(4, "生成你的歌")
-            Button(
-                onClick = viewModel::generateDraft,
-                enabled = viewModel.canGenerate(state),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MorningAmber,
-                    contentColor = AbyssBlack,
-                    disabledContainerColor = ContourLine,
-                    disabledContentColor = TextMuted,
-                ),
-                shape = RoundedCornerShape(16.dp),
-            ) {
-                Text(
-                    "自动编排生成 score 草稿",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
+                UgcTemplateCard(
+                    template = template,
+                    selected = state.template.id == template.id,
+                    onSelect = { viewModel.setTemplate(template) },
                 )
             }
-            if (!viewModel.canGenerate(state)) {
-                Text(
-                    "先走出至少 50 米的路线",
-                    color = TextMuted,
-                    fontSize = 12.sp,
-                )
-            }
+        }
 
-            state.draft?.let { draft ->
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(SlatePanel)
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        draft.title,
-                        color = TextPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        "${draft.template.name} · " +
-                            "${formatDistance(draft.totalDistanceM)} · " +
-                            "${draft.nodeCount} 个节点 · " +
-                            "${draft.marks.size} 个标记",
-                        color = AuroraCyan,
-                        fontSize = 12.sp,
-                    )
-                    if (state.draftNodes.isNotEmpty()) {
-                        draftMap(state.draftNodes.map { it.point })
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (state.isAuditioning) {
-                            OutlinedButton(
-                                onClick = viewModel::stopAudition,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("停止试听", color = EchoViolet)
-                            }
-                        } else {
-                            OutlinedButton(
-                                onClick = viewModel::startAudition,
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("本地试听（虚拟行人）", color = AuroraCyan)
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            listOf(1.0, 5.0, 10.0, 20.0).forEach { speed ->
-                                FilterChip(
-                                    selected =
-                                        state.auditionSpeedMultiplier == speed,
-                                    onClick = {
-                                        viewModel
-                                            .setAuditionSpeedMultiplier(speed)
-                                    },
-                                    label = { Text("${speed.toInt()}×") },
-                                    colors = FilterChipDefaults
-                                        .filterChipColors(
-                                            selectedContainerColor =
-                                                MorningAmber,
-                                            selectedLabelColor = AbyssBlack,
-                                            labelColor = TextMuted,
-                                        ),
-                                )
-                            }
-                        }
-                    }
-                    if (state.isAuditioning) {
-                        LinearProgressIndicator(
-                            progress = {
-                                (state.auditionDistanceM /
-                                    maxOf(draft.totalDistanceM, 1.0))
-                                    .toFloat()
-                                    .coerceIn(0f, 1f)
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            color = MorningAmber,
-                            trackColor = ContourLine,
-                        )
-                        Text(
-                            "虚拟行人已走 " +
-                                formatDistance(state.auditionDistanceM),
-                            color = TextMuted,
-                            fontSize = 12.sp,
-                        )
-                    }
-                    Button(
-                        onClick = viewModel::submitDraft,
-                        enabled = !state.isSubmitting,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AuroraCyan,
-                            contentColor = AbyssBlack,
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        if (state.isSubmitting) {
-                            CircularProgressIndicator(
-                                color = AbyssBlack,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        } else {
-                            Text(
-                                if (draft.submittedObjectKey == null) {
-                                    "提交这首歌"
-                                } else {
-                                    "重新提交"
-                                },
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                    draft.shareUrl?.let { shareUrl ->
-                        OutlinedButton(
-                            onClick = {
-                                val intent = Intent(Intent.ACTION_SEND)
-                                    .setType("text/plain")
-                                    .putExtra(
-                                        Intent.EXTRA_TEXT,
-                                        "「${draft.title}」· 把这条路写成歌\n$shareUrl",
-                                    )
-                                context.startActivity(
-                                    Intent.createChooser(
-                                        intent,
-                                        "把分享链接送给想送的人",
-                                    )
-                                )
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text("把分享链接送给想送的人", color = MorningAmber)
-                        }
-                    }
-                }
-            }
+        UgcRoutePanel(state, viewModel)
 
-            if (state.savedDrafts.isNotEmpty()) {
+        UgcMarksPanel(
+            state = state,
+            emotionNote = emotionNote,
+            onEmotionNoteChange = { emotionNote = it },
+            onAddEmotionMark = {
+                viewModel.addEmotionMark(emotionNote)
+                emotionNote = ""
+            },
+            onVoiceMark = if (state.isRecordingVoiceMark) viewModel::stopVoiceMark else onStartVoiceMark,
+            onPickPhoto = { photoPicker.launch("image/*") },
+            onRemoveMark = viewModel::removeMark,
+        )
+        UgcGenerateControls(
+            canGenerate = viewModel.canGenerate(state),
+            onGenerate = viewModel::generateDraft,
+        )
+
+        state.draft?.let { draft ->
+            UgcDraftPanel(draft, state, viewModel, draftMap, authToken, onSetAuthToken)
+        }
+        if (state.savedDrafts.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     "我的草稿",
                     color = TextPrimary,
@@ -538,68 +151,424 @@ internal fun UgcOverlay(
                     fontWeight = FontWeight.SemiBold,
                 )
                 state.savedDrafts.forEach { saved ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(SlatePanel)
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                saved.title,
-                                color = TextPrimary,
-                                fontSize = 15.sp,
-                                maxLines = 1,
-                            )
-                            Text(
-                                "${saved.template.name} · " +
-                                    formatDistance(saved.totalDistanceM) +
-                                    if (saved.submittedObjectKey == null) {
-                                        " · 未提交"
-                                    } else {
-                                        " · 已提交"
-                                    },
-                                color = TextMuted,
-                                fontSize = 12.sp,
-                            )
-                        }
-                        TextButton(
-                            onClick = { viewModel.openSavedDraft(saved) }
-                        ) {
-                            Text("打开", color = MorningAmber)
-                        }
-                        TextButton(
-                            onClick = { viewModel.deleteSavedDraft(saved) }
-                        ) {
-                            Text("删除", color = Color(0xFFE57373))
-                        }
-                    }
-                }
-            }
-
-            state.statusMessage?.let { status ->
-                Text(status, color = AuroraCyan, fontSize = 14.sp)
-            }
-            state.errorMessage?.let { error ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        error,
-                        color = Color(0xFFE57373),
-                        fontSize = 14.sp,
-                        modifier = Modifier.weight(1f),
+                    UgcSavedDraftCard(
+                        saved = saved,
+                        onOpen = { viewModel.openSavedDraft(saved.id) },
+                        onDelete = { viewModel.deleteSavedDraft(saved.id) },
                     )
-                    TextButton(onClick = viewModel::dismissError) {
-                        Text("知道了", color = MorningAmber)
-                    }
                 }
             }
-            Spacer(Modifier.height(12.dp))
+        }
+        UgcFeedback(state, onDismissError = viewModel::dismissError)
+    }
+}
+
+@Composable
+private fun UgcTemplateCard(template: SongTemplate, selected: Boolean, onSelect: () -> Unit) {
+    WalkOverlayPanel(
+        modifier = Modifier.clickable(onClick = onSelect),
+        spacing = 3.dp,
+        borderColor = if (selected) MorningAmber else ContourLine,
+        borderWidth = 1.5.dp,
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                template.name,
+                color = TextPrimary,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected) {
+                Text("已选", color = MorningAmber, fontSize = 13.sp)
+            }
+        }
+        Text(template.mood, color = TextMuted, fontSize = 12.sp)
+        Text("${template.bpm.toInt()} BPM · ${template.key}", color = AuroraCyan, fontSize = 11.sp)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UgcRoutePanel(state: UGCViewModel.UgcUiState, viewModel: UGCViewModel) {
+    WalkOverlayPanel(spacing = 10.dp) {
+        StepTitle(2, "选一段路")
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            UGCViewModel.RouteMode.entries.forEach { mode ->
+                FilterChip(
+                    selected = state.routeMode == mode,
+                    onClick = { viewModel.setRouteMode(mode) },
+                    label = { Text(mode.displayName) },
+                    colors = ugcChipColors(),
+                )
+            }
+        }
+        when (state.routeMode) {
+            UGCViewModel.RouteMode.TRACK -> UgcTrackControls(
+                state = state,
+                onToggleRecording = if (state.isRecordingTrack) {
+                    viewModel::stopTrackRecording
+                } else {
+                    viewModel::startTrackRecording
+                },
+            )
+            UGCViewModel.RouteMode.ENDPOINTS -> UgcEndpointControls(
+                startSet = state.startPoint != null,
+                endSet = state.endPoint != null,
+                distanceM = viewModel.effectiveDistanceM(state),
+                onSetStart = viewModel::setStartPoint,
+                onSetEnd = viewModel::setEndPoint,
+            )
         }
     }
 }
+
+@Composable
+private fun UgcTrackControls(state: UGCViewModel.UgcUiState, onToggleRecording: () -> Unit) {
+    val label = when {
+        state.isRecordingTrack -> "走完了"
+        state.track.isEmpty() -> "开始走，录轨迹"
+        else -> "重新走一遍"
+    }
+    Button(
+        onClick = onToggleRecording,
+        modifier = Modifier.fillMaxWidth().heightIn(min = UGC_ACTION_MIN_HEIGHT),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (state.isRecordingTrack) EchoViolet else MorningAmber,
+            contentColor = AbyssBlack,
+        ),
+        shape = WALK_CARD_SHAPE,
+    ) {
+        Text(label, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+    }
+    Text(
+        "已录 ${formatDistance(state.trackDistanceM)} · ${state.track.size} 个轨迹点",
+        color = AuroraCyan,
+        fontSize = 12.sp,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UgcEndpointControls(
+    startSet: Boolean,
+    endSet: Boolean,
+    distanceM: Double,
+    onSetStart: () -> Unit,
+    onSetEnd: () -> Unit,
+) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        OutlinedButton(onClick = onSetStart) {
+            Text(if (startSet) "起点已定" else "把当前位置设为起点", color = MorningAmber)
+        }
+        OutlinedButton(onClick = onSetEnd) {
+            Text(if (endSet) "终点已定" else "把当前位置设为终点", color = AuroraCyan)
+        }
+    }
+    if (distanceM > 0) {
+        Text("直线距离 ${formatDistance(distanceM)}", color = AuroraCyan, fontSize = 12.sp)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UgcMarksPanel(
+    state: UGCViewModel.UgcUiState,
+    emotionNote: String,
+    onEmotionNoteChange: (String) -> Unit,
+    onAddEmotionMark: () -> Unit,
+    onVoiceMark: () -> Unit,
+    onPickPhoto: () -> Unit,
+    onRemoveMark: (RouteMark) -> Unit,
+) {
+    WalkOverlayPanel(spacing = 10.dp) {
+        StepTitle(3, "沿途打点（可选）")
+        OutlinedTextField(
+            value = emotionNote,
+            onValueChange = onEmotionNoteChange,
+            label = { Text("此刻的心情…") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            colors = echoTextFieldColors(),
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Button(
+                onClick = onAddEmotionMark,
+                modifier = Modifier.heightIn(min = UGC_ACTION_MIN_HEIGHT),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = EchoViolet,
+                    contentColor = AbyssBlack,
+                ),
+                shape = WALK_CARD_SHAPE,
+            ) {
+                Text("情绪打点")
+            }
+            OutlinedButton(onClick = onVoiceMark) {
+                Text(if (state.isRecordingVoiceMark) "录好了" else "语音标记", color = EchoViolet)
+            }
+            OutlinedButton(onClick = onPickPhoto) {
+                Text("照片标记", color = RainBlue)
+            }
+        }
+        state.marks.forEach { mark ->
+            UgcMarkRow(mark, onDelete = { onRemoveMark(mark) })
+        }
+    }
+}
+
+@Composable
+private fun UgcMarkRow(mark: RouteMark, onDelete: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text(
+            mark.note.ifBlank { mark.kind.displayName },
+            color = TextPrimary,
+            fontSize = 14.sp,
+            maxLines = 1,
+            modifier = Modifier.weight(1f),
+        )
+        Text(formatDistance(mark.distanceAlongM), color = TextMuted, fontSize = 12.sp)
+        TextButton(onClick = onDelete) {
+            Text("删除", color = Color(0xFFE57373))
+        }
+    }
+}
+
+@Composable
+private fun UgcGenerateControls(canGenerate: Boolean, onGenerate: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        StepTitle(4, "生成你的歌")
+        Button(
+            onClick = onGenerate,
+            enabled = canGenerate,
+            modifier = Modifier.fillMaxWidth().heightIn(min = UGC_GENERATE_MIN_HEIGHT),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MorningAmber,
+                contentColor = AbyssBlack,
+                disabledContainerColor = ContourLine,
+                disabledContentColor = TextMuted,
+            ),
+            shape = WALK_CARD_SHAPE,
+        ) {
+            Text(
+                "自动编排生成 score 草稿",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+        }
+        if (!canGenerate) {
+            Text("先走出至少 50 米的路线", color = TextMuted, fontSize = 12.sp)
+        }
+    }
+}
+
+@Composable
+private fun UgcDraftPanel(
+    draft: UgcDraft,
+    state: UGCViewModel.UgcUiState,
+    viewModel: UGCViewModel,
+    draftMap: @Composable (List<GeoPoint>) -> Unit,
+    authToken: String,
+    onSetAuthToken: (String) -> Unit,
+) {
+    WalkOverlayPanel {
+        Text(draft.title, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            "${draft.template.name} · ${formatDistance(draft.totalDistanceM)} · " +
+                "${draft.nodeCount} 个节点 · ${draft.marks.size} 个标记",
+            color = AuroraCyan,
+            fontSize = 12.sp,
+        )
+        if (state.draftNodes.isNotEmpty()) {
+            draftMap(state.draftNodes.map { it.point })
+        }
+        UgcAuditionControls(
+            state = state,
+            totalDistanceM = draft.totalDistanceM,
+            onToggleAudition = if (state.isAuditioning) viewModel::stopAudition else viewModel::startAudition,
+            onSetSpeed = viewModel::setAuditionSpeedMultiplier,
+        )
+        OutlinedTextField(
+            value = authToken,
+            onValueChange = onSetAuthToken,
+            label = { Text("提交访问令牌（JWT）") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            enabled = state.submittingDraftId == null,
+            modifier = Modifier.fillMaxWidth(),
+            colors = echoTextFieldColors(),
+        )
+        UgcSubmitButton(
+            isSubmitting = state.submittingDraftId == draft.id,
+            canSubmit = state.submittingDraftId == null,
+            hasSubmitted = draft.submittedObjectKey != null,
+            onSubmit = viewModel::submitDraft,
+        )
+        state.submissionErrors[draft.id]?.let { message ->
+            Text(message, color = Color(0xFFE57373), fontSize = 14.sp)
+        }
+        draft.shareUrl?.let { shareUrl -> UgcShareButton(draft.title, shareUrl) }
+    }
+}
+
+@Composable
+private fun UgcAuditionControls(
+    state: UGCViewModel.UgcUiState,
+    totalDistanceM: Double,
+    onToggleAudition: () -> Unit,
+    onSetSpeed: (Double) -> Unit,
+) {
+    OutlinedButton(
+        onClick = onToggleAudition,
+        modifier = Modifier.fillMaxWidth().heightIn(min = UGC_ACTION_MIN_HEIGHT),
+    ) {
+        Text(
+            if (state.isAuditioning) "停止试听" else "本地试听（虚拟行人）",
+            color = if (state.isAuditioning) EchoViolet else AuroraCyan,
+            textAlign = TextAlign.Center,
+        )
+    }
+    UgcAuditionSpeeds(state.auditionSpeedMultiplier, onSetSpeed)
+    if (state.isAuditioning) {
+        LinearProgressIndicator(
+            progress = {
+                (state.auditionDistanceM / maxOf(totalDistanceM, 1.0)).toFloat().coerceIn(0f, 1f)
+            },
+            modifier = Modifier.fillMaxWidth(),
+            color = MorningAmber,
+            trackColor = ContourLine,
+        )
+        Text(
+            "虚拟行人已走 ${formatDistance(state.auditionDistanceM)}",
+            color = TextMuted,
+            fontSize = 12.sp,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UgcAuditionSpeeds(currentSpeed: Double, onSetSpeed: (Double) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("试听倍速", color = TextMuted, fontSize = 12.sp)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            UGC_AUDITION_SPEEDS.forEach { speed ->
+                FilterChip(
+                    selected = currentSpeed == speed,
+                    onClick = { onSetSpeed(speed) },
+                    label = { Text("${speed.toInt()}×") },
+                    colors = ugcChipColors(),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun UgcSubmitButton(
+    isSubmitting: Boolean,
+    canSubmit: Boolean,
+    hasSubmitted: Boolean,
+    onSubmit: () -> Unit,
+) {
+    Button(
+        onClick = onSubmit,
+        enabled = canSubmit,
+        modifier = Modifier.fillMaxWidth().heightIn(min = UGC_ACTION_MIN_HEIGHT),
+        colors = ButtonDefaults.buttonColors(containerColor = AuroraCyan, contentColor = AbyssBlack),
+        shape = WALK_CARD_SHAPE,
+    ) {
+        if (isSubmitting) {
+            CircularProgressIndicator(color = AbyssBlack, modifier = Modifier.size(20.dp))
+        } else {
+            Text(
+                if (hasSubmitted) "重新提交" else "提交这首歌",
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+@Composable
+private fun UgcShareButton(title: String, shareUrl: String) {
+    val context = LocalContext.current
+    val label = "把分享链接送给想送的人"
+    OutlinedButton(
+        onClick = {
+            val intent = Intent(Intent.ACTION_SEND)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, "「$title」· 把这条路写成歌\n$shareUrl")
+            context.startActivity(Intent.createChooser(intent, label))
+        },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(label, color = MorningAmber, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+private fun UgcSavedDraftCard(saved: UgcDraft, onOpen: () -> Unit, onDelete: () -> Unit) {
+    val submissionStatus = if (saved.submittedObjectKey == null) "未提交" else "已提交"
+    WalkOverlayPanel(spacing = 8.dp) {
+        Text(saved.title, color = TextPrimary, fontSize = 15.sp)
+        Text(
+            "${saved.template.name} · ${formatDistance(saved.totalDistanceM)} · $submissionStatus",
+            color = TextMuted,
+            fontSize = 12.sp,
+        )
+        WalkOverlayCardActions {
+            TextButton(onClick = onOpen) { Text("打开", color = MorningAmber) }
+            TextButton(onClick = onDelete) { Text("删除", color = Color(0xFFE57373)) }
+        }
+    }
+}
+
+@Composable
+private fun UgcFeedback(state: UGCViewModel.UgcUiState, onDismissError: () -> Unit) {
+    state.statusMessage?.let { status ->
+        Text(status, color = AuroraCyan, fontSize = 14.sp)
+    }
+    state.errorMessage?.let { error ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                error,
+                color = Color(0xFFE57373),
+                fontSize = 14.sp,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onDismissError) {
+                Text("知道了", color = MorningAmber)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ugcChipColors() = FilterChipDefaults.filterChipColors(
+    selectedContainerColor = MorningAmber,
+    selectedLabelColor = AbyssBlack,
+    labelColor = TextMuted,
+)
 
 @Composable
 private fun StepTitle(step: Int, text: String) {
@@ -609,9 +578,10 @@ private fun StepTitle(step: Int, text: String) {
     ) {
         Box(
             modifier = Modifier
-                .size(20.dp)
+                .sizeIn(minWidth = UGC_STEP_BADGE_MIN_SIZE, minHeight = UGC_STEP_BADGE_MIN_SIZE)
                 .clip(CircleShape)
-                .background(MorningAmber),
+                .background(MorningAmber)
+                .padding(horizontal = 6.dp, vertical = 2.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(

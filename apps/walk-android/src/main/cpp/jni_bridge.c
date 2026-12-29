@@ -155,6 +155,13 @@ JNIEXPORT void JNICALL Java_com_chartune_walk_NativeEngine_nativeUpdatePeer(
                       timestamp_utc_ms);
 }
 
+JNIEXPORT void JNICALL Java_com_chartune_walk_NativeEngine_nativeClearPeer(
+    JNIEnv* env, jobject thiz, jlong handle) {
+    (void)env;
+    (void)thiz;
+    ctune_clear_peer(engine_from_handle(handle));
+}
+
 /* ctune_start */
 JNIEXPORT jint JNICALL
 Java_com_chartune_walk_NativeEngine_nativeStart(JNIEnv* env, jobject thiz,

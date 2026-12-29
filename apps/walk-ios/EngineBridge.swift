@@ -148,6 +148,12 @@ final class EngineBridge: @unchecked Sendable {
                           timestampUtcMs)
     }
 
+    func clearPeer() {
+        lock.lock()
+        defer { lock.unlock() }
+        if let engine { ctune_clear_peer(engine) }
+    }
+
     func start() throws {
         lock.lock()
         defer { lock.unlock() }

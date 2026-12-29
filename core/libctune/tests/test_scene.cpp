@@ -1,4 +1,5 @@
 #include <string>
+#include <vector>
 
 #include "ctune_api.h"
 #include "scheduler/json.h"
@@ -100,5 +101,64 @@ void run_scene_tests() {
     ctune_get_playback_state(engine, &snapshot);
     CHECK(std::string(snapshot.segment_id) == intro.substr(0, 63));
     CHECK(std::string(snapshot.nearest_node_id).empty());
+
+    // Loading a scene with a missing stem must leave the previous scene intact.
+    constexpr int32_t kFramesPerBeat = 24000; // 48 kHz at 120 BPM
+    std::vector<float> beat(kFramesPerBeat);
+    ctune_update_environment(engine, &environment);
+    ctune_render(engine, beat.data(), kFramesPerBeat);
+    constexpr const char* kMissingStemScore = R"({"music_graph":{"segments":{
+        "missing":{"stems":["chartune_missing_stem_regression/audio.wav"]}}}})";
+    CHECK(ctune_load_scene_json(engine, kMissingStemScore, "") ==
+          CTUNE_ERR_ASSET_NOT_FOUND);
+    CHECK(ctune_load_scene_json_with_resolver(engine, kMissingStemScore, nullptr, nullptr) ==
+          CTUNE_ERR_INVALID_ARGUMENT);
+    std::string unresolved;
+    const auto reject_asset = [](const char* reference, void* user_data) -> const char* {
+        *static_cast<std::string*>(user_data) = reference;
+        return nullptr;
+    };
+    CHECK(ctune_load_scene_json_with_resolver(engine, kMissingStemScore,
+                                             reject_asset, &unresolved) ==
+          CTUNE_ERR_ASSET_NOT_FOUND);
+    CHECK(unresolved == "chartune_missing_stem_regression/audio.wav");
+    ctune_get_playback_state(engine, &snapshot);
+    CHECK(std::string(snapshot.segment_id) == "outro");
+    CHECK(snapshot.beat_in_bar == 1);
+    ctune_render(engine, beat.data(), kFramesPerBeat);
+    ctune_get_playback_state(engine, &snapshot);
+    CHECK(std::string(snapshot.segment_id) == "outro");
+    CHECK(snapshot.beat_in_bar == 2);
+
+    // A successful reload discards both old telemetry and queued fixes.
+    ctune_update_environment(engine, &environment);
+    CHECK(ctune_load_scene_json(engine, score.c_str(), "") == CTUNE_OK);
+    ctune_get_playback_state(engine, &snapshot);
+    CHECK(snapshot.beat_in_bar == 0);
+    ctune_render(engine, &sample, 1);
+    ctune_get_playback_state(engine, &snapshot);
+    CHECK(std::string(snapshot.segment_id) == intro.substr(0, 63));
+    CHECK(std::string(snapshot.nearest_node_id).empty());
+
+    // Dropping a connection invalidates its last fix and any queued fixes,
+    // even if the queue fills while playback is paused.
+    ctune_update_environment(engine, &environment);
+    ctune_update_peer(engine, 30, 120, environment.timestamp_utc_ms);
+    ctune_render(engine, &sample, 1);
+    ctune_get_playback_state(engine, &snapshot);
+    CHECK(snapshot.peer_distance_m == 0.0);
+    for (int i = 0; i < 64; ++i) {
+        ctune_update_peer(engine, 30, 120, environment.timestamp_utc_ms);
+    }
+    ctune_clear_peer(engine);
+    ctune_render(engine, &sample, 1);
+    ctune_get_playback_state(engine, &snapshot);
+    CHECK(snapshot.peer_distance_m < 0.0);
+
+    // A fix from the new connection is accepted after invalidation.
+    ctune_update_peer(engine, 30, 120, environment.timestamp_utc_ms);
+    ctune_render(engine, &sample, 1);
+    ctune_get_playback_state(engine, &snapshot);
+    CHECK(snapshot.peer_distance_m == 0.0);
     ctune_destroy(engine);
 }

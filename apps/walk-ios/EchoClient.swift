@@ -16,7 +16,7 @@ enum ChartuneAPIError: Error, LocalizedError {
         case .invalidURL:
             return "服务地址无效"
         case .missingAuthToken:
-            return "尚未登录，无法使用回声功能"
+            return "需要有效的访问令牌（JWT）"
         case .httpStatus(let code, let message):
             return message.isEmpty ? "服务返回 \(code)" : message
         case .decodingFailed:
@@ -266,36 +266,34 @@ struct StorageClient {
         api = ChartuneAPIClient(baseURL: baseURL, authToken: authToken)
     }
 
-    func presignPut(objectKey: String, contentType: String) async throws
+    enum DraftFile: String, Encodable {
+        case score = "score.json"
+        case manifest = "manifest.json"
+    }
+
+    private func presignPut(draftID: String, file: DraftFile) async throws
         -> StoragePresignResponse {
         struct Body: Encodable {
-            var objectKey: String
-            var contentType: String
-            var expiresInSeconds: Int64
+            var draftID: String
+            var fileName: DraftFile
             enum CodingKeys: String, CodingKey {
-                case objectKey = "object_key"
-                case contentType = "content_type"
-                case expiresInSeconds = "expires_in_seconds"
+                case draftID = "draft_id"
+                case fileName = "file_name"
             }
         }
         let request = try api.request(
             path: "api/v1/storage/presign-put", method: "POST",
-            jsonBody: Body(objectKey: objectKey,
-                           contentType: contentType,
-                           expiresInSeconds: 900),
-            requiresAuth: false)
+            jsonBody: Body(draftID: draftID, fileName: file))
         return try await api.send(request, as: StoragePresignResponse.self)
     }
 
-    func uploadData(_ data: Data, objectKey: String,
-                    contentType: String) async throws
+    func uploadData(_ data: Data, draftID: String, file: DraftFile) async throws
         -> StoragePresignResponse {
-        let ticket = try await presignPut(objectKey: objectKey,
-                                          contentType: contentType)
+        let ticket = try await presignPut(draftID: draftID, file: file)
         guard let url = URL(string: ticket.uploadUrl) else {
             throw ChartuneAPIError.invalidURL
         }
-        try await api.putData(data, to: url, contentType: contentType)
+        try await api.putData(data, to: url, contentType: "application/json")
         return ticket
     }
 }

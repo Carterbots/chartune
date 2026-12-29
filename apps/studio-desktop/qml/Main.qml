@@ -8,9 +8,12 @@ ApplicationWindow {
     id: window
     width: 1440
     height: 900
+    // Leave room for grouped transport buttons and labeled sliders without side scrolling.
+    minimumWidth: 420
+    minimumHeight: 240
     visible: true
     title: "chartune Studio — 径音"
-    color: "#0B0D12"
+    color: window.abyss
 
     readonly property color abyss: "#0B0D12"
     readonly property color slate: "#141821"
@@ -18,8 +21,72 @@ ApplicationWindow {
     readonly property color amber: "#F5B971"
     readonly property color cyan: "#64E3D4"
     readonly property color rainBlue: "#5B8DEF"
-    readonly property color textMain: "#E8E6DF"
+    readonly property color textMain: "#F2EFE9"
     readonly property color textDim: "#9AA3B2"
+    readonly property int edgeMargin: 16
+    readonly property int compactBreakpoint: 880
+    readonly property int compactMapHeight: 320
+    readonly property bool compactLayout: width < compactBreakpoint
+
+    palette.window: window.slate
+    palette.windowText: window.textMain
+    palette.base: window.abyss
+    palette.alternateBase: window.slate
+    palette.text: window.textMain
+    palette.button: window.contour
+    palette.buttonText: window.textMain
+    palette.highlight: window.amber
+    palette.highlightedText: window.abyss
+    palette.mid: window.contour
+    palette.toolTipBase: window.contour
+    palette.toolTipText: window.textMain
+    palette.disabled.button: window.slate
+    palette.disabled.text: window.textDim
+    palette.disabled.buttonText: window.textDim
+    palette.disabled.windowText: window.textDim
+
+    component ElidingText: Text {
+        id: label
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        elide: Text.ElideRight
+        maximumLineCount: 1
+        textFormat: Text.PlainText
+        Accessible.role: Accessible.StaticText
+        Accessible.name: label.text
+        activeFocusOnTab: truncated
+
+        HoverHandler { id: pointer }
+        ToolTip {
+            id: details
+            parent: label
+            visible: label.truncated && (pointer.hovered || label.activeFocus)
+            delay: 400
+            text: label.text
+            width: Math.min(implicitWidth, window.width - 2 * window.edgeMargin)
+            contentItem: Text {
+                text: details.text
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font: details.font
+                color: details.palette.toolTipText
+            }
+        }
+    }
+
+    component InspectorList: ListView {
+        readonly property real rowWidth: Math.max(0, width - scrollBar.width - spacing)
+
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        clip: true
+        spacing: 6
+        ScrollBar.vertical: ScrollBar {
+            id: scrollBar
+            palette.mid: window.textDim
+            palette.dark: window.textMain
+        }
+    }
 
     FileDialog {
         id: scoreDialog
@@ -37,80 +104,134 @@ ApplicationWindow {
         onAccepted: studio.exportPackage(selectedFile)
     }
 
-    ColumnLayout {
+    ScrollView {
         anchors.fill: parent
+        clip: true
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+        ScrollBar.vertical.policy: ScrollBar.AsNeeded
+
+        Flickable {
+            id: studioFlickable
+            contentWidth: width
+            contentHeight: Math.max(height, Math.ceil(studioPage.Layout.minimumHeight))
+            flickableDirection: Flickable.VerticalFlick
+            boundsBehavior: Flickable.StopAtBounds
+        }
+    }
+
+    ColumnLayout {
+        id: studioPage
+        parent: studioFlickable.contentItem
+        width: studioFlickable.contentWidth
+        height: studioFlickable.contentHeight
         spacing: 0
 
         // ---- Header -------------------------------------------------
         Rectangle {
+            id: studioHeader
             Layout.fillWidth: true
-            Layout.preferredHeight: 56
+            Layout.minimumHeight: implicitHeight
+            implicitHeight: Math.max(56, headerContent.implicitHeight + 16)
             color: window.slate
-            RowLayout {
+            GridLayout {
+                id: headerContent
                 anchors.fill: parent
-                anchors.leftMargin: 16
-                anchors.rightMargin: 16
-                spacing: 16
-                Text {
-                    text: "chartune Studio"
-                    color: window.amber
-                    font.pixelSize: 20
-                    font.bold: true
+                anchors.margins: window.edgeMargin
+                anchors.topMargin: 8
+                anchors.bottomMargin: 8
+                columns: window.compactLayout ? 1 : 3
+                columnSpacing: 12
+                rowSpacing: 6
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    Text {
+                        text: "chartune Studio"
+                        color: window.amber
+                        font.pixelSize: 20
+                        font.bold: true
+                    }
+                    ElidingText {
+                        text: studio.scoreOpen ? studio.scoreTitle : "未打开乐谱"
+                        color: window.textMain
+                        font.pixelSize: 14
+                        Layout.preferredWidth: Math.min(implicitWidth, 240)
+                    }
+                    Text {
+                        visible: studio.scoreOpen
+                        text: studio.bpm.toFixed(0) + " BPM · "
+                              + (studio.totalDistanceM / 1000).toFixed(2) + " km"
+                        color: window.textDim
+                        font.pixelSize: 13
+                    }
                 }
-                Text {
-                    text: studio.sceneLoaded
-                          ? studio.scoreTitle + " · " + studio.bpm.toFixed(0)
-                            + " BPM · " + (studio.totalDistanceM / 1000).toFixed(2) + " km"
-                          : "未打开乐谱"
-                    color: window.textMain
-                    font.pixelSize: 14
-                }
-                Item { Layout.fillWidth: true }
-                Text {
+                ElidingText {
                     text: studio.engineStatus
                     color: window.textDim
                     font.pixelSize: 13
-                    elide: Text.ElideRight
-                    Layout.maximumWidth: 520
+                    horizontalAlignment: window.compactLayout ? Text.AlignLeft : Text.AlignRight
+                    Layout.preferredWidth: 180
+                    Layout.maximumWidth: window.compactLayout ? Infinity : 420
                 }
-                Button {
-                    text: "自动体检"
-                    enabled: studio.sceneLoaded
-                    onClicked: studio.runLint()
-                }
-                Button {
-                    text: "导出 .ctune"
-                    enabled: studio.sceneLoaded
-                    onClicked: exportDialog.open()
-                }
-                Button {
-                    text: "打开 score.json"
-                    onClicked: scoreDialog.open()
+                Flow {
+                    Layout.fillWidth: window.compactLayout
+                    Layout.preferredWidth: lintAction.implicitWidth + exportAction.implicitWidth
+                                           + openAction.implicitWidth + 2 * spacing
+                    spacing: 8
+                    Button {
+                        id: lintAction
+                        text: "自动体检"
+                        enabled: studio.scoreOpen
+                        onClicked: studio.runLint()
+                    }
+                    Button {
+                        id: exportAction
+                        text: "导出 .ctune"
+                        enabled: studio.scoreOpen
+                        onClicked: exportDialog.open()
+                    }
+                    Button {
+                        id: openAction
+                        text: "打开 score.json"
+                        onClicked: scoreDialog.open()
+                    }
                 }
             }
         }
 
         // ---- Workspace ----------------------------------------------
-        RowLayout {
+        GridLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 0
+            columns: window.compactLayout ? 1 : 2
+            columnSpacing: 0
+            rowSpacing: 0
 
             CanvasMap {
                 id: mapCanvas
                 Layout.fillWidth: true
-                Layout.fillHeight: true
+                Layout.fillHeight: !window.compactLayout
+                Layout.minimumHeight: window.compactLayout ? window.compactMapHeight : 0
+                Layout.preferredHeight: window.compactLayout ? window.compactMapHeight : -1
                 Component.onCompleted: studio.attachMap(mapCanvas)
             }
 
             Rectangle {
-                Layout.preferredWidth: 400
+                id: inspectorPane
+                Layout.fillWidth: window.compactLayout
+                Layout.preferredWidth: window.compactLayout ? -1 : Math.max(340, Math.min(400, window.width * 0.30))
+                Layout.minimumHeight: (window.compactLayout ? inspectorContent.implicitHeight
+                                                             : inspectorContent.Layout.minimumHeight)
+                                      + 2 * window.edgeMargin
+                Layout.preferredHeight: inspectorContent.implicitHeight + 2 * window.edgeMargin
                 Layout.fillHeight: true
                 color: window.slate
                 ColumnLayout {
+                    id: inspectorContent
                     anchors.fill: parent
-                    anchors.margins: 14
-                    spacing: 12
+                    anchors.margins: window.edgeMargin
+                    spacing: 8
 
                     Text {
                         text: "米轴编排器"
@@ -131,32 +252,34 @@ ApplicationWindow {
                             onMoved: studio.referenceSpeedKmh = value
                         }
                     }
-                    ListView {
-                        Layout.fillWidth: true
+                    InspectorList {
+                        id: segmentList
+                        Layout.minimumHeight: 64
                         Layout.preferredHeight: 240
-                        clip: true
-                        spacing: 8
+                        Layout.maximumHeight: 240
                         model: studio.segments
                         delegate: Rectangle {
                             required property var modelData
-                            width: ListView.view.width
-                            height: 64
+                            width: segmentList.rowWidth
+                            height: segmentContent.implicitHeight + 2 * segmentContent.anchors.margins
                             radius: 8
                             color: window.abyss
                             border.color: modelData.id === studio.currentSegment
                                           ? window.cyan : window.contour
                             ColumnLayout {
+                                id: segmentContent
                                 anchors.fill: parent
                                 anchors.margins: 10
                                 spacing: 4
                                 RowLayout {
-                                    Text {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    ElidingText {
                                         text: modelData.id
                                         color: window.textMain
                                         font.pixelSize: 13
                                         font.bold: true
                                     }
-                                    Item { Layout.fillWidth: true }
                                     Text {
                                         text: modelData.bars + " 小节 · "
                                               + modelData.estMeters.toFixed(0) + " m · "
@@ -166,21 +289,24 @@ ApplicationWindow {
                                     }
                                 }
                                 Rectangle {
+                                    Layout.fillWidth: true
                                     Layout.preferredHeight: 6
-                                    Layout.preferredWidth: Math.max(
-                                        24, Math.min(360, modelData.estMeters))
-                                    radius: 3
-                                    color: window.amber
-                                    opacity: 0.85
+                                    radius: height / 2
+                                    color: window.contour
+                                    Rectangle {
+                                        width: Math.min(parent.width, Math.max(24, modelData.estMeters))
+                                        height: parent.height
+                                        radius: height / 2
+                                        color: window.amber
+                                        opacity: 0.85
+                                    }
                                 }
-                                Text {
+                                ElidingText {
                                     text: modelData.loopMode
                                           + (modelData.stems ? " · 分轨 " + modelData.stems.replace(/\n/g, ", ") : "")
                                           + (modelData.pool ? " · 变奏池 " + modelData.pool.replace(/\n/g, ", ") : "")
                                     color: window.textDim
                                     font.pixelSize: 11
-                                    elide: Text.ElideRight
-                                    Layout.fillWidth: true
                                 }
                             }
                         }
@@ -198,28 +324,37 @@ ApplicationWindow {
                         font.pixelSize: 16
                         font.bold: true
                     }
-                    ListView {
-                        Layout.fillWidth: true
+                    InspectorList {
+                        id: nodeList
+                        Layout.minimumHeight: 42
                         Layout.preferredHeight: 150
-                        clip: true
-                        spacing: 6
+                        Layout.maximumHeight: 150
                         model: studio.nodes
-                        delegate: RowLayout {
+                        delegate: ColumnLayout {
                             required property var modelData
-                            width: ListView.view.width
-                            Text {
+                            width: nodeList.rowWidth
+                            spacing: 2
+                            ElidingText {
                                 text: modelData.name || modelData.id
                                 color: modelData.id === studio.nearestNode
-                                       ? window.cyan : window.textMain
+                                       ? window.amber : window.textMain
                                 font.pixelSize: 13
                             }
-                            Item { Layout.fillWidth: true }
-                            Text {
-                                text: "围栏 " + modelData.radiusM.toFixed(0)
-                                      + " m · 迟滞 +" + modelData.hysteresisM.toFixed(0) + " m"
-                                      + (modelData.role ? " · " + modelData.role : "")
-                                color: window.textDim
-                                font.pixelSize: 12
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Text {
+                                    text: "围栏 " + modelData.radiusM.toFixed(0)
+                                          + " m · 迟滞 +" + modelData.hysteresisM.toFixed(0) + " m"
+                                    color: window.textDim
+                                    font.pixelSize: 12
+                                }
+                                ElidingText {
+                                    visible: text.length > 0
+                                    text: modelData.role
+                                    color: window.textDim
+                                    font.pixelSize: 12
+                                }
                             }
                         }
                     }
@@ -230,29 +365,38 @@ ApplicationWindow {
                         font.pixelSize: 16
                         font.bold: true
                     }
-                    ListView {
-                        Layout.fillWidth: true
+                    InspectorList {
+                        id: triggerList
+                        Layout.minimumHeight: 42
                         Layout.preferredHeight: 120
-                        clip: true
-                        spacing: 6
+                        Layout.maximumHeight: 120
                         model: studio.triggers
                         delegate: ColumnLayout {
                             required property var modelData
-                            width: ListView.view.width
+                            width: triggerList.rowWidth
                             spacing: 2
-                            Text {
-                                text: modelData.id + " · " + modelData.type
-                                color: window.textMain
-                                font.pixelSize: 13
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                ElidingText {
+                                    text: modelData.id
+                                    color: window.textMain
+                                    font.pixelSize: 13
+                                }
+                                ElidingText {
+                                    text: modelData.type
+                                    color: window.textDim
+                                    font.pixelSize: 12
+                                    Layout.fillWidth: false
+                                    Layout.preferredWidth: Math.min(implicitWidth, triggerList.rowWidth / 2)
+                                }
                             }
-                            Text {
+                            ElidingText {
                                 text: (modelData.targetNode
                                        ? "节点 " + modelData.targetNode + " · " : "")
                                       + modelData.detail
                                 color: window.textDim
                                 font.pixelSize: 12
-                                elide: Text.ElideRight
-                                Layout.fillWidth: true
                             }
                         }
                     }
@@ -266,7 +410,7 @@ ApplicationWindow {
                         }
                         Item { Layout.fillWidth: true }
                         Text {
-                            text: studio.sceneLoaded
+                            text: studio.scoreOpen
                                   ? studio.lintErrorCount + " 错误 · "
                                     + studio.lintWarningCount + " 警告"
                                   : ""
@@ -275,15 +419,14 @@ ApplicationWindow {
                             font.pixelSize: 12
                         }
                     }
-                    ListView {
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        clip: true
-                        spacing: 6
+                    InspectorList {
+                        id: lintList
+                        Layout.minimumHeight: 96
+                        Layout.preferredHeight: 160
                         model: studio.lintIssues
                         delegate: RowLayout {
                             required property var modelData
-                            width: ListView.view.width
+                            width: lintList.rowWidth
                             spacing: 8
                             Text {
                                 text: modelData.severity === "error" ? "✕"
@@ -306,7 +449,7 @@ ApplicationWindow {
                         }
                         Text {
                             anchors.centerIn: parent
-                            visible: studio.sceneLoaded
+                            visible: studio.scoreOpen
                                      && studio.lintIssues.length === 0
                             text: "体检通过，可导出 .ctune"
                             color: window.cyan
@@ -319,112 +462,185 @@ ApplicationWindow {
 
         // ---- Simulation control bar ---------------------------------
         Rectangle {
+            id: simulationFooter
+            readonly property int verticalMargin: 10
+
             Layout.fillWidth: true
-            Layout.preferredHeight: 118
+            Layout.minimumHeight: implicitHeight
+            implicitHeight: footerContent.implicitHeight + 2 * verticalMargin
             color: window.slate
             ColumnLayout {
+                id: footerContent
                 anchors.fill: parent
-                anchors.leftMargin: 16
-                anchors.rightMargin: 16
-                anchors.topMargin: 10
-                anchors.bottomMargin: 10
+                anchors.leftMargin: window.edgeMargin
+                anchors.rightMargin: window.edgeMargin
+                anchors.topMargin: parent.verticalMargin
+                anchors.bottomMargin: parent.verticalMargin
                 spacing: 8
 
-                RowLayout {
+                Flow {
+                    id: simulationControls
+                    readonly property real rowHeight: Math.max(transport.implicitHeight,
+                                                                weather.implicitHeight,
+                                                                walkSpeed.implicitHeight,
+                                                                simulationTime.implicitHeight)
+                    Layout.fillWidth: true
                     spacing: 12
-                    Button {
-                        text: studio.simulating ? "暂停模拟" : "开始模拟"
-                        enabled: studio.sceneLoaded
-                        onClicked: studio.simulating
-                                   ? studio.pauseSimulation()
-                                   : studio.startSimulation()
+
+                    RowLayout {
+                        id: transport
+                        height: simulationControls.rowHeight
+                        Button {
+                            text: studio.simulating ? "暂停模拟" : "开始模拟"
+                            enabled: studio.scoreOpen
+                            onClicked: studio.simulating
+                                       ? studio.pauseSimulation()
+                                       : studio.startSimulation()
+                        }
+                        Button {
+                            text: "重置行人"
+                            enabled: studio.scoreOpen
+                            onClicked: studio.resetWalker()
+                        }
+                        Button {
+                            text: studio.playing ? "停止引擎" : "引擎播放"
+                            enabled: studio.playbackReady
+                            onClicked: studio.togglePlayback()
+                        }
                     }
-                    Button {
-                        text: "重置行人"
-                        enabled: studio.sceneLoaded
-                        onClicked: studio.resetWalker()
+                    RowLayout {
+                        id: walkSpeed
+                        height: simulationControls.rowHeight
+                        spacing: 8
+                        Text {
+                            id: walkerStatus
+                            readonly property string routeMeters: studio.routeLengthM.toFixed(0)
+                            text: "行人 " + studio.walkerDistanceM.toFixed(0)
+                                  + " / " + routeMeters + " m"
+                            color: window.amber
+                            font.pixelSize: 13
+                            Layout.preferredWidth: walkerMetrics.advanceWidth
+                        }
+                        TextMetrics {
+                            id: walkerMetrics
+                            font: walkerStatus.font
+                            text: "行人 " + walkerStatus.routeMeters + " / " + walkerStatus.routeMeters + " m"
+                        }
+                        Text {
+                            id: speedLabel
+                            text: "步速 " + studio.walkerSpeedKmh.toFixed(1) + " km/h"
+                            color: window.textDim
+                            font.pixelSize: 12
+                            Layout.preferredWidth: speedMetrics.advanceWidth
+                        }
+                        TextMetrics {
+                            id: speedMetrics
+                            font: speedLabel.font
+                            text: "步速 " + speedSlider.to.toFixed(1) + " km/h"
+                        }
+                        Slider {
+                            id: speedSlider
+                            Layout.preferredWidth: 128
+                            from: 0; to: 12; stepSize: 0.1
+                            value: studio.walkerSpeedKmh
+                            onMoved: studio.walkerSpeedKmh = value
+                        }
                     }
-                    Button {
-                        text: studio.playing ? "停止引擎" : "引擎播放"
-                        enabled: studio.sceneLoaded
-                        onClicked: studio.togglePlayback()
+                    RowLayout {
+                        id: weather
+                        height: simulationControls.rowHeight
+                        spacing: 8
+                        Text { text: "天气"; color: window.textDim; font.pixelSize: 12 }
+                        ComboBox {
+                            palette.dark: window.textDim
+                            // Index maps 1:1 onto ctune_weather_code_t.
+                            model: ["未知", "晴", "多云", "阴", "雨", "雪", "雾", "雷雨"]
+                            currentIndex: studio.weatherCode
+                            onActivated: studio.weatherCode = currentIndex
+                        }
                     }
-                    Text {
-                        text: "行人 " + studio.walkerDistanceM.toFixed(0)
-                              + " / " + studio.routeLengthM.toFixed(0) + " m"
-                        color: window.cyan
-                        font.pixelSize: 13
+                    RowLayout {
+                        id: simulationTime
+                        height: simulationControls.rowHeight
+                        spacing: 8
+                        Text {
+                            id: timeLabel
+                            text: "模拟时刻 " + studio.simulatedHourUtc.toFixed(1) + " UTC"
+                            color: window.textDim
+                            font.pixelSize: 12
+                            Layout.preferredWidth: timeMetrics.advanceWidth
+                        }
+                        TextMetrics {
+                            id: timeMetrics
+                            font: timeLabel.font
+                            text: "模拟时刻 " + timeSlider.to.toFixed(1) + " UTC"
+                        }
+                        Slider {
+                            id: timeSlider
+                            Layout.preferredWidth: 128
+                            from: 0; to: 24; stepSize: 0.25
+                            value: studio.simulatedHourUtc
+                            onMoved: studio.simulatedHourUtc = value
+                        }
                     }
-                    Text {
-                        text: "步速 " + studio.walkerSpeedKmh.toFixed(1) + " km/h"
-                        color: window.textDim
-                        font.pixelSize: 12
-                    }
-                    Slider {
-                        Layout.preferredWidth: 160
-                        from: 0; to: 12; stepSize: 0.1
-                        value: studio.walkerSpeedKmh
-                        onMoved: studio.walkerSpeedKmh = value
-                    }
-                    Text { text: "天气"; color: window.textDim; font.pixelSize: 12 }
-                    ComboBox {
-                        // Index maps 1:1 onto ctune_weather_code_t.
-                        model: ["未知", "晴", "多云", "阴", "雨", "雪", "雾", "雷雨"]
-                        currentIndex: studio.weatherCode
-                        onActivated: studio.weatherCode = currentIndex
-                    }
-                    Text {
-                        text: "模拟时刻 " + studio.simulatedHourUtc.toFixed(1) + " UTC"
-                        color: window.textDim
-                        font.pixelSize: 12
-                    }
-                    Slider {
-                        Layout.preferredWidth: 160
-                        from: 0; to: 24; stepSize: 0.25
-                        value: studio.simulatedHourUtc
-                        onMoved: studio.simulatedHourUtc = value
-                    }
-                    Item { Layout.fillWidth: true }
                 }
 
-                RowLayout {
-                    spacing: 18
-                    Text {
-                        text: "当前乐段 " + (studio.currentSegment || "—")
-                        color: window.textMain
-                        font.pixelSize: 13
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 14
+                    RowLayout {
+                        spacing: 8
+                        ElidingText {
+                            text: "当前乐段 " + (studio.currentSegment || "—")
+                            color: window.textMain
+                            font.pixelSize: 13
+                            Layout.preferredWidth: Math.min(implicitWidth, 200)
+                        }
+                        Text {
+                            text: studio.currentSegment
+                                  ? "小节 " + (studio.barIndex + 1) + " · 拍 " + (studio.beatInBar + 1)
+                                  : "小节 — · 拍 —"
+                            color: window.textDim
+                            font.pixelSize: 13
+                        }
                     }
-                    Text {
-                        text: "小节 " + studio.barIndex + " · 拍 " + (studio.beatInBar + 1)
-                        color: window.textDim
-                        font.pixelSize: 13
-                    }
-                    Text {
-                        text: "最近节点 " + (studio.nearestNode || "—") + " · "
-                              + studio.distanceToNearestM.toFixed(0) + " m"
-                        color: window.textDim
-                        font.pixelSize: 13
+                    RowLayout {
+                        spacing: 8
+                        ElidingText {
+                            text: "最近节点 " + (studio.nearestNode || "—")
+                            color: window.textDim
+                            font.pixelSize: 13
+                            Layout.preferredWidth: Math.min(implicitWidth, 180)
+                        }
+                        Text {
+                            text: studio.nearestNode ? studio.distanceToNearestM.toFixed(0) + " m" : "—"
+                            color: window.textDim
+                            font.pixelSize: 13
+                        }
                     }
                     Text {
                         text: studio.peerDistanceM >= 0
                               ? "同伴距离 " + studio.peerDistanceM.toFixed(0) + " m"
                               : "同伴距离 —"
-                        color: window.amber
+                        color: window.cyan
                         font.pixelSize: 13
                     }
                     Text {
-                        text: "混响 " + (studio.reverbWet * 100).toFixed(0) + "%"
+                        text: studio.playbackReady
+                              ? "混响 " + (studio.reverbWet * 100).toFixed(0) + "%"
+                              : "混响 —"
                         color: window.textDim
                         font.pixelSize: 13
                     }
                     Text {
-                        text: "太阳高度 " + studio.sunAltitudeDeg.toFixed(1)
-                              + "° · 方位 " + studio.sunAzimuthDeg.toFixed(0)
-                              + "° · " + studio.sunPhase
+                        text: studio.playbackReady
+                              ? "太阳高度 " + studio.sunAltitudeDeg.toFixed(1)
+                                + "° · 方位 " + studio.sunAzimuthDeg.toFixed(0)
+                                + "° · " + studio.sunPhase
+                              : "太阳状态 —"
                         color: window.rainBlue
                         font.pixelSize: 13
                     }
-                    Item { Layout.fillWidth: true }
                 }
             }
         }

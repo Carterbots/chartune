@@ -38,7 +38,7 @@ class SceneClient(
     }
 
     suspend fun downloadedScenes(): List<SceneSummary> = withContext(Dispatchers.IO) {
-        cacheAccess.withLock {
+        catalogueAccess.withLock {
             directory.listFiles().orEmpty().mapNotNull { file ->
                 if (file.extension != "json") return@mapNotNull null
                 readIndex(file)
@@ -53,14 +53,27 @@ class SceneClient(
      * to survive the walk. Never publish partial or undecodable downloads. */
     suspend fun prepare(scene: SceneSummary, engine: NativeEngine): SceneSummary =
         withContext(Dispatchers.IO) {
-            cacheAccess.withLock { prepareLocked(scene, engine) }
+            val id = UUID.fromString(scene.id).toString()
+            val index = File(directory.canonicalFile, "$id.json")
+            val preparation = synchronized(preparations) {
+                preparations.getOrPut(index) { ScenePreparation() }.also { it.users++ }
+            }
+            try {
+                preparation.lock.withLock { prepareLocked(scene, engine, index) }
+            } finally {
+                synchronized<Unit>(preparations) {
+                    if (--preparation.users == 0) preparations.remove(index)
+                }
+            }
         }
 
-    private suspend fun prepareLocked(requested: SceneSummary, engine: NativeEngine): SceneSummary {
+    private suspend fun prepareLocked(
+        requested: SceneSummary,
+        engine: NativeEngine,
+        index: File,
+    ): SceneSummary {
         currentCoroutineContext().ensureActive()
         Files.createDirectories(directory.toPath())
-        val id = UUID.fromString(requested.id).toString()
-        val index = File(directory, "$id.json")
         val oldScene = readIndex(index)
         // A queued request may predate a revision that another request just saved.
         val scene = oldScene?.takeIf {
@@ -78,6 +91,7 @@ class SceneClient(
                 val offline = File(work, "offline")
                 currentCoroutineContext().ensureActive()
                 val result = engine.loadPackage(cached.absolutePath, offline.absolutePath)
+                currentCoroutineContext().ensureActive()
                 if (result == NativeEngine.CTUNE_OK) return oldScene.copy(downloaded = true)
                 if (result == NativeEngine.CTUNE_ERR_IO) {
                     throw IOException("离线包读取失败，请检查可用空间")
@@ -85,46 +99,59 @@ class SceneClient(
                 offline.deleteRecursively()
             }
 
-            val key = BackendHttp.encodeQueryValue(scene.packageObjectKey)
-            val response = JSONObject(BackendHttp.get("$apiBaseUrl/api/v1/storage/download-url?object_key=$key"))
-            check(response.getString("object_key") == scene.packageObjectKey) { "下载地址与作品不匹配" }
-            val url = URL(response.getString("download_url"))
-            require(url.protocol in listOf("http", "https") && url.host.isNotBlank() && url.userInfo == null) {
-                "离线包下载地址无效"
-            }
             val incoming = File(work, "download.ctune")
-            download(url, incoming)
-            currentCoroutineContext().ensureActive()
-            val extracted = File(work, "extracted")
-            val result = engine.loadPackage(incoming.absolutePath, extracted.absolutePath)
-            check(result == NativeEngine.CTUNE_OK) {
-                when (result) {
-                    NativeEngine.CTUNE_ERR_CHECKSUM_MISMATCH -> "离线包校验失败，请重新下载"
-                    NativeEngine.CTUNE_ERR_UNSUPPORTED_PACKAGE -> "暂不支持此离线包格式"
-                    NativeEngine.CTUNE_ERR_ASSET_NOT_FOUND -> "分轨音频无法解码"
-                    NativeEngine.CTUNE_ERR_IO -> "离线包读写失败，请检查可用空间"
-                    else -> "离线包无效（$result）"
-                }
-            }
-            val score = JSONObject(File(extracted, "score.json").readText())
-            val manifest = JSONObject(File(extracted, "manifest.json").readText())
-            val summary = catalogueEntry(scene, manifest, score)
+            val summary = downloadAndLoad(scene, engine, incoming, File(work, "extracted"))
             val prepared = parseScene(summary).copy(downloaded = true)
             val incomingIndex = File(work, "scene.json").apply { writeText(summary.toString()) }
-            currentCoroutineContext().ensureActive()
-            Files.move(incoming.toPath(), cached.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-            try {
-                Files.move(incomingIndex.toPath(), index.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-            } catch (error: IOException) {
-                // Keep the archive the previous index still points to.
-                if (oldArchive != cached) cached.delete()
-                throw error
+            catalogueAccess.withLock<Unit> {
+                // Once publication starts, finish both moves or roll back without suspending.
+                currentCoroutineContext().ensureActive()
+                Files.move(incoming.toPath(), cached.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+                try {
+                    Files.move(incomingIndex.toPath(), index.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+                } catch (error: IOException) {
+                    if (oldArchive != cached) cached.delete()
+                    throw error
+                }
+                if (oldArchive != null && oldArchive != cached) oldArchive.delete()
             }
-            if (oldArchive != null && oldArchive != cached) oldArchive.delete()
             return prepared
         } finally {
             work.deleteRecursively()
         }
+    }
+
+    private suspend fun downloadAndLoad(
+        scene: SceneSummary,
+        engine: NativeEngine,
+        incoming: File,
+        extracted: File,
+    ): JSONObject {
+        currentCoroutineContext().ensureActive()
+        val key = BackendHttp.encodeQueryValue(scene.packageObjectKey)
+        val response = JSONObject(BackendHttp.get("$apiBaseUrl/api/v1/storage/download-url?object_key=$key"))
+        currentCoroutineContext().ensureActive()
+        check(response.getString("object_key") == scene.packageObjectKey) { "下载地址与作品不匹配" }
+        val url = URL(response.getString("download_url"))
+        require(url.protocol in listOf("http", "https") && url.host.isNotBlank() && url.userInfo == null) {
+            "离线包下载地址无效"
+        }
+        download(url, incoming)
+        currentCoroutineContext().ensureActive()
+        val result = engine.loadPackage(incoming.absolutePath, extracted.absolutePath)
+        currentCoroutineContext().ensureActive()
+        check(result == NativeEngine.CTUNE_OK) {
+            when (result) {
+                NativeEngine.CTUNE_ERR_CHECKSUM_MISMATCH -> "离线包校验失败，请重新下载"
+                NativeEngine.CTUNE_ERR_UNSUPPORTED_PACKAGE -> "暂不支持此离线包格式"
+                NativeEngine.CTUNE_ERR_ASSET_NOT_FOUND -> "分轨音频无法解码"
+                NativeEngine.CTUNE_ERR_IO -> "离线包读写失败，请检查可用空间"
+                else -> "离线包无效（$result）"
+            }
+        }
+        val score = JSONObject(File(extracted, "score.json").readText())
+        val manifest = JSONObject(File(extracted, "manifest.json").readText())
+        return catalogueEntry(scene, manifest, score)
     }
 
     private fun readIndex(file: File): SceneSummary? {
@@ -233,8 +260,14 @@ class SceneClient(
         )
     }
 
+    private class ScenePreparation {
+        val lock = Mutex()
+        var users = 0 // Holders and waiters, guarded by preparations.
+    }
+
     private companion object {
         // Activity recreation can briefly leave two clients using the same cache.
-        val cacheAccess = Mutex()
+        val preparations = mutableMapOf<File, ScenePreparation>()
+        val catalogueAccess = Mutex() // Only catalogue listing and publication.
     }
 }

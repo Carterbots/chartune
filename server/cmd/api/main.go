@@ -78,10 +78,16 @@ func envBool(key string) bool {
 	return err == nil && value
 }
 
+type objectStorage interface {
+	DownloadURL(string) (string, error)
+	PresignGet(context.Context, string, time.Duration) (string, int64, error)
+	PresignPut(context.Context, string, string, time.Duration) (string, int64, error)
+}
+
 type apiServer struct {
 	geo       *geo.Store
 	weather   *weather.Service
-	storage   *storage.Service
+	storage   objectStorage
 	logger    *slog.Logger
 	jwtSecret string
 }
@@ -131,7 +137,7 @@ func main() {
 		jwtSecret: cfg.jwtSecret,
 	}
 	if cfg.jwtSecret == "" {
-		logger.Warn("JWT_SECRET is not set; Echo/analytics endpoints will answer 503")
+		logger.Warn("JWT_SECRET is not set; authenticated endpoints will answer 503")
 	}
 	httpServer := &http.Server{
 		Addr:              cfg.addr,
@@ -178,13 +184,12 @@ func (s *apiServer) routes() http.Handler {
 		r.Get("/weather", s.handleWeather)
 		r.Get("/scenes/nearby", s.handleNearbyScenes)
 		r.Post("/anchors", s.handleCreateAnchor)
-		r.Post("/storage/presign-put", s.handlePresignPut)
 		r.Get("/storage/download-url", s.handleDownloadURL)
 
-		// Authenticated Echo, walk-session and creator-analytics
-		// endpoints (Bearer HS256 JWT; see auth.go).
+		// Authenticated endpoints (Bearer HS256 JWT; see auth.go).
 		r.Group(func(r chi.Router) {
 			r.Use(s.requireAuth)
+			r.Post("/storage/presign-put", s.handlePresignPut)
 			r.Post("/echoes/upload-url", s.handleEchoUploadURL)
 			r.Post("/echoes", s.handleCreateEcho)
 			r.Get("/scenes/{sceneID}/echoes", s.handleListSceneEchoes)
@@ -317,35 +322,6 @@ func (s *apiServer) handleCreateAnchor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, anchor)
-}
-
-type presignPutRequest struct {
-	ObjectKey        string `json:"object_key"`
-	ContentType      string `json:"content_type"`
-	ExpiresInSeconds int64  `json:"expires_in_seconds"`
-}
-
-// POST /api/v1/storage/presign-put -- client then PUTs directly to S3.
-func (s *apiServer) handlePresignPut(w http.ResponseWriter, r *http.Request) {
-	var req presignPutRequest
-	if err := decodeJSON(w, r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	expires := time.Duration(req.ExpiresInSeconds) * time.Second
-	uploadURL, expiresAtMs, err := s.storage.PresignPut(
-		r.Context(), req.ObjectKey, req.ContentType, expires)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	downloadURL, _ := s.storage.DownloadURL(req.ObjectKey)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"object_key":    req.ObjectKey,
-		"upload_url":    uploadURL,
-		"download_url":  downloadURL,
-		"expires_at_ms": expiresAtMs,
-	})
 }
 
 // GET /api/v1/storage/download-url?object_key=scenes/x/package.ctune

@@ -111,9 +111,9 @@ func (s *Service) Ping(ctx context.Context) error {
 	return s.redis.Ping(ctx).Err()
 }
 
-// gridKey truncates coordinates to 2 decimal places (~1.1 km grid)
-// and builds the SPEC cache key weather:{grid_lat}:{grid_lng}.
-func gridKey(lat, lng float64) (string, float64, float64) {
+// gridKey partitions the SPEC §5.1 two-decimal grid by normalized
+// provider region: weather:{region}:{grid_lat}:{grid_lng}.
+func gridKey(lat, lng float64, region string) (string, float64, float64) {
 	gridLat := math.Trunc(lat*100) / 100
 	gridLng := math.Trunc(lng*100) / 100
 	// Avoid "-0.00" keys for points just south/west of the origin.
@@ -123,7 +123,7 @@ func gridKey(lat, lng float64) (string, float64, float64) {
 	if gridLng == 0 {
 		gridLng = 0
 	}
-	return fmt.Sprintf("weather:%.2f:%.2f", gridLat, gridLng), gridLat, gridLng
+	return fmt.Sprintf("weather:%s:%.2f:%.2f", region, gridLat, gridLng), gridLat, gridLng
 }
 
 // Get returns current weather for a WGS-84 point, serving the Redis
@@ -137,10 +137,10 @@ func (s *Service) Get(ctx context.Context, lat, lng float64, region string) (Rep
 		math.IsNaN(lat) || math.IsNaN(lng) {
 		return Report{}, errors.New("weather: latitude/longitude out of range")
 	}
-	key, gridLat, gridLng := gridKey(lat, lng)
+	key, gridLat, gridLng := gridKey(lat, lng, region)
 	if cached, err := s.redis.Get(ctx, key).Bytes(); err == nil {
 		var report Report
-		if json.Unmarshal(cached, &report) == nil {
+		if json.Unmarshal(cached, &report) == nil && report.Region == region {
 			return report, nil
 		}
 	} else if !errors.Is(err, redis.Nil) {

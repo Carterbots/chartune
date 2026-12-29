@@ -53,12 +53,41 @@ void ctune_destroy(ctune_engine_t* engine) {
     delete engine;
 }
 
-int32_t ctune_load_scene_json(ctune_engine_t* engine, const char* json_str,
-                              const char* asset_dir) try {
-    if (!engine || !json_str) return CTUNE_ERR_INVALID_ARGUMENT;
-    return engine->scheduler.loadScene(json_str, asset_dir ? asset_dir : "");
+static int32_t load_scene_json(ctune_engine_t* engine, const char* json_str,
+                               const char* asset_dir, ctune_asset_resolver_t resolver,
+                               void* resolver_data) try {
+    if (!engine || !json_str) {
+        return fail(CTUNE_ERR_INVALID_ARGUMENT, "engine and json_str are required");
+    }
+    if (engine->running) {
+        return fail(CTUNE_ERR_INVALID_ARGUMENT,
+                    "stop playback before loading a JSON scene");
+    }
+    const int32_t result = engine->scheduler.loadScene(
+        json_str, asset_dir ? asset_dir : "", resolver, resolver_data);
+    if (result == CTUNE_ERR_INVALID_SCENE) {
+        return fail(result, "invalid scene JSON or score structure");
+    }
+    if (result == CTUNE_ERR_ASSET_NOT_FOUND) {
+        return fail(result, "a referenced audio file is missing or could not be decoded");
+    }
+    last_error.clear();
+    return result;
 } catch (...) {
     return fail(CTUNE_ERR_IO, "could not read or allocate the scene");
+}
+
+int32_t ctune_load_scene_json(ctune_engine_t* engine, const char* json_str,
+                              const char* asset_dir) {
+    return load_scene_json(engine, json_str, asset_dir, nullptr, nullptr);
+}
+
+int32_t ctune_load_scene_json_with_resolver(ctune_engine_t* engine,
+                                            const char* json_str,
+                                            ctune_asset_resolver_t resolver,
+                                            void* user_data) {
+    if (!resolver) return fail(CTUNE_ERR_INVALID_ARGUMENT, "asset resolver is required");
+    return load_scene_json(engine, json_str, nullptr, resolver, user_data);
 }
 
 void ctune_update_environment(ctune_engine_t* engine,
@@ -73,11 +102,18 @@ void ctune_update_peer(ctune_engine_t* engine, double lat_wgs84,
     engine->scheduler.updatePeer(lat_wgs84, lng_wgs84, timestamp_utc_ms);
 }
 
+void ctune_clear_peer(ctune_engine_t* engine) {
+    if (engine) engine->scheduler.clearPeer();
+}
+
 int32_t ctune_start(ctune_engine_t* engine) try {
     if (!engine) return CTUNE_ERR_INVALID_ARGUMENT;
     if (engine->running) return CTUNE_OK;
     if (!engine->device) return CTUNE_ERR_NOT_SUPPORTED;
-    if (!engine->device->start(engine->scheduler)) return CTUNE_ERR_DEVICE;
+    if (!engine->device->start(engine->scheduler)) {
+        engine->scheduler.discardPendingInput();
+        return CTUNE_ERR_DEVICE;
+    }
     engine->running = true;
     return CTUNE_OK;
 } catch (...) {

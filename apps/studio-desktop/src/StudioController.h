@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QObject>
 #include <QTimer>
 #include <QUrl>
@@ -22,7 +23,8 @@ class StudioController : public QObject {
     Q_PROPERTY(QString scorePath READ scorePath NOTIFY scoreChanged)
     Q_PROPERTY(double bpm READ bpm NOTIFY scoreChanged)
     Q_PROPERTY(double totalDistanceM READ totalDistanceM NOTIFY scoreChanged)
-    Q_PROPERTY(bool sceneLoaded READ sceneLoaded NOTIFY scoreChanged)
+    Q_PROPERTY(bool scoreOpen READ scoreOpen NOTIFY scoreChanged)
+    Q_PROPERTY(bool playbackReady READ playbackReady NOTIFY scoreChanged)
     Q_PROPERTY(QVariantList nodes READ nodes NOTIFY scoreChanged)
     Q_PROPERTY(QVariantList segments READ segments NOTIFY segmentsChanged)
     Q_PROPERTY(QVariantList triggers READ triggers NOTIFY scoreChanged)
@@ -67,7 +69,8 @@ public:
     QString scorePath() const { return score_path_; }
     double bpm() const { return bpm_; }
     double totalDistanceM() const { return total_distance_m_; }
-    bool sceneLoaded() const { return scene_loaded_; }
+    bool scoreOpen() const { return !score_path_.isEmpty(); }
+    bool playbackReady() const { return playback_ready_; }
     QVariantList nodes() const { return nodes_; }
     QVariantList segments() const { return segments_; }
     QVariantList triggers() const { return triggers_; }
@@ -136,9 +139,11 @@ private:
                     const QVector<QPair<QString, QString>>& edges);
     GeoPoint positionAtDistance(double distance_m, double* heading_deg) const;
     qint64 simulatedTimestampUtcMs() const;
-    void pushEnvironment();
+    void pushEnvironment(bool seed_playback = false);
+    void queueEnvironment(GeoPoint walker, double heading_deg, GeoPoint peer);
     void onSimulationTick();
     void onPollTick();
+    QString loadPlaybackScene(const QByteArray& score);
 
     ctune_engine_t* engine_ = nullptr;
     MapAdapter* map_ = nullptr;
@@ -148,7 +153,7 @@ private:
     double bpm_ = 120.0;
     double beats_per_bar_ = 4.0;
     double total_distance_m_ = 0.0;
-    bool scene_loaded_ = false;
+    bool playback_ready_ = false;
     QVariantList nodes_;
     QVariantList segments_;
     QVariantList triggers_;
@@ -159,6 +164,7 @@ private:
     double route_length_m_ = 0.0;
     bool simulating_ = false;
     bool playing_ = false;
+    bool audio_device_supported_ = true;
     double walker_speed_kmh_ = 4.5;
     double walker_distance_m_ = 0.0;
     double walker_heading_deg_ = 0.0;

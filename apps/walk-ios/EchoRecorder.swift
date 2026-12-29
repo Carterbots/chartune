@@ -1,5 +1,7 @@
 import AVFoundation
+import Combine
 import Foundation
+import OSLog
 
 // MARK: - Audio session coordination with libctune
 //
@@ -63,7 +65,14 @@ enum EchoAudioSession {
 
     /// Microphone permission. NSMicrophoneUsageDescription must be
     /// present in Info.plist (see README.md).
-    static func requestMicrophonePermission() async -> Bool {
+    static func requireMicrophonePermission() async throws {
+        try Task.checkCancellation()
+        let granted = await requestMicrophonePermission()
+        try Task.checkCancellation()
+        guard granted else { throw EchoRecorder.RecorderError.permissionDenied }
+    }
+
+    private static func requestMicrophonePermission() async -> Bool {
         let session = AVAudioSession.sharedInstance()
         switch session.recordPermission {
         case .granted:
@@ -94,6 +103,7 @@ final class EchoRecorder: NSObject, ObservableObject {
         case permissionDenied
         case alreadyRecording
         case recorderFailed
+        case recordingFailed
         case tooShort(Int64)
 
         var errorDescription: String? {
@@ -104,6 +114,8 @@ final class EchoRecorder: NSObject, ObservableObject {
                 return "正在录制中"
             case .recorderFailed:
                 return "录音启动失败"
+            case .recordingFailed:
+                return "录音中断，请重新录制"
             case .tooShort:
                 return "回声至少要录 3 秒，再多说一句吧"
             }
@@ -117,7 +129,10 @@ final class EchoRecorder: NSObject, ObservableObject {
 
     /// Called when the 10-second cap stops the take automatically.
     var onAutoStop: (@MainActor (URL, Int64) -> Void)?
+    var onFailure: (@MainActor (RecorderError) -> Void)?
 
+    private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "Walk", category: "EchoRecorder")
     private var recorder: AVAudioRecorder?
     private var timer: Timer?
     private var startedAt: Date?
@@ -134,14 +149,30 @@ final class EchoRecorder: NSObject, ObservableObject {
         return directory
     }
 
-    func start() async throws {
-        guard !isRecording else { throw RecorderError.alreadyRecording }
-        guard await EchoAudioSession.requestMicrophonePermission()
-        else { throw RecorderError.permissionDenied }
-        try EchoAudioSession.beginRecording()
-
+    /// Permission is handled by the caller. Keep session setup and recorder
+    /// startup synchronous so cancellation cannot interleave with either.
+    func startAuthorizedRecording(engineRunning: Bool) throws {
+        guard recorder == nil else { throw RecorderError.alreadyRecording }
         let fileURL = try Self.draftsDirectory().appendingPathComponent(
-            "echo-\(Int64.nowUtcMs).wav")
+            "echo-\(UUID().uuidString).wav")
+        do {
+            try EchoAudioSession.beginRecording()
+            recorder = try startRecorder(at: fileURL)
+        } catch {
+            Self.deleteRecording(at: fileURL)
+            EchoAudioSession.endRecording(engineRunning: engineRunning)
+            throw error
+        }
+
+        currentFileURL = fileURL
+        startedAt = Date()
+        elapsedMs = 0
+        level = 0
+        isRecording = true
+        startTimer()
+    }
+
+    private func startRecorder(at fileURL: URL) throws -> AVAudioRecorder {
         let settings: [String: Any] = [
             AVFormatIDKey: Int(kAudioFormatLinearPCM),
             AVSampleRateKey: 44_100.0,
@@ -162,15 +193,12 @@ final class EchoRecorder: NSObject, ObservableObject {
         guard newRecorder.prepareToRecord(),
               newRecorder.record(
                 forDuration: Double(EchoProximity.maxDurationMs) / 1000.0)
-        else { throw RecorderError.recorderFailed }
-
-        recorder = newRecorder
-        currentFileURL = fileURL
-        startedAt = Date()
-        elapsedMs = 0
-        level = 0
-        isRecording = true
-        startTimer()
+        else {
+            newRecorder.delegate = nil
+            newRecorder.stop()
+            throw RecorderError.recorderFailed
+        }
+        return newRecorder
     }
 
     /// Stop and return the take. Throws tooShort (and deletes the
@@ -184,7 +212,7 @@ final class EchoRecorder: NSObject, ObservableObject {
         recorder.stop()
         teardown()
         guard durationMs >= EchoProximity.minDurationMs else {
-            try? FileManager.default.removeItem(at: currentFileURL)
+            Self.deleteRecording(at: currentFileURL)
             throw RecorderError.tooShort(durationMs)
         }
         return (currentFileURL,
@@ -194,9 +222,19 @@ final class EchoRecorder: NSObject, ObservableObject {
     func cancel() {
         recorder?.stop()
         if let currentFileURL {
-            try? FileManager.default.removeItem(at: currentFileURL)
+            Self.deleteRecording(at: currentFileURL)
         }
         teardown()
+    }
+
+    static func deleteRecording(at url: URL) {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            return
+        } catch {
+            logger.error("Could not remove recording: \(error.localizedDescription, privacy: .private)")
+        }
     }
 
     private func currentDurationMs() -> Int64 {
@@ -237,16 +275,15 @@ extension EchoRecorder: AVAudioRecorderDelegate {
     nonisolated func audioRecorderDidFinishRecording(
         _ recorder: AVAudioRecorder, successfully flag: Bool) {
         Task { @MainActor in
-            // Only the automatic 10-second cap reaches here while
-            // isRecording is still true; manual stop() tears down
-            // first and handles its own result.
-            guard self.isRecording, let fileURL = self.currentFileURL
+            guard self.recorder === recorder, let fileURL = self.currentFileURL
             else { return }
-            let durationMs = min(self.currentDurationMs(),
-                                 EchoProximity.maxDurationMs)
+            let durationMs = min(self.currentDurationMs(), EchoProximity.maxDurationMs)
             self.teardown()
-            if flag {
+            if flag, durationMs >= EchoProximity.minDurationMs {
                 self.onAutoStop?(fileURL, durationMs)
+            } else {
+                Self.deleteRecording(at: fileURL)
+                self.onFailure?(flag ? .tooShort(durationMs) : .recordingFailed)
             }
         }
     }
@@ -254,10 +291,9 @@ extension EchoRecorder: AVAudioRecorderDelegate {
     nonisolated func audioRecorderEncodeErrorDidOccur(
         _ recorder: AVAudioRecorder, error: Error?) {
         Task { @MainActor in
-            if let fileURL = self.currentFileURL {
-                try? FileManager.default.removeItem(at: fileURL)
-            }
-            self.teardown()
+            guard self.recorder === recorder else { return }
+            self.cancel()
+            self.onFailure?(.recordingFailed)
         }
     }
 }

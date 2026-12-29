@@ -41,8 +41,10 @@ import org.maplibre.android.style.sources.GeoJsonSource
 interface MapAdapter {
     fun createMapView(context: Context): View
     fun onCreate(savedInstanceState: Bundle?)
+    fun onStart() = Unit
     fun onResume()
     fun onPause()
+    fun onStop() = Unit
     fun onDestroy()
     fun onSaveInstanceState(outState: Bundle)
     fun moveCamera(centerWgs84: GeoPoint, zoom: Double)
@@ -291,6 +293,7 @@ class MapLibreMapAdapter(
     private var mapView: MapLibreMapView? = null
     private var map: MapLibreMap? = null
     private var style: Style? = null
+    private var pendingCamera: CameraPosition? = null
     private var pendingRoute: Pair<List<GeoPoint>, List<GeoPoint>>? = null
     private var pendingUser: GeoPoint? = null
     private var pendingEchoes: List<GeoPoint> = emptyList()
@@ -304,13 +307,19 @@ class MapLibreMapAdapter(
         val view = MapLibreMapView(context)
         mapView = view
         view.getMapAsync { mapLibreMap ->
+            if (mapView !== view) return@getMapAsync
             map = mapLibreMap
             mapLibreMap.uiSettings.isCompassEnabled = false
             mapLibreMap.addOnMapClickListener { latLng ->
                 clickListener?.invoke(GeoPoint(latLng.latitude, latLng.longitude))
                 true
             }
+            pendingCamera?.let { position ->
+                mapLibreMap.moveCamera(MapLibreCameraUpdateFactory.newCameraPosition(position))
+                pendingCamera = null
+            }
             mapLibreMap.setStyle(Style.Builder().fromUri(styleUrl)) { loadedStyle ->
+                if (mapView !== view) return@setStyle
                 style = loadedStyle
                 loadedStyle.addSource(GeoJsonSource(ROUTE_SOURCE_ID, EMPTY_LINE_GEOJSON))
                 loadedStyle.addSource(GeoJsonSource(NODE_SOURCE_ID, EMPTY_POINTS_GEOJSON))
@@ -366,11 +375,21 @@ class MapLibreMapAdapter(
         mapView?.onPause()
     }
 
+    override fun onStart() {
+        mapView?.onStart()
+    }
+
+    override fun onStop() {
+        mapView?.onStop()
+    }
+
     override fun onDestroy() {
-        mapView?.onDestroy()
+        val view = mapView
         mapView = null
         map = null
         style = null
+        pendingCamera = null
+        view?.onDestroy()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -378,14 +397,16 @@ class MapLibreMapAdapter(
     }
 
     override fun moveCamera(centerWgs84: GeoPoint, zoom: Double) {
-        map?.animateCamera(
-            MapLibreCameraUpdateFactory.newCameraPosition(
-                CameraPosition.Builder()
-                    .target(MapLibreLatLng(centerWgs84.latWgs84, centerWgs84.lngWgs84))
-                    .zoom(zoom)
-                    .build()
-            )
-        )
+        val position = CameraPosition.Builder()
+            .target(MapLibreLatLng(centerWgs84.latWgs84, centerWgs84.lngWgs84))
+            .zoom(zoom)
+            .build()
+        val readyMap = map
+        if (readyMap == null) {
+            pendingCamera = position
+        } else {
+            readyMap.animateCamera(MapLibreCameraUpdateFactory.newCameraPosition(position))
+        }
     }
 
     override fun showRoute(

@@ -7,9 +7,17 @@ import android.os.Handler
 import android.os.Looper
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 
 /**
  * Proximity playback for one Echo at a time, mirroring iOS
@@ -49,10 +57,13 @@ class EchoPlayer(context: Context) {
      * Download (or reuse the cache) and start an Echo at the gain
      * for the walker's current distance.
      */
-    suspend fun play(echo: EchoItem, distanceM: Double) {
+    suspend fun play(echo: EchoItem, distanceAtStart: () -> Double?): Boolean {
         val file = cachedFile(echo)
+        currentCoroutineContext().ensureActive()
+        val distanceM = distanceAtStart() ?: return false
         startPlayer(file, EchoProximity.gain(distanceM))
         _state.value = PlayerState(playingEchoId = echo.id)
+        return true
     }
 
     /** Preview a just-recorded local draft before uploading. */
@@ -63,7 +74,7 @@ class EchoPlayer(context: Context) {
 
     /** Distance attenuation update from the location pipeline. */
     fun updateVolume(distanceM: Double) {
-        if (!isPlaying || _state.value.playingEchoId == null) return
+        if (fadeRunnable != null || !isPlaying || _state.value.playingEchoId == null) return
         currentVolume = EchoProximity.gain(distanceM)
         player?.setVolume(currentVolume, currentVolume)
     }
@@ -73,25 +84,20 @@ class EchoPlayer(context: Context) {
      * walk) instead of cutting the memory off mid-word.
      */
     fun fadeOutAndStop() {
-        val active = player
-        if (active == null || !active.isPlaying) {
-            finish()
+        val active = player ?: return
+        if (!active.isPlaying) {
+            finish(active)
             return
         }
-        cancelFade()
+        if (fadeRunnable != null) return
         val runnable = object : Runnable {
             override fun run() {
-                val current = player
-                if (current == null) {
-                    fadeRunnable = null
-                    return
-                }
+                if (fadeRunnable !== this || player !== active) return
                 currentVolume *= FADE_FACTOR
                 if (currentVolume < FADE_FLOOR) {
-                    fadeRunnable = null
-                    finish()
+                    finish(active)
                 } else {
-                    current.setVolume(currentVolume, currentVolume)
+                    active.setVolume(currentVolume, currentVolume)
                     mainHandler.postDelayed(this, FADE_STEP_MS)
                 }
             }
@@ -101,7 +107,7 @@ class EchoPlayer(context: Context) {
     }
 
     fun stopImmediately() {
-        finish()
+        player?.let(::finish)
     }
 
     // --- Cache ---
@@ -111,7 +117,16 @@ class EchoPlayer(context: Context) {
 
     private suspend fun cachedFile(echo: EchoItem): File {
         val extension = echo.fileExtension.ifBlank { "wav" }
-        val destination = File(cacheDirectory(), "${echo.id}.$extension")
+        if (extension !in SUPPORTED_EXTENSIONS) {
+            throw PlayerException("回声音频格式无效")
+        }
+        val id = try {
+            UUID.fromString(echo.id).toString()
+        } catch (_: IllegalArgumentException) {
+            throw PlayerException("回声编号无效")
+        }
+        val cache = cacheDirectory()
+        val destination = File(cache, "$id.$extension")
         if (destination.isFile && destination.length() > 0) {
             return destination
         }
@@ -122,20 +137,23 @@ class EchoPlayer(context: Context) {
         } catch (e: IOException) {
             throw PlayerException("回声音频下载失败")
         }
-        val temporary = File(cacheDirectory(), "${echo.id}.$extension.part")
-        temporary.writeBytes(bytes)
-        if (!temporary.renameTo(destination)) {
-            temporary.copyTo(destination, overwrite = true)
-            temporary.delete()
+        return withContext(Dispatchers.IO) {
+            val temporary = File.createTempFile("echo-", ".part", cache)
+            try {
+                temporary.writeBytes(bytes)
+                ensureActive()
+                Files.move(temporary.toPath(), destination.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+                destination
+            } finally {
+                temporary.delete()
+            }
         }
-        return destination
     }
 
     // --- Player plumbing ---
 
     private fun startPlayer(file: File, volume: Float) {
-        cancelFade()
-        releasePlayer()
+        stopImmediately()
         val newPlayer = MediaPlayer()
         try {
             newPlayer.setAudioAttributes(
@@ -145,9 +163,9 @@ class EchoPlayer(context: Context) {
                     .build()
             )
             newPlayer.setDataSource(file.absolutePath)
-            newPlayer.setOnCompletionListener { finish() }
-            newPlayer.setOnErrorListener { _, _, _ ->
-                finish()
+            newPlayer.setOnCompletionListener { finished -> finish(finished) }
+            newPlayer.setOnErrorListener { failed, _, _ ->
+                finish(failed)
                 true
             }
             newPlayer.prepare()
@@ -164,22 +182,13 @@ class EchoPlayer(context: Context) {
         player = newPlayer
     }
 
-    private fun finish() {
+    private fun finish(active: MediaPlayer) {
+        if (player !== active) return
         cancelFade()
-        val wasPlaying = player != null
-        releasePlayer()
-        _state.value = PlayerState()
-        if (wasPlaying) {
-            onPlaybackEnded?.invoke()
-        }
-    }
-
-    private fun releasePlayer() {
-        player?.let { active ->
-            runCatching { active.stop() }
-            active.release()
-        }
         player = null
+        active.release()
+        _state.value = PlayerState()
+        onPlaybackEnded?.invoke()
     }
 
     private fun cancelFade() {
@@ -188,6 +197,7 @@ class EchoPlayer(context: Context) {
     }
 
     private companion object {
+        val SUPPORTED_EXTENSIONS = setOf("ogg", "wav")
         const val FADE_STEP_MS = 80L
         const val FADE_FACTOR = 0.65f
         const val FADE_FLOOR = 0.02f

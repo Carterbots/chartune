@@ -12,28 +12,29 @@ struct EchoRecordView: View {
     @State private var transcript: String = ""
 
     var body: some View {
-        ZStack {
-            Color.abyssBlack.ignoresSafeArea()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    header
-                    switch controller.recordPhase {
-                    case .idle:
-                        idleContent
-                    case .recording:
-                        recordingContent
-                    case .reviewing, .uploading:
-                        reviewContent
-                    }
-                    if let status = controller.statusMessage {
-                        Text(status)
-                            .font(.subheadline)
-                            .foregroundStyle(Color.echoViolet)
-                    }
-                }
-                .padding(20)
+        WalkOverlay(title: "时空回声", subtitle: "在你站的地方，留下一段声音给未来的旅人", onClose: {
+            controller.cancelRecording()
+            dismiss()
+        }) {
+            switch controller.recordPhase {
+            case .idle:
+                idleContent
+            case .requestingPermission:
+                ProgressView("正在等待麦克风权限…")
+                    .foregroundStyle(Color.textPrimary)
+                    .tint(Color.echoViolet)
+            case .recording:
+                recordingContent
+            case .reviewing, .uploading:
+                reviewContent
+            }
+            if let status = controller.statusMessage {
+                Text(status)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.echoViolet)
             }
         }
+        .onDisappear { controller.cancelRecording() }
         .alert("提示", isPresented: Binding(
             get: { controller.errorMessage != nil },
             set: { if !$0 { controller.errorMessage = nil } }
@@ -43,30 +44,6 @@ struct EchoRecordView: View {
             }
         } message: {
             Text(controller.errorMessage ?? "")
-        }
-    }
-
-    private var header: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("时空回声")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(.white)
-                Text("在你站的地方，留下一段声音给未来的旅人")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.65))
-            }
-            Spacer()
-            Button {
-                if controller.recordPhase == .recording {
-                    controller.cancelRecording()
-                }
-                dismiss()
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.title3)
-                    .foregroundStyle(.white.opacity(0.5))
-            }
         }
     }
 
@@ -80,11 +57,8 @@ struct EchoRecordView: View {
                   systemImage: "lock")
         }
         .font(.subheadline)
-        .foregroundStyle(.white.opacity(0.75))
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.charcoalPanel)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .foregroundStyle(Color.textMuted)
+        .modifier(WalkPanel())
     }
 
     private var recordingContent: some View {
@@ -98,46 +72,40 @@ struct EchoRecordView: View {
                 < EchoProximity.minDurationMs {
                 Text("至少录 3 秒")
                     .font(.caption)
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(Color.textMuted)
             }
             Button {
                 controller.stopRecording()
             } label: {
-                Label("录好了", systemImage: "stop.circle.fill")
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
+                WalkActionLabel(title: "录好了", symbol: "stop.circle.fill")
             }
             .buttonStyle(.borderedProminent)
             .tint(Color.echoViolet)
             .foregroundStyle(Color.abyssBlack)
-            Button("取消", role: .destructive) {
+            Button(role: .destructive) {
                 controller.cancelRecording()
                 dismiss()
+            } label: {
+                WalkTextActionLabel(title: "取消")
             }
         }
-        .padding(16)
-        .background(Color.charcoalPanel)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .modifier(WalkPanel())
     }
 
     private var reviewContent: some View {
         VStack(alignment: .leading, spacing: 16) {
             if let draft = controller.draft {
-                HStack {
-                    Image(systemName: "waveform.circle.fill")
-                        .foregroundStyle(Color.echoViolet)
-                    Text(String(format: "已录 %.1f 秒 · %@",
-                                Double(draft.durationMs) / 1000,
-                                draft.sceneTitle))
-                        .foregroundStyle(.white)
-                    Spacer()
-                    Button {
-                        controller.previewDraft()
-                    } label: {
-                        Label("试听", systemImage: "play.fill")
-                    }
-                    .tint(Color.echoViolet)
+                Text(String(format: "已录 %.1f 秒 · %@",
+                            Double(draft.durationMs) / 1000, draft.sceneTitle))
+                    .foregroundStyle(Color.textPrimary)
+                Button {
+                    controller.previewDraft()
+                } label: {
+                    WalkActionLabel(title: "试听", symbol: "play.fill")
                 }
+                .buttonStyle(.bordered)
+                .tint(Color.echoViolet)
+                .disabled(controller.recordPhase == .uploading)
             }
             Picker("可见范围", selection: $visibility) {
                 ForEach(EchoVisibility.allCases, id: \.self) { option in
@@ -173,9 +141,7 @@ struct EchoRecordView: View {
             }
             .disabled(controller.recordPhase == .uploading)
         }
-        .padding(16)
-        .background(Color.charcoalPanel)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .modifier(WalkPanel())
         .onChange(of: controller.recordPhase) { phase in
             if phase == .idle {
                 dismiss()
@@ -215,131 +181,100 @@ struct EchoListView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        ZStack {
-            Color.abyssBlack.ignoresSafeArea()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    HStack {
-                        Text("回声")
-                            .font(.title2.weight(.semibold))
-                            .foregroundStyle(.white)
-                        Spacer()
-                        Button {
-                            dismiss()
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(.white.opacity(0.5))
-                        }
-                    }
-                    nearbySection
-                    mineSection
-                }
-                .padding(20)
-            }
+        WalkOverlay(title: "回声", subtitle: nil, onClose: { dismiss() }) {
+            nearbySection
+            mineSection
         }
     }
 
     private var nearbySection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: WalkLayout.itemSpacing) {
             Text("附近的回声")
                 .font(.headline)
                 .foregroundStyle(Color.echoViolet)
+                .accessibilityAddTraits(.isHeader)
             if controller.nearbyByDistance.isEmpty {
                 Text("这条路上还没有回声。走近回声标记时，它会自动响起。")
                     .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(Color.textMuted)
             }
             ForEach(controller.nearbyByDistance, id: \.echo.id) { item in
-                HStack(spacing: 12) {
-                    Image(systemName: item.echo.featured
-                          ? "star.circle.fill" : "waveform.circle")
-                        .foregroundStyle(Color.echoViolet)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.echo.transcript.isEmpty
-                             ? "一段时空回声" : item.echo.transcript)
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        Text("\(formatDistance(item.distanceM)) 外 · "
-                             + "\(item.echo.durationMs / 1000) 秒 · "
-                             + "被听过 \(item.echo.playCount) 次")
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.55))
-                    }
-                    Spacer()
-                    if controller.playingEchoId == item.echo.id {
-                        Button {
-                            controller.stopPlayback()
-                        } label: {
-                            Image(systemName: "stop.circle.fill")
-                        }
-                        .tint(Color.echoViolet)
-                    } else {
-                        Button {
-                            controller.playManually(echo: item.echo)
-                        } label: {
-                            Image(systemName: "play.circle.fill")
-                        }
-                        .tint(Color.echoViolet)
-                    }
-                    Menu {
-                        Button("举报内容不适", role: .destructive) {
-                            controller.report(echo: item.echo,
-                                              reason: "内容不适")
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .foregroundStyle(.white.opacity(0.5))
-                    }
-                }
-                .padding(12)
-                .background(Color.charcoalPanel)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                nearbyCard(item.echo, distanceM: item.distanceM)
             }
         }
     }
 
+    private func nearbyCard(_ echo: EchoItem, distanceM: Double) -> some View {
+        let playing = controller.playingEchoId == echo.id
+        return VStack(alignment: .leading, spacing: WalkLayout.itemSpacing) {
+            Text(echo.transcript.isEmpty ? (echo.featured ? "精选回声" : "一段时空回声") : echo.transcript)
+                .foregroundStyle(Color.textPrimary)
+            Text("\(formatDistance(distanceM)) 外 · \(echo.durationMs / 1000) 秒 · 被听过 \(echo.playCount) 次")
+                .font(.caption)
+                .foregroundStyle(Color.textMuted)
+            WalkOverlayCardActions {
+                Button {
+                    if playing {
+                        controller.stopPlayback()
+                    } else {
+                        controller.playManually(echo: echo)
+                    }
+                } label: {
+                    WalkTextActionLabel(title: playing ? "停止" : "播放")
+                }
+                .tint(Color.echoViolet)
+                Menu {
+                    Button("举报内容不适", role: .destructive) {
+                        controller.report(echo: echo, reason: "内容不适")
+                    }
+                } label: {
+                    WalkTextActionLabel(title: "举报")
+                }
+                .tint(Color.textMuted)
+            }
+        }
+        .modifier(WalkPanel())
+    }
+
     private var mineSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: WalkLayout.itemSpacing) {
             Text("我的回声")
                 .font(.headline)
                 .foregroundStyle(Color.dawnAmber)
+                .accessibilityAddTraits(.isHeader)
             if controller.myEchoes.isEmpty {
                 Text("你还没有留下回声。")
                     .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(Color.textMuted)
             }
             ForEach(controller.myEchoes) { record in
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(record.transcript.isEmpty
-                             ? record.sceneTitle : record.transcript)
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        Text("\(record.visibility == .public ? "公开" : "私密")"
-                             + " · \(record.durationMs / 1000) 秒")
-                            .font(.caption)
-                            .foregroundStyle(.white.opacity(0.55))
-                        if record.moderationStatus == .rejected,
-                           !record.moderationReason.isEmpty {
-                            Text(record.moderationReason)
-                                .font(.caption)
-                                .foregroundStyle(.red.opacity(0.85))
-                        }
-                    }
-                    Spacer()
-                    ModerationChip(status: record.moderationStatus)
-                    Button(role: .destructive) {
-                        controller.deleteMyEcho(record)
-                    } label: {
-                        Image(systemName: "trash")
-                    }
-                }
-                .padding(12)
-                .background(Color.charcoalPanel)
-                .clipShape(RoundedRectangle(cornerRadius: 12))
+                myEchoCard(record)
             }
         }
+    }
+
+    private func myEchoCard(_ record: LocalEchoRecord) -> some View {
+        VStack(alignment: .leading, spacing: WalkLayout.itemSpacing) {
+            Text(record.transcript.isEmpty ? record.sceneTitle : record.transcript)
+                .foregroundStyle(Color.textPrimary)
+            Text("\(record.visibility == .public ? "公开" : "私密") · \(record.durationMs / 1000) 秒")
+                .font(.caption)
+                .foregroundStyle(Color.textMuted)
+            ModerationChip(status: record.moderationStatus)
+            if record.moderationStatus == .rejected, !record.moderationReason.isEmpty {
+                Text(record.moderationReason)
+                    .font(.caption)
+                    .foregroundStyle(.red.opacity(0.85))
+            }
+            WalkOverlayCardActions {
+                Button(role: .destructive) {
+                    controller.deleteMyEcho(record)
+                } label: {
+                    WalkTextActionLabel(title: "删除")
+                }
+            }
+        }
+        .modifier(WalkPanel())
     }
 }
 

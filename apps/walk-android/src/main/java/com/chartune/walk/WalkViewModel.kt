@@ -65,14 +65,13 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
 
     private val syncClient = SyncClient(
         onPeerState = { peer ->
-            viewModelScope.launch {
-                if (!_uiState.value.syncConnected) return@launch
-                engine?.updatePeer(peer.latWgs84, peer.lngWgs84, peer.timestampMs)
-                _uiState.update { it.copy(peer = peer) }
-            }
+            // SyncClient checks the socket and delivers on main; don't queue again.
+            engine?.updatePeer(peer.latWgs84, peer.lngWgs84, peer.timestampMs)
+            _uiState.update { it.copy(peer = peer) }
         },
         onConnectionChanged = { connected ->
-            _uiState.update { it.copy(syncConnected = connected) }
+            if (!connected) engine?.clearPeer()
+            _uiState.update { it.copy(syncConnected = connected, peer = if (connected) it.peer else null) }
         },
     )
 
@@ -91,7 +90,6 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     val ugcViewModel = UGCViewModel(
         context = appContext,
         authTokenProvider = { _uiState.value.authToken },
-        userIdProvider = { _uiState.value.userId },
         engineSampleRate = deviceSampleRate(),
     )
 
@@ -210,7 +208,6 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
 
     fun leaveRoom() {
         syncClient.disconnect()
-        _uiState.update { it.copy(peer = null) }
     }
 
     fun downloadScene() = prepareScene(start = false)
@@ -261,7 +258,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                setError(error.message ?: "作品加载失败")
+                if (isActive) setError(error.message ?: "作品加载失败")
             } finally {
                 candidate?.close()
                 if (isActive) _uiState.update { it.copy(preparing = false) }

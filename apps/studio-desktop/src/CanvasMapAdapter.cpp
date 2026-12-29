@@ -11,7 +11,7 @@ const QColor kAbyss(0x0B, 0x0D, 0x12);
 const QColor kContour(0x23, 0x2A, 0x38);
 const QColor kAmber(0xF5, 0xB9, 0x71);
 const QColor kCyan(0x64, 0xE3, 0xD4);
-const QColor kText(0xE8, 0xE6, 0xDF);
+const QColor kText(0xF2, 0xEF, 0xE9);
 constexpr double kMetersPerDegLat = 111320.0;
 } // namespace
 
@@ -30,6 +30,11 @@ CanvasMapAdapter::CanvasMapAdapter(QQuickItem* parent)
 }
 
 void CanvasMapAdapter::setMetersPerPixel(double value) {
+    auto_fit_ = false;
+    applyMetersPerPixel(value);
+}
+
+void CanvasMapAdapter::applyMetersPerPixel(double value) {
     value = qBound(0.05, value, 200.0);
     if (qFuzzyCompare(meters_per_pixel_, value)) return;
     meters_per_pixel_ = value;
@@ -38,6 +43,7 @@ void CanvasMapAdapter::setMetersPerPixel(double value) {
 }
 
 void CanvasMapAdapter::setCenter(GeoPoint center_wgs84) {
+    auto_fit_ = false;
     center_ = center_wgs84;
     update();
 }
@@ -48,7 +54,9 @@ void CanvasMapAdapter::addNode(const MapNode& node) {
 }
 
 void CanvasMapAdapter::addRoute(const MapRoute& route) {
+    if (route.points.isEmpty()) return;
     routes_.push_back(route);
+    auto_fit_ = true;
     fitToScene();
     update();
 }
@@ -72,6 +80,7 @@ void CanvasMapAdapter::setPeerPosition(GeoPoint position_wgs84,
 void CanvasMapAdapter::clearScene() {
     nodes_.clear();
     routes_.clear();
+    auto_fit_ = false;
     has_walker_ = false;
     has_peer_ = false;
     update();
@@ -118,8 +127,8 @@ void CanvasMapAdapter::fitToScene() {
     const double span_x_m =
         qMax(50.0, (max_lng - min_lng) * kMetersPerDegLat *
                        std::cos(qDegreesToRadians(center_.lat_wgs84)));
-    setMetersPerPixel(qMax(span_x_m / (width() * 0.8),
-                           span_y_m / (height() * 0.8)));
+    applyMetersPerPixel(qMax(span_x_m / (width() * 0.8),
+                             span_y_m / (height() * 0.8)));
 }
 
 void CanvasMapAdapter::drawContours(QPainter* painter) const {
@@ -220,12 +229,20 @@ void CanvasMapAdapter::paint(QPainter* painter) {
     drawContours(painter);
     drawRoute(painter);
     drawNodes(painter);
-    if (has_peer_) drawWalker(painter, peer_, peer_heading_deg_, kAmber);
-    if (has_walker_) drawWalker(painter, walker_, walker_heading_deg_, kCyan);
+    if (has_peer_) drawWalker(painter, peer_, peer_heading_deg_, kCyan);
+    if (has_walker_) drawWalker(painter, walker_, walker_heading_deg_, kAmber);
     if (routes_.isEmpty()) {
         painter->setPen(kText);
         painter->drawText(boundingRect(), Qt::AlignCenter,
                           QStringLiteral("打开 score.json 开始编排"));
+    }
+}
+
+void CanvasMapAdapter::geometryChange(const QRectF& new_geometry,
+                                      const QRectF& old_geometry) {
+    QQuickPaintedItem::geometryChange(new_geometry, old_geometry);
+    if (auto_fit_ && new_geometry.size() != old_geometry.size()) {
+        fitToScene();
     }
 }
 
@@ -239,10 +256,8 @@ void CanvasMapAdapter::mouseMoveEvent(QMouseEvent* event) {
     if (!dragging_) return;
     const QPointF delta = event->position() - last_drag_pos_;
     last_drag_pos_ = event->position();
-    const GeoPoint moved = screenToGeo(
-        QPointF(width() / 2.0 - delta.x(), height() / 2.0 - delta.y()));
-    center_ = moved;
-    update();
+    setCenter(screenToGeo(QPointF(width() / 2.0 - delta.x(),
+                                  height() / 2.0 - delta.y())));
     event->accept();
 }
 

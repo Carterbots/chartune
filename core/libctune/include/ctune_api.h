@@ -95,20 +95,39 @@ void ctune_destroy(ctune_engine_t* engine);
 /* Load a spatial score (the score.json document of a .ctune package).
  * asset_dir is the local sandbox directory holding the .ogg/.wav stems
  * referenced by the score; pass an empty string when stem names in the
- * score are already absolute paths. Loading replaces any previous
- * scene and resets the musical clock. Not real-time safe: call from
- * the main thread while playback is stopped or accept a brief fade. */
+ * score are already absolute paths. A successful load replaces the
+ * previous scene and resets the musical clock. A rejected load leaves
+ * the previous scene intact. Not real-time safe: serialize with other
+ * control calls on the same engine, and stop and drain any host-driven
+ * ctune_render callback before loading. Returns CTUNE_ERR_INVALID_ARGUMENT
+ * if the built-in device is running. */
 int32_t ctune_load_scene_json(ctune_engine_t* engine, const char* json_str,
                               const char* asset_dir);
 
-/* Push the latest environment state. Lock-free; safe from any thread. */
+/* Optional host-side resolution for unpackaged scores. The resolver is
+ * called synchronously during load with the original UTF-8 stem reference.
+ * Return an absolute UTF-8 path, valid until the next resolver call or
+ * until this load returns, or NULL if the asset cannot be resolved.
+ * The score reference remains the key used by stem-gain actions. */
+typedef const char* (*ctune_asset_resolver_t)(const char* reference,
+                                              void* user_data);
+int32_t ctune_load_scene_json_with_resolver(ctune_engine_t* engine,
+                                            const char* json_str,
+                                            ctune_asset_resolver_t resolver,
+                                            void* user_data);
+
+/* Push the latest environment state. Lock-free; call from one producer thread. */
 void ctune_update_environment(ctune_engine_t* engine,
                               const ctune_env_state_t* state);
 
 /* Push the latest peer (companion) position for distance RTPC mixing
- * and rendezvous triggers. Lock-free; safe from any thread. */
+ * and rendezvous triggers. Lock-free; serialize with clear_peer on
+ * the same producer thread. */
 void ctune_update_peer(ctune_engine_t* engine, double lat_wgs84,
                        double lng_wgs84, int64_t timestamp_utc_ms);
+
+/* Invalidate the current peer and any queued positions from its connection. */
+void ctune_clear_peer(ctune_engine_t* engine);
 
 /* Start/stop the platform audio device (miniaudio, or Oboe on
  * Android). Returns CTUNE_ERR_NOT_SUPPORTED when the library was

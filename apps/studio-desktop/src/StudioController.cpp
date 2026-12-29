@@ -1,7 +1,6 @@
 #include "StudioController.h"
 
 #include <QDateTime>
-#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -55,6 +54,20 @@ QString sunPhaseText(int32_t phase) {
     }
 }
 
+struct ScoreAudioResolver {
+    QString score_dir;
+    QByteArray resolved_path;
+};
+
+const char* resolveScoreAudio(const char* reference, void* user_data) {
+    auto& resolver = *static_cast<ScoreAudioResolver*>(user_data);
+    const QString path = ScoreLint::resolveAudioFile(
+        resolver.score_dir, QString::fromUtf8(reference));
+    if (path.isEmpty()) return nullptr;
+    resolver.resolved_path = path.toUtf8();
+    return resolver.resolved_path.constData();
+}
+
 } // namespace
 
 StudioController::StudioController(QObject* parent) : QObject(parent) {
@@ -65,7 +78,6 @@ StudioController::StudioController(QObject* parent) : QObject(parent) {
     poll_timer_.setInterval(200);
     connect(&poll_timer_, &QTimer::timeout, this,
             &StudioController::onPollTick);
-    poll_timer_.start();
 }
 
 StudioController::~StudioController() {
@@ -104,6 +116,15 @@ bool StudioController::openScore(const QUrl& file_url) {
                       .arg(parse_error.errorString()));
         return false;
     }
+    // A readable JSON object becomes the new editor score even if the
+    // engine cannot load it. Never let the previous scene play under it.
+    ctune_stop(engine_);
+    playing_ = false;
+    simulation_timer_.stop();
+    simulating_ = false;
+    poll_timer_.stop();
+    playback_ready_ = false;
+
     const QJsonObject root = document.object();
     const QJsonObject meta = root.value("meta").toObject();
     score_title_ = meta.value("title").toString(
@@ -196,34 +217,6 @@ bool StudioController::openScore(const QUrl& file_url) {
     }
     rebuildSegmentEstimates();
 
-    /* Hand the score to libctune. Stems live next to score.json,
-     * conventionally under audio/ inside the .ctune package. */
-    const QDir score_dir = QFileInfo(path).absoluteDir();
-    const QString asset_dir =
-        score_dir.exists(QStringLiteral("audio"))
-            ? score_dir.filePath(QStringLiteral("audio"))
-            : score_dir.absolutePath();
-    const int32_t result = ctune_load_scene_json(
-        engine_, bytes.constData(), asset_dir.toUtf8().constData());
-    scene_loaded_ = result == CTUNE_OK;
-    switch (result) {
-        case CTUNE_OK:
-            setStatus(QStringLiteral("乐谱已载入引擎：%1").arg(score_title_));
-            break;
-        case CTUNE_ERR_ASSET_NOT_FOUND:
-            setStatus(QStringLiteral(
-                "乐谱已打开，但分轨音频缺失（检查 audio/ 目录），"
-                "模拟将无声运行"));
-            scene_loaded_ = true; /* editor + simulator still usable */
-            break;
-        case CTUNE_ERR_INVALID_SCENE:
-            setStatus(QStringLiteral("引擎拒绝该乐谱：结构不合法"));
-            break;
-        default:
-            setStatus(QStringLiteral("引擎载入失败，错误码 %1").arg(result));
-            break;
-    }
-
     if (map_) {
         map_->clearScene();
         MapRoute route;
@@ -232,15 +225,41 @@ bool StudioController::openScore(const QUrl& file_url) {
             route.points.push_back(sample.point);
         }
         if (!route.points.isEmpty()) {
-            map_->addRoute(route);
+            // Seed the camera before the adapter fits the complete route.
             map_->setCenter(route.points.first());
+            map_->addRoute(route);
         }
         for (const MapNode& node : map_nodes) map_->addNode(node);
     }
+    const QString playback_status = loadPlaybackScene(bytes);
     resetWalker();
+    onPollTick();
     refreshLint();
     emit scoreChanged();
+    setStatus(playback_status);
     return true;
+}
+
+QString StudioController::loadPlaybackScene(const QByteArray& score) {
+    if (!engine_) {
+        return QStringLiteral("乐谱已打开，但无法初始化引擎，仅可模拟地图行走");
+    }
+    ScoreAudioResolver resolver{QFileInfo(score_path_).absolutePath(), {}};
+    const int32_t result = ctune_load_scene_json_with_resolver(
+        engine_, score.constData(), resolveScoreAudio, &resolver);
+    if (result == CTUNE_OK) {
+        playback_ready_ = true;
+        poll_timer_.start();
+        return QStringLiteral("乐谱已载入引擎：%1").arg(score_title_);
+    }
+    if (result == CTUNE_ERR_ASSET_NOT_FOUND) {
+        return QStringLiteral("乐谱已打开，但分轨音频缺失或无法解码，"
+                              "仅可模拟地图行走");
+    }
+    if (result == CTUNE_ERR_INVALID_SCENE) {
+        return QStringLiteral("乐谱已打开，但引擎拒绝了不合法的乐谱结构");
+    }
+    return QStringLiteral("乐谱已打开，但引擎载入失败，错误码 %1").arg(result);
 }
 
 void StudioController::applyLintReport(const LintReport& report) {
@@ -417,10 +436,27 @@ qint64 StudioController::simulatedTimestampUtcMs() const {
            static_cast<qint64>(simulated_hour_utc_ * 3600.0 * 1000.0);
 }
 
-void StudioController::pushEnvironment() {
-    if (!engine_ || route_.isEmpty()) return;
+void StudioController::pushEnvironment(bool seed_playback) {
+    if (route_.isEmpty()) return;
     const GeoPoint walker =
         positionAtDistance(walker_distance_m_, &walker_heading_deg_);
+    /* Peer walker walks the same route in reverse (duet scores such
+     * as 《在中间见》): distance RTPC and rendezvous triggers in
+     * libctune react to the closing gap. */
+    double peer_heading = 0.0;
+    const GeoPoint peer = positionAtDistance(
+        qMax(0.0, route_length_m_ - walker_distance_m_), &peer_heading);
+    if (playback_ready_ && (playing_ || seed_playback)) {
+        queueEnvironment(walker, walker_heading_deg_, peer);
+    }
+    if (map_ && !seed_playback) {
+        map_->setWalkerPosition(walker, walker_heading_deg_);
+        map_->setPeerPosition(peer, peer_heading + 180.0);
+    }
+}
+
+void StudioController::queueEnvironment(GeoPoint walker, double heading_deg,
+                                        GeoPoint peer) {
     ctune_env_state_t state{};
     state.lat_wgs84 = walker.lat_wgs84;
     state.lng_wgs84 = walker.lng_wgs84;
@@ -429,20 +465,10 @@ void StudioController::pushEnvironment() {
     state.temperature_c = 20.0f;
     state.wind_speed_mps = 2.0f;
     state.speed_mps = static_cast<float>(walker_speed_kmh_ / 3.6);
-    state.heading_deg = static_cast<float>(walker_heading_deg_);
+    state.heading_deg = static_cast<float>(heading_deg);
     ctune_update_environment(engine_, &state);
-    /* Peer walker walks the same route in reverse (duet scores such
-     * as 《在中间见》): distance RTPC and rendezvous triggers in
-     * libctune react to the closing gap. */
-    double peer_heading = 0.0;
-    const GeoPoint peer = positionAtDistance(
-        qMax(0.0, route_length_m_ - walker_distance_m_), &peer_heading);
     ctune_update_peer(engine_, peer.lat_wgs84, peer.lng_wgs84,
                       state.timestamp_utc_ms);
-    if (map_) {
-        map_->setWalkerPosition(walker, walker_heading_deg_);
-        map_->setPeerPosition(peer, peer_heading + 180.0);
-    }
 }
 
 void StudioController::onSimulationTick() {
@@ -458,9 +484,13 @@ void StudioController::onSimulationTick() {
 }
 
 void StudioController::onPollTick() {
-    if (!engine_) return;
     ctune_playback_state_t playback{};
-    ctune_get_playback_state(engine_, &playback);
+    playback.peer_distance_m = -1.0;
+    ctune_sun_state_t sun{};
+    if (playback_ready_) {
+        ctune_get_playback_state(engine_, &playback);
+        ctune_get_sun_state(engine_, &sun);
+    }
     current_segment_ = QString::fromUtf8(playback.segment_id);
     nearest_node_ = QString::fromUtf8(playback.nearest_node_id);
     distance_to_nearest_m_ = playback.distance_to_nearest_node_m;
@@ -468,11 +498,9 @@ void StudioController::onPollTick() {
     bar_index_ = playback.bar_index;
     beat_in_bar_ = playback.beat_in_bar;
     reverb_wet_ = playback.reverb_wet;
-    ctune_sun_state_t sun{};
-    ctune_get_sun_state(engine_, &sun);
     sun_altitude_deg_ = sun.altitude_deg;
     sun_azimuth_deg_ = sun.azimuth_deg;
-    sun_phase_ = sunPhaseText(sun.phase);
+    sun_phase_ = playback_ready_ ? sunPhaseText(sun.phase) : QString{};
     emit playbackChanged();
 }
 
@@ -501,18 +529,20 @@ void StudioController::resetWalker() {
 }
 
 void StudioController::togglePlayback() {
-    if (!engine_) return;
+    if (!playback_ready_) return;
     if (playing_) {
         ctune_stop(engine_);
         playing_ = false;
         setStatus(QStringLiteral("引擎播放已停止"));
     } else {
+        if (audio_device_supported_) pushEnvironment(/*seed_playback=*/true);
         const int32_t result = ctune_start(engine_);
         if (result == CTUNE_OK) {
             playing_ = true;
             setStatus(QStringLiteral("引擎播放中（miniaudio 设备）"));
         } else if (result == CTUNE_ERR_NOT_SUPPORTED) {
-            setStatus(QStringLiteral("此构建无音频设备后端，仅模拟状态"));
+            audio_device_supported_ = false;
+            setStatus(QStringLiteral("此构建无音频设备后端，仅可模拟地图行走"));
         } else {
             setStatus(QStringLiteral("音频设备启动失败，错误码 %1")
                           .arg(result));

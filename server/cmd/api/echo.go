@@ -142,12 +142,20 @@ func (s *apiServer) handleCreateEcho(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, err, "create echo failed")
 		return
 	}
-	if err := s.fillEchoDownloadURL(r.Context(), &echo); err != nil {
-		s.logger.Error("echo download url failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "create echo failed")
-		return
+	s.writeEchoMutation(w, r, http.StatusCreated, echo)
+}
+
+// The write has committed. Playback is optional here; authorized list
+// requests can resolve a fresh URL without repeating the mutation.
+func (s *apiServer) writeEchoMutation(w http.ResponseWriter, r *http.Request, status int, echo geo.Echo) {
+	const playbackTimeout = 2 * time.Second
+	ctx, cancel := context.WithTimeout(r.Context(), playbackTimeout)
+	defer cancel()
+	if err := s.fillEchoDownloadURL(ctx, &echo); err != nil {
+		echo.DownloadURL = ""
+		s.logger.Warn("echo saved without playback URL", "echo_id", echo.ID, "error", err)
 	}
-	writeJSON(w, http.StatusCreated, echo)
+	writeJSON(w, status, echo)
 }
 
 // fillEchoDownloadURL attaches a playable URL: CDN for public Echoes
@@ -410,12 +418,7 @@ func (s *apiServer) handleModerateEcho(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, err, "moderate echo failed")
 		return
 	}
-	if err := s.fillEchoDownloadURL(r.Context(), &echo); err != nil {
-		s.logger.Error("echo download url failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "moderate echo failed")
-		return
-	}
-	writeJSON(w, http.StatusOK, echo)
+	s.writeEchoMutation(w, r, http.StatusOK, echo)
 }
 
 type featureEchoRequest struct {
@@ -445,10 +448,5 @@ func (s *apiServer) handleFeatureEcho(w http.ResponseWriter, r *http.Request) {
 		s.writeStoreError(w, err, "feature echo failed")
 		return
 	}
-	if err := s.fillEchoDownloadURL(r.Context(), &echo); err != nil {
-		s.logger.Error("echo download url failed", "error", err)
-		writeError(w, http.StatusInternalServerError, "feature echo failed")
-		return
-	}
-	writeJSON(w, http.StatusOK, echo)
+	s.writeEchoMutation(w, r, http.StatusOK, echo)
 }

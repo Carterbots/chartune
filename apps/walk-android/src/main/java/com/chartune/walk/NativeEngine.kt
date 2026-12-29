@@ -48,6 +48,8 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
         nativeUpdatePeer(requireHandle(), latWgs84, lngWgs84, timestampUtcMs)
     }
 
+    fun clearPeer() = nativeClearPeer(requireHandle())
+
     /** ctune_start. Returns a ctune_result_t code (0 = CTUNE_OK). */
     fun start(): Int = nativeStart(requireHandle())
 
@@ -112,6 +114,7 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
         lngWgs84: Double,
         timestampUtcMs: Long,
     )
+    private external fun nativeClearPeer(handle: Long)
     private external fun nativeStart(handle: Long): Int
     private external fun nativeStop(handle: Long)
     private external fun nativeRender(

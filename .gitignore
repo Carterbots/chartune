@@ -1,0 +1,12 @@
+# Walk Android: local SDK settings, Gradle/Kotlin caches and native builds
+/apps/walk-android/local.properties
+/apps/walk-android/.gradle/
+/apps/walk-android/.kotlin/
+/apps/walk-android/.cxx/
+/apps/walk-android/build/
+
+# Out-of-source CMake builds and release staging
+/build/
+/apps/studio-desktop/build/
+/core/libctune/build/
+/dist/

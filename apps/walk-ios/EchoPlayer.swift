@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Foundation
 
 /// Proximity playback for one Echo at a time. Audio is downloaded
@@ -43,8 +44,11 @@ final class EchoPlayer: NSObject, ObservableObject {
 
     /// Download (or reuse the cache) and start an Echo at the gain
     /// for the walker's current distance.
-    func play(echo: EchoItem, distanceM: Double) async throws {
+    func play(echo: EchoItem,
+              distanceAtStart: @MainActor () -> Double?) async throws {
         let fileURL = try await cachedFile(for: echo)
+        try Task.checkCancellation()
+        guard let distanceM = distanceAtStart() else { throw CancellationError() }
         try startPlayer(fileURL: fileURL,
                         volume: EchoProximity.gain(distanceM: distanceM))
         playingEchoId = echo.id
@@ -60,7 +64,7 @@ final class EchoPlayer: NSObject, ObservableObject {
 
     /// Distance attenuation update from the location pipeline.
     func updateVolume(distanceM: Double) {
-        guard isPlaying, playingEchoId != nil else { return }
+        guard fadeTimer == nil, isPlaying, playingEchoId != nil else { return }
         player?.volume = EchoProximity.gain(distanceM: distanceM)
     }
 
@@ -71,11 +75,11 @@ final class EchoPlayer: NSObject, ObservableObject {
             finish()
             return
         }
-        fadeTimer?.invalidate()
+        guard fadeTimer == nil else { return }
         fadeTimer = Timer.scheduledTimer(
             withTimeInterval: 0.08, repeats: true) { [weak self] timer in
             Task { @MainActor in
-                guard let self, let player = self.player else {
+                guard let self, self.fadeTimer === timer, let player = self.player else {
                     timer.invalidate()
                     return
                 }
@@ -128,9 +132,6 @@ final class EchoPlayer: NSObject, ObservableObject {
     // MARK: - Player plumbing
 
     private func startPlayer(fileURL: URL, volume: Float) throws {
-        fadeTimer?.invalidate()
-        player?.stop()
-        try EchoAudioSession.beginPlayback()
         let newPlayer: AVAudioPlayer
         do {
             newPlayer = try AVAudioPlayer(contentsOf: fileURL)
@@ -139,9 +140,14 @@ final class EchoPlayer: NSObject, ObservableObject {
         }
         newPlayer.delegate = self
         newPlayer.volume = volume
-        newPlayer.prepareToPlay()
-        guard newPlayer.play() else {
-            throw PlayerError.playbackFailed
+        finish()
+        do {
+            try EchoAudioSession.beginPlayback()
+            newPlayer.prepareToPlay()
+            guard newPlayer.play() else { throw PlayerError.playbackFailed }
+        } catch {
+            onPlaybackEnded?()
+            throw error
         }
         player = newPlayer
     }
@@ -163,11 +169,15 @@ final class EchoPlayer: NSObject, ObservableObject {
 extension EchoPlayer: AVAudioPlayerDelegate {
     nonisolated func audioPlayerDidFinishPlaying(
         _ player: AVAudioPlayer, successfully flag: Bool) {
-        Task { @MainActor in self.finish() }
+        Task { @MainActor in
+            if self.player === player { self.finish() }
+        }
     }
 
     nonisolated func audioPlayerDecodeErrorDidOccur(
         _ player: AVAudioPlayer, error: Error?) {
-        Task { @MainActor in self.finish() }
+        Task { @MainActor in
+            if self.player === player { self.finish() }
+        }
     }
 }

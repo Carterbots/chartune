@@ -1,11 +1,15 @@
 package com.chartune.walk
 
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.MainThread
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONException
 import org.json.JSONObject
 
 /**
@@ -34,42 +38,45 @@ class SyncClient(
         .readTimeout(0, TimeUnit.MILLISECONDS) // long-lived socket
         .build()
 
-    @Volatile
+    // Join/leave, listener delivery and the retry timer all run on main. Even
+    // a synchronous failure is processed after newWebSocket installs its handle.
+    private val main = Handler(Looper.getMainLooper())
     private var webSocket: WebSocket? = null
+    private var retry: Runnable? = null
+    private var retryDelayMs = INITIAL_RETRY_MS
 
-    @Volatile
-    private var closedByUser = false
+    @get:MainThread
+    var isConnected: Boolean = false
+        private set
 
-    private var roomId: String = ""
-    private var token: String = ""
-    private var reconnectAttempt = 0
-    private var reconnectThread: Thread? = null
-
-    val isConnected: Boolean get() = webSocket != null
-
+    @MainThread
     fun connect(roomId: String, token: String) {
         require(roomId.isNotBlank()) { "room_id must not be blank" }
         require(token.isNotBlank()) { "token must not be blank" }
         disconnect()
-        this.roomId = roomId
-        this.token = token
-        closedByUser = false
-        reconnectAttempt = 0
-        openSocket()
+        val url = "$syncWsUrl?room_id=${BackendHttp.encodeQueryValue(roomId)}" +
+            "&token=${BackendHttp.encodeQueryValue(token)}"
+        val request = Request.Builder().url(url).build()
+        webSocket = httpClient.newWebSocket(request, listener)
     }
 
+    @MainThread
     fun disconnect() {
-        closedByUser = true
-        reconnectThread?.interrupt()
-        reconnectThread = null
-        webSocket?.close(NORMAL_CLOSURE, "client disconnect")
+        retry?.let { main.removeCallbacks(it) }
+        retry = null
+        retryDelayMs = INITIAL_RETRY_MS
+        val previous = webSocket
         webSocket = null
+        if (isConnected) previous?.close(NORMAL_CLOSURE, "client disconnect") else previous?.cancel()
+        isConnected = false
         onConnectionChanged(false)
     }
 
     /** Send this device's peer_state. Returns false when offline; the
      * caller simply retries on the next location fix. */
+    @MainThread
     fun sendPeerState(state: PeerState): Boolean {
+        if (!isConnected) return false
         val socket = webSocket ?: return false
         val json = JSONObject()
             .put("type", "peer_state")
@@ -81,84 +88,92 @@ class SyncClient(
         return socket.send(json.toString())
     }
 
-    private fun openSocket() {
-        val url = "$syncWsUrl?room_id=${BackendHttp.encodeQueryValue(roomId)}" +
-            "&token=${BackendHttp.encodeQueryValue(token)}"
-        val request = Request.Builder().url(url).build()
-        webSocket = httpClient.newWebSocket(request, listener)
-    }
-
     private val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
-            reconnectAttempt = 0
-            onConnectionChanged(true)
+            main.post {
+                if (this@SyncClient.webSocket !== webSocket) return@post
+                retryDelayMs = INITIAL_RETRY_MS
+                updateConnection(true)
+            }
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
-            parsePeerState(text)?.let(onPeerState)
+            val peer = parsePeerState(text) ?: return
+            main.post {
+                if (this@SyncClient.webSocket === webSocket && isConnected) onPeerState(peer)
+            }
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            webSocket.close(NORMAL_CLOSURE, null)
+            main.post {
+                if (this@SyncClient.webSocket !== webSocket) return@post
+                webSocket.close(NORMAL_CLOSURE, null)
+                updateConnection(false)
+            }
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-            if (this@SyncClient.webSocket === webSocket) {
-                this@SyncClient.webSocket = null
-            }
-            onConnectionChanged(false)
-            scheduleReconnect()
+            handleSocketEnd(webSocket)
         }
 
-        override fun onFailure(
-            webSocket: WebSocket,
-            t: Throwable,
-            response: Response?,
-        ) {
-            if (this@SyncClient.webSocket === webSocket) {
-                this@SyncClient.webSocket = null
-            }
-            onConnectionChanged(false)
-            scheduleReconnect()
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            handleSocketEnd(webSocket)
         }
     }
 
+    private fun handleSocketEnd(socket: WebSocket) {
+        main.post {
+            if (webSocket !== socket) return@post
+            webSocket = null
+            scheduleReconnect(socket.request())
+            updateConnection(false)
+        }
+    }
+
+    private fun updateConnection(connected: Boolean) {
+        if (connected == isConnected) return
+        isConnected = connected
+        onConnectionChanged(connected)
+    }
+
     private fun parsePeerState(text: String): PeerState? {
-        val json = runCatching { JSONObject(text) }.getOrNull() ?: return null
+        val json = try {
+            JSONObject(text)
+        } catch (_: JSONException) {
+            return null
+        }
         if (json.optString("type") != "peer_state") return null
-        if (!json.has("lat") || !json.has("lng")) return null
+        val lat = json.optDouble("lat")
+        val lng = json.optDouble("lng")
+        if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
         return PeerState(
             userId = json.optString("user_id"),
-            latWgs84 = json.getDouble("lat"),
-            lngWgs84 = json.getDouble("lng"),
-            headingDeg = json.optDouble("heading", 0.0),
+            latWgs84 = lat,
+            lngWgs84 = lng,
+            headingDeg = json.optDouble("heading", 0.0).takeIf { it.isFinite() } ?: 0.0,
             timestampMs = json.optLong("timestamp_ms", System.currentTimeMillis()),
         )
     }
 
-    /** Exponential backoff 1s -> 30s cap; a dropped companion link must
-     * never interrupt local playback (docs/architecture.md §5.3, journey C). */
-    private fun scheduleReconnect() {
-        if (closedByUser || roomId.isBlank()) return
-        reconnectThread?.interrupt()
-        val delayMs = minOf(30_000L, 1_000L shl minOf(reconnectAttempt, 5))
-        reconnectAttempt += 1
-        reconnectThread = Thread {
-            try {
-                Thread.sleep(delayMs)
-                if (!closedByUser) openSocket()
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
+    /** A dropped companion link must never interrupt local playback. */
+    private fun scheduleReconnect(request: Request) {
+        if (retry != null) return
+        val task = object : Runnable {
+            override fun run() {
+                if (retry !== this) return
+                retry = null
+                webSocket = httpClient.newWebSocket(request, listener)
             }
-        }.apply {
-            isDaemon = true
-            name = "chartune-sync-reconnect"
-            start()
         }
+        retry = task
+        main.postDelayed(task, retryDelayMs)
+        retryDelayMs = minOf(MAX_RETRY_MS, retryDelayMs * 2)
     }
 
     private companion object {
         const val HEARTBEAT_SECONDS = 20L
         const val NORMAL_CLOSURE = 1000
+        const val INITIAL_RETRY_MS = 1_000L
+        const val MAX_RETRY_MS = 30_000L
     }
 }
