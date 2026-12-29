@@ -4,6 +4,8 @@
 
 工作流合入仓库默认分支后，GitHub 才会在 Actions 中提供手动运行入口。
 
+构建产物中属于本仓库的代码遵循 [MITNC-1.1（MIT + No Capture）](../LICENSE)。再分发时须保留版权声明、完整许可证及相关权利声明。第三方依赖仍遵循各自的许可证。
+
 ## 构建产物
 
 进入仓库的 **Actions → Build and release → Run workflow**，选择要构建的版本并保留 `publish` 未勾选。构建完成后，可在这次运行的 **Artifacts** 区域下载产物。

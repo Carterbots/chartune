@@ -25,3 +25,7 @@ Walk iOS 的接入步骤见 [iOS 构建说明](apps/walk-ios/README.md)。
 - [产品愿景、市场与路线图](docs/product.md)保留原方案第 1、2、8、9 章。
 - [空间乐谱格式](docs/ctune-format.md)保留第 3 章的空间锚定模式、包结构和 JSON 示例，并标注当前兼容范围。
 - [产品架构与体验设计](docs/architecture.md)保留第 4–7 章的架构、功能矩阵、交互和治理设计。
+
+## 许可证
+
+本仓库采用 The Shop 发布的 [MIT + No Capture License（MITNC-1.1）](https://github.com/the-shop/mitnc/tree/v1.1)。NC 指 No Capture。未被排除的个人或实体可以依照许可证条款进行商业使用。完整条款见 [LICENSE](LICENSE)。第三方依赖仍遵循各自的许可证。

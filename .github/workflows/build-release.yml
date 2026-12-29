@@ -76,6 +76,8 @@ jobs:
           cmake --install "$RUNNER_TEMP/studio-build" --prefix "$stage/chartune-studio"
           install -m 644 "$RUNNER_TEMP/studio-build/libctune/libctune.a" "$stage/libctune/lib/"
           install -m 644 core/libctune/include/ctune_api.h "$stage/libctune/include/"
+          install -m 644 LICENSE "$stage/chartune-studio/LICENSE"
+          install -m 644 LICENSE "$stage/libctune/LICENSE"
           tar -czf dist/chartune-studio-linux-x86_64.tar.gz -C "$stage" chartune-studio
           tar -czf dist/chartune-libctune-linux-x86_64.tar.gz -C "$stage" libctune
 
@@ -124,12 +126,14 @@ jobs:
           mkdir -p dist
           install -m 644 apps/walk-android/build/outputs/apk/debug/walk-android-debug.apk \
             dist/chartune-walk-android-debug.apk
+          install -m 644 LICENSE dist/LICENSE
 
       - uses: actions/upload-artifact@v4
         with:
           name: chartune-walk-android
           path: |
             dist/chartune-walk-android-debug.apk
+            dist/LICENSE
           if-no-files-found: error
           compression-level: 0
 
@@ -158,6 +162,7 @@ jobs:
           go build -mod=readonly -trimpath -o "$stage/chartune-api" ./cmd/api
           go build -mod=readonly -trimpath -o "$stage/chartune-sync" ./cmd/sync
           cp -R migrations "$stage/"
+          install -m 644 ../LICENSE "$stage/LICENSE"
           tar -czf ../dist/chartune-server-linux-x86_64.tar.gz -C "$RUNNER_TEMP/server-stage" chartune-server
 
       - uses: actions/upload-artifact@v4
@@ -206,6 +211,7 @@ jobs:
             chartune-libctune-linux-x86_64.tar.gz
             chartune-server-linux-x86_64.tar.gz
             chartune-walk-android-debug.apk
+            LICENSE
           )
           sha256sum -- "${assets[@]}" > SHA256SUMS
           gh release create "$RELEASE_TAG" "${assets[@]}" SHA256SUMS \
