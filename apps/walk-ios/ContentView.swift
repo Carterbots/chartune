@@ -454,7 +454,9 @@ private struct WalkingView: View {
                 .background(Color.charcoalPanel)
         }
         .sheet(isPresented: $showsEchoRecord) {
-            EchoRecordView(controller: viewModel.echoController)
+            EchoRecordView(controller: viewModel.echoController, onStartRecording: {
+                _ = viewModel.beginEchoRecording()
+            })
         }
         .sheet(isPresented: $showsEchoList) {
             EchoListView(controller: viewModel.echoController)
@@ -662,7 +664,9 @@ private struct FinishedView: View {
             .foregroundStyle(Color.abyssBlack)
         }
         .sheet(isPresented: $showsEchoRecord) {
-            EchoRecordView(controller: viewModel.echoController)
+            EchoRecordView(controller: viewModel.echoController, onStartRecording: {
+                _ = viewModel.beginEchoRecording()
+            })
         }
         .sheet(isPresented: $showsEchoList) {
             EchoListView(controller: viewModel.echoController)

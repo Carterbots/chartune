@@ -7,9 +7,11 @@ import SwiftUI
 /// nearest node before upload.
 struct EchoRecordView: View {
     @ObservedObject var controller: EchoController
+    let onStartRecording: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var visibility: EchoVisibility = .public
     @State private var transcript: String = ""
+    @State private var previousPhase: EchoController.RecordPhase?
 
     var body: some View {
         WalkOverlay(title: "时空回声", subtitle: "在你站的地方，留下一段声音给未来的旅人", onClose: {
@@ -34,6 +36,12 @@ struct EchoRecordView: View {
                     .foregroundStyle(Color.echoViolet)
             }
         }
+        .onAppear { previousPhase = controller.recordPhase }
+        .onChange(of: controller.recordPhase) { phase in
+            let didSubmit = previousPhase == .uploading && phase == .idle
+            previousPhase = phase
+            if didSubmit { dismiss() }
+        }
         .onDisappear { controller.cancelRecording() }
         .alert("提示", isPresented: Binding(
             get: { controller.errorMessage != nil },
@@ -55,6 +63,12 @@ struct EchoRecordView: View {
                   systemImage: "person.2.wave.2")
             Label("私密回声只有你重走这条路时听得见",
                   systemImage: "lock")
+            Button(action: onStartRecording) {
+                WalkActionLabel(title: "开始录音", symbol: "mic.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color.echoViolet)
+            .foregroundStyle(Color.abyssBlack)
         }
         .font(.subheadline)
         .foregroundStyle(Color.textMuted)
@@ -142,11 +156,6 @@ struct EchoRecordView: View {
             .disabled(controller.recordPhase == .uploading)
         }
         .modifier(WalkPanel())
-        .onChange(of: controller.recordPhase) { phase in
-            if phase == .idle {
-                dismiss()
-            }
-        }
     }
 }
 
