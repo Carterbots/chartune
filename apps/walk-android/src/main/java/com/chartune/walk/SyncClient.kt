@@ -29,7 +29,7 @@ import org.json.JSONObject
  */
 class SyncClient(
     private val syncWsUrl: String = BuildConfig.SYNC_WS_URL,
-    private val onPeerState: (PeerState) -> Unit,
+    private val onPeerState: (PeerState?) -> Unit,
     private val onConnectionChanged: (Boolean) -> Unit,
 ) {
     private val httpClient = OkHttpClient.Builder()
@@ -44,6 +44,7 @@ class SyncClient(
     private var webSocket: WebSocket? = null
     private var retry: Runnable? = null
     private var retryDelayMs = INITIAL_RETRY_MS
+    private val expirePeer = Runnable { onPeerState(null) }
 
     @get:MainThread
     var isConnected: Boolean = false
@@ -62,6 +63,7 @@ class SyncClient(
 
     @MainThread
     fun disconnect() {
+        main.removeCallbacks(expirePeer)
         retry?.let { main.removeCallbacks(it) }
         retry = null
         retryDelayMs = INITIAL_RETRY_MS
@@ -100,7 +102,10 @@ class SyncClient(
         override fun onMessage(webSocket: WebSocket, text: String) {
             val peer = parsePeerState(text) ?: return
             main.post {
-                if (this@SyncClient.webSocket === webSocket && isConnected) onPeerState(peer)
+                if (this@SyncClient.webSocket !== webSocket || !isConnected) return@post
+                main.removeCallbacks(expirePeer)
+                main.postDelayed(expirePeer, PEER_EXPIRY_MS)
+                onPeerState(peer)
             }
         }
 
@@ -131,6 +136,7 @@ class SyncClient(
     }
 
     private fun updateConnection(connected: Boolean) {
+        if (!connected) main.removeCallbacks(expirePeer)
         if (connected == isConnected) return
         isConnected = connected
         onConnectionChanged(connected)
@@ -172,6 +178,7 @@ class SyncClient(
 
     private companion object {
         const val HEARTBEAT_SECONDS = 20L
+        const val PEER_EXPIRY_MS = 60_000L
         const val NORMAL_CLOSURE = 1000
         const val INITIAL_RETRY_MS = 1_000L
         const val MAX_RETRY_MS = 30_000L

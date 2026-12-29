@@ -134,7 +134,8 @@ private fun WalkingHeading(title: String, playback: PlaybackState?) {
 @Composable
 private fun WalkingDetails(state: WalkUiState, echoState: EchoController.EchoUiState) {
     val playback = state.playback
-    if (playback?.nearestNodeId.isNullOrBlank() && (playback?.peerDistanceM ?: -1.0) < 0 &&
+    val peerDistanceM = if (state.peer != null) playback?.peerDistanceM ?: -1.0 else -1.0
+    if (playback?.nearestNodeId.isNullOrBlank() && peerDistanceM < 0 &&
         state.weather == null && echoState.nearestEchoDistanceM == null && echoState.statusMessage == null
     ) return
 
@@ -151,9 +152,9 @@ private fun WalkingDetails(state: WalkUiState, echoState: EchoController.EchoUiS
                 textAlign = TextAlign.Center,
             )
         }
-        if (playback != null && playback.peerDistanceM >= 0) {
+        if (peerDistanceM >= 0) {
             Text(
-                "同伴在 ${formatDistance(playback.peerDistanceM)} 外，声部正在靠近",
+                "同伴在 ${formatDistance(peerDistanceM)} 外，声部正在靠近",
                 color = AuroraCyan,
                 fontSize = 14.sp,
                 textAlign = TextAlign.Center,

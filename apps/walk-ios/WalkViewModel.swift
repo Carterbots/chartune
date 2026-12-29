@@ -428,6 +428,10 @@ final class WalkViewModel: ObservableObject {
     private func wireSync() {
         syncClient.onPeerState = { [weak self] peerState in
             guard let self else { return }
+            guard let peerState else {
+                self.clearPeer()
+                return
+            }
             self.peerCoordinate = peerState.coordinate
             self.engine?.updatePeer(
                 coordinate: peerState.coordinate,
@@ -438,11 +442,14 @@ final class WalkViewModel: ObservableObject {
             .store(in: &cancellables)
         syncClient.$state
             .sink { [weak self] state in
-                guard state != .connected, let self else { return }
-                self.peerCoordinate = nil
-                self.engine?.clearPeer()
+                if state != .connected { self?.clearPeer() }
             }
             .store(in: &cancellables)
+    }
+
+    private func clearPeer() {
+        peerCoordinate = nil
+        engine?.clearPeer()
     }
 
     // MARK: - Weather refresh (backend cache period: 15 minutes)

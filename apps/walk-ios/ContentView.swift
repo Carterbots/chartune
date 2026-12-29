@@ -444,7 +444,8 @@ private struct WalkingView: View {
                         .multilineTextAlignment(.center)
                 }
                 if viewModel.selectedScene?.isDuo == true {
-                    PeerRadar(peerDistanceM: viewModel.playback.peerDistanceM)
+                    let peerDistance = viewModel.peerCoordinate == nil ? -1 : viewModel.playback.peerDistanceM
+                    PeerRadar(peerDistanceM: peerDistance)
                 }
                 echoBar
             }

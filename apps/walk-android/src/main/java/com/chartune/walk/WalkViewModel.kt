@@ -66,7 +66,8 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     private val syncClient = SyncClient(
         onPeerState = { peer ->
             // SyncClient checks the socket and delivers on main; don't queue again.
-            engine?.updatePeer(peer.latWgs84, peer.lngWgs84, peer.timestampMs)
+            if (peer == null) engine?.clearPeer()
+            else engine?.updatePeer(peer.latWgs84, peer.lngWgs84, peer.timestampMs)
             _uiState.update { it.copy(peer = peer) }
         },
         onConnectionChanged = { connected ->
