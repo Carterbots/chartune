@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - Visual identity (README 5.1)
+// MARK: - Visual identity (docs/architecture.md §5.1)
 
 extension Color {
     static let abyssBlack = Color(red: 0.043, green: 0.051, blue: 0.071) // #0B0D12
@@ -417,7 +417,7 @@ private struct WalkingView: View {
     }
 
     /// Echo entry points kept to two large targets: eyes-free
-    /// walking should not demand reading (README 5.2).
+    /// walking should not demand reading (docs/architecture.md §5.2).
     private var echoBar: some View {
         VStack(spacing: 8) {
             if viewModel.echoController.playingEchoId != nil {

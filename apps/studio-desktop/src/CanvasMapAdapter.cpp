@@ -6,7 +6,7 @@
 #include <QtMath>
 
 namespace {
-/* Visual identity (README 5.1). */
+/* Visual identity (docs/architecture.md §5.1). */
 const QColor kAbyss(0x0B, 0x0D, 0x12);
 const QColor kContour(0x23, 0x2A, 0x38);
 const QColor kAmber(0xF5, 0xB9, 0x71);
@@ -20,7 +20,7 @@ CanvasMapAdapter::CanvasMapAdapter(QQuickItem* parent)
     setAcceptedMouseButtons(Qt::LeftButton);
     setAcceptHoverEvents(true);
     /* Breathing pulse around the walker, in the spirit of the
-     * "respiration and wave damping" motion principle (README 5.1). */
+     * "respiration and wave damping" motion principle (docs/architecture.md §5.1). */
     pulse_timer_.setInterval(50);
     connect(&pulse_timer_, &QTimer::timeout, this, [this] {
         pulse_phase_ = std::fmod(pulse_phase_ + 0.05, 1.0);
@@ -125,7 +125,7 @@ void CanvasMapAdapter::fitToScene() {
 void CanvasMapAdapter::drawContours(QPainter* painter) const {
     painter->setPen(QPen(kContour, 1.0));
     /* Concentric contour ellipses around the view center plus a fine
-     * graticule, echoing the contour-line map texture (README 5.1). */
+     * graticule, echoing the contour-line map texture (docs/architecture.md §5.1). */
     const QPointF center(width() / 2.0, height() / 2.0);
     const double max_radius = std::hypot(width(), height());
     for (double r = 60.0; r < max_radius; r += 60.0) {
@@ -173,7 +173,7 @@ void CanvasMapAdapter::drawNodes(QPainter* painter) const {
         const double outer_px =
             (node.radius_m + node.hysteresis_m) / meters_per_pixel_;
         /* Hysteresis band: dashed outer ring (leave radius), solid
-         * inner fence (enter radius) — README 4.2 zone editing. */
+         * inner fence (enter radius) — docs/architecture.md §4.2 zone editing. */
         QColor band = kCyan;
         band.setAlpha(110);
         painter->setPen(QPen(band, 1.0, Qt::DashLine));

@@ -27,7 +27,7 @@ namespace ctune {
  *    rendezvous triggers against preallocated state, and mixes stems.
  *    It never allocates, locks, logs or touches the filesystem.
  *
- * Musical model (README 6.2): macro structure changes are quantized
+ * Musical model (docs/architecture.md §6.2): macro structure changes are quantized
  * to the next beat/bar/phrase boundary (horizontal re-sequencing),
  * micro emotion changes apply immediately through smoothed stem gains
  * and reverb wet (vertical re-orchestration). Playback speed is never

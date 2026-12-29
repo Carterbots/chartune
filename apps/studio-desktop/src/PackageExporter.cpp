@@ -226,7 +226,7 @@ bool writeZip(QIODevice& out, QVector<Entry>& entries,
 }
 
 /* Collect cover.webp and the optional presets/ + map_snapshot/
- * trees beside score.json (README 3.3). Symlinks are refused
+ * trees beside score.json (docs/ctune-format.md §3.3). Symlinks are refused
  * rather than silently followed or dropped. */
 bool collectOptionalEntries(const QString& score_dir,
                             QVector<Entry>& entries, QString& error) {

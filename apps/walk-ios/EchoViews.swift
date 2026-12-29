@@ -1,6 +1,6 @@
 import SwiftUI
 
-// MARK: - Echo UI (README 5.1: 回声紫 #B39DDB on abyss black)
+// MARK: - Echo UI (docs/architecture.md §5.1: 回声紫 #B39DDB on abyss black)
 
 /// Record / review / submit sheet. Recording happens at the
 /// walker's current spot; the draft binds lat/lng/heading and the

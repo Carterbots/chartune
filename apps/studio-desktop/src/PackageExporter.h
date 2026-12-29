@@ -4,8 +4,8 @@
 
 #include "ScoreLint.h"
 
-/* One-click .ctune package export (README 4.2 "一键压缩转码导出
- * .ctune 本地文件", format in README 3.3).
+/* One-click .ctune package export (docs/architecture.md §4.2 "一键压缩转码导出
+ * .ctune 本地文件", format in docs/ctune-format.md §3.3).
  *
  * The package is a ZIP container holding at its root manifest.json,
  * score.json, checksum.sha256 and audio/<stems>, plus cover.webp,

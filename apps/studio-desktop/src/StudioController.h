@@ -107,7 +107,7 @@ public:
     Q_INVOKABLE void resetWalker();
     Q_INVOKABLE void togglePlayback();
     Q_INVOKABLE void setMasterGain(double gain_linear);
-    /* Automatic health check (README 4.2): runs on openScore and on
+    /* Automatic health check (docs/architecture.md §4.2): runs on openScore and on
      * demand; returns true when there are no errors. */
     Q_INVOKABLE bool runLint();
     /* Lint-gated .ctune package export; see PackageExporter. */

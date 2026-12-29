@@ -15,7 +15,7 @@ import androidx.core.content.ContextCompat
 
 /**
  * Keeps the process (GPS feed + libctune audio) alive while walking
- * with the screen off, per README 4.3 background/lock-screen playback.
+ * with the screen off, per docs/architecture.md §4.3 background/lock-screen playback.
  * The engine itself lives in WalkViewModel; this service only holds
  * the foreground state and its notification.
  */

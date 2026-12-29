@@ -137,7 +137,7 @@ class SyncClient(
     }
 
     /** Exponential backoff 1s -> 30s cap; a dropped companion link must
-     * never interrupt local playback (README journey C). */
+     * never interrupt local playback (docs/architecture.md §5.3, journey C). */
     private fun scheduleReconnect() {
         if (closedByUser || roomId.isBlank()) return
         reconnectThread?.interrupt()

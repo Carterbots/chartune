@@ -73,7 +73,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 
-// Visual identity (README 5.1): abyss black, slate, morning amber,
+// Visual identity (docs/architecture.md §5.1): abyss black, slate, morning amber,
 // aurora cyan. Audio-first: the walking screen stays near-empty.
 internal val AbyssBlack = Color(0xFF0B0D12)
 internal val SlatePanel = Color(0xFF141821)

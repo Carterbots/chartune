@@ -9,7 +9,7 @@ outside the MapKit encapsulation in `MapAdapter.swift`.
 | File | Responsibility |
 | --- | --- |
 | `ChartuneWalkApp.swift` | `@main` SwiftUI app entry, dark appearance |
-| `ContentView.swift` | Discovery list, preparation, eyes-free walking UI, finish page (visual identity from README 5.1: `#0B0D12` / `#F5B971` / `#64E3D4`) |
+| `ContentView.swift` | Discovery list, preparation, eyes-free walking UI, finish page (see [visual identity §5.1](../../docs/architecture.md#51-品牌与视觉设计系统visual-identity)) |
 | `Models.swift` | `WalkScene` / `SceneNode` / `PeerState` / weather + playback snapshots; explicit `lat`/`lng` WGS-84 fields, UTC-ms timestamps, meter distances |
 | `EngineBridge.swift` | Owns the opaque `ctune_engine_t`, wraps create/load/update/start/stop/state queries, AVAudioSession + interruption handling |
 | `ChartuneWalk-Bridging-Header.h` | Imports `ctune_api.h` into Swift |
@@ -83,10 +83,10 @@ directory plus the bridging header, then:
      token for sync is supplied at runtime by the login flow, never
      stored in the plist.
 
-5. **Assets**: downloaded `.ctune` packages unpack into
-   `Documents/ctune/<scene id>/`; the score's stem file names
-   (`.ogg` / `.wav`) resolve inside that directory, whose absolute
-   path is what `EngineBridge.loadScene` hands to libctune.
+5. **Assets**. Downloaded `.ctune` archives and their catalogue entries live in
+   `Application Support/OfflineScenes/`. The engine verifies and decodes the
+   package in a temporary directory. Local demo scores still resolve stems
+   from `Documents/ctune/<scene id>/`.
 
 ## Coordinate rules (SPEC iron rule 4.1)
 

@@ -217,7 +217,7 @@ final class EngineBridge: @unchecked Sendable {
         let session = AVAudioSession.sharedInstance()
         // Playback category keeps audio alive on the lock screen;
         // the UI prompts for transparency mode on supported earbuds
-        // so the walker still hears the street (README 5.2).
+        // so the walker still hears the street (docs/architecture.md §5.2).
         try session.setCategory(.playback, mode: .default)
         try session.setActive(true)
     }

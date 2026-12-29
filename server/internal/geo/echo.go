@@ -74,7 +74,7 @@ func ValidateUUID(id string) error {
 	return nil
 }
 
-// Echo duration bounds: README Echo slots record 3-10 seconds.
+// Echo duration bounds: docs/architecture.md §4.3 Echo slots record 3-10 seconds.
 const (
 	EchoMinDurationMs = 3000
 	EchoMaxDurationMs = 10000

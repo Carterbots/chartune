@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Light UGC「把这条路写成歌」models
 //
-// README 4.3: zero-threshold creation in four steps -- pick a
+// docs/architecture.md §4.3: zero-threshold creation in four steps -- pick a
 // template style, walk the route, drop marks along the way, and
 // the app arranges a .ctune score draft. Templates reference stem
 // files from the template asset pack in
@@ -143,7 +143,7 @@ struct UGCDraft: Identifiable, Codable, Equatable {
 // MARK: - score.json generation
 
 /// Codable mirror of the score document libctune parses. Field
-/// names are the wire names from README 3.3 / scene.cpp.
+/// names are the wire names from docs/ctune-format.md §3.3 / scene.cpp.
 struct ScoreDocument: Codable {
     struct Meta: Codable {
         var id: String

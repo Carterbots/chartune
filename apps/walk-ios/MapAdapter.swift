@@ -243,7 +243,7 @@ private struct MapKitRouteView: UIViewRepresentable {
                 return MKOverlayRenderer(overlay: overlay)
             }
             let renderer = MKPolylineRenderer(polyline: polyline)
-            // 晨曦琥珀 glowing route (README 5.1).
+            // 晨曦琥珀 glowing route (docs/architecture.md §5.1).
             renderer.strokeColor = UIColor(red: 0.961, green: 0.725,
                                            blue: 0.443, alpha: 1.0)
             renderer.lineWidth = 4
@@ -266,7 +266,7 @@ private struct MapKitRouteView: UIViewRepresentable {
                     red: 0.392, green: 0.890, blue: 0.831, alpha: 1.0)
             } else if annotation.title == "回声"
                         || annotation.title == "精选回声" {
-                // 回声紫 #B39DDB (README 5.1).
+                // 回声紫 #B39DDB (docs/architecture.md §5.1).
                 view.markerTintColor = UIColor(
                     red: 0.702, green: 0.616, blue: 0.859, alpha: 1.0)
             } else {

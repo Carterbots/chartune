@@ -8,7 +8,7 @@
 
 namespace ctune {
 
-/* Offline bounce (README 6.2): replay a playback event log through
+/* Offline bounce (docs/architecture.md §6.2): replay a playback event log through
  * the scheduler faster than real time and stream a WAV file. Runs on
  * the main thread with playback stopped; file I/O and allocation are
  * fine here, unlike the real-time render callback it drives. */

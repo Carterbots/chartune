@@ -9,7 +9,7 @@
 
 namespace ctune::package {
 
-/* .ctune package reading (README 3.3). The locked stack has no ZIP,
+/* .ctune package reading (docs/ctune-format.md §3.3). The locked stack has no ZIP,
  * compression or crypto dependency, so this module carries its own
  * ZIP reader (stored + DEFLATE entries), CRC-32 and SHA-256. All
  * functions run on the main thread and may allocate and do file I/O;

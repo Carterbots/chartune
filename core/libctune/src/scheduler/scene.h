@@ -7,8 +7,7 @@
 
 namespace ctune {
 
-/* In-memory form of a .ctune score.json document (see README section
- * 3.3). Coordinates are WGS-84, distances meters, gains decibels in
+/* In-memory form of a .ctune score.json document (see docs/ctune-format.md §3.3). Coordinates are WGS-84, distances meters, gains decibels in
  * the document and linear in the scheduler. */
 
 struct SceneNode {

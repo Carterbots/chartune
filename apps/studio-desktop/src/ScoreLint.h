@@ -5,7 +5,7 @@
 #include <QStringList>
 #include <QVector>
 
-/* Automatic score health check ("自动体检", README 4.2 Export &
+/* Automatic score health check ("自动体检", docs/architecture.md §4.2 Export &
  * Publish) plus the shared stem-reference helpers the .ctune
  * exporter uses, so Lint and export can never disagree about which
  * audio files a score needs or where they live on disk.
@@ -41,12 +41,12 @@ struct LintReport {
 class ScoreLint {
 public:
     /* Trigger radii below this are at the mercy of GPS drift
-     * (README 4.2: "<15m 易受 GPS 漂移影响"). */
+     * (docs/architecture.md §4.2: "<15m 易受 GPS 漂移影响"). */
     static constexpr double kMinTriggerRadiusM = 15.0;
     /* A single looping segment longer than this with at most one
      * variation reads as a monotonous loop to a walking listener. */
     static constexpr double kLongLoopSeconds = 120.0;
-    /* Reference walking speed for distance estimates (README 4.2). */
+    /* Reference walking speed for distance estimates (docs/architecture.md §4.2). */
     static constexpr double kReferenceSpeedMps = 1.25;
 
     /* Read and lint a score.json file. Stems resolve against the

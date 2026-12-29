@@ -45,7 +45,7 @@ import kotlin.math.abs
 import kotlin.math.sin
 
 /**
- * Echo UI (README 5.1: 回声紫 #B39DDB on abyss black), mirroring
+ * Echo UI (docs/architecture.md §5.1: 回声紫 #B39DDB on abyss black), mirroring
  * iOS EchoViews.swift. Presented as a full-screen overlay from
  * MainActivity; recording itself is driven by EchoController.
  */

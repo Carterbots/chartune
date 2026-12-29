@@ -1,0 +1,152 @@
+# `.ctune` 空间乐谱
+
+> 本文保留原 V1.0 产品蓝图的第 3 章。技术约束见 [SPEC.md](../SPEC.md)，加载接口见 [ctune_api.h](../core/libctune/include/ctune_api.h)。
+
+## 当前兼容范围
+
+- 容器使用 ZIP，根目录包含 `manifest.json`、`score.json`、`checksum.sha256` 和 `audio/` 分轨目录。也接受单层外包目录。
+- SHA-256 清单覆盖 manifest、score 和全部音频文件，每条记录采用 `<64 位十六进制摘要>  <包内路径>`。
+- 当前分轨解码支持 `.wav` 和 Ogg Vorbis。ZIP 支持存储和 Deflate。引擎会拒绝加密条目和 ZIP64。
+- 分轨、变奏池和过渡片段路径相对于 `audio/`，可带 `audio/` 前缀。使用 WGS-84 坐标和显式 `lat`、`lng` 字段，距离单位为米。
+- 下文的加密方案、其他编码格式和离线地图等内容属于产品设计。乐谱 JSON 用于展示协议结构，包含示意路线和资源名。
+
+## 3. 核心概念与 .ctune 空间乐谱协议规范
+
+### 3.1 作品的三种空间锚定模式
+
+为了兼顾“在地艺术的稀缺性”与“非核心城市用户的可玩性”（解决 LBS 产品的空地图冷启动问题），chartune 定义三种作品模式：
+
+| 模式 | 说明 | 典型案例 |
+| --- | --- | --- |
+| 在地限定（Site-Specific） | 严格绑定真实地理坐标、地标与地形。必须亲临现场才能完整解锁。 | 《西湖 12.7 公里专辑》、《在中间见》（指定公园版） |
+| 自由锚定（Relocatable） | 定义相对距离、节点拓扑（如起点→中点→终点）及环境标签。用户可将其“贴合”到自己家附近的任意公园或街道。 | 《1.6 公里日落漫步》（通用版）、《雨天限定》（任意街道版） |
+| 跨城异步/共创（Distributed） | 同一作品拆分为多个地理分片，分布在不同城市，通过云端事件聚合生成最终版本。 | 《城市交响实验》（上海 / 东京 / 巴黎） |
+
+### 3.2 标杆体验场景矩阵（能力映射）
+
+| 构想案例 | 作品模式 | 核心触发机制 | 对应系统能力 |
+| --- | --- | --- | --- |
+| 《在中间见》 | 在地 / 自由锚定 | 双人分路线行进 + 相对距离 RTPC + 终点汇合 | 多人状态同步、主时钟对齐、双声部距离混音 |
+| 《雨天限定》 | 在地 / 自由锚定 | 实时天气（降水/阴晴） + 垂直分轨叠加 | 天气 API 接入、条件图层（Conditional Stem） |
+| 《毕业后的第五年》 | 在地限定 | 特定时间戳/年份解锁 + 用户自录声部叠加 | 时间胶囊权限锁、多版本增量录音轨 |
+| 《城市交响实验》 | 跨城共创 | 跨时区/同夜完成判定 + 云端离线混音渲染 | 分布式事件收集、服务端自动编排与音频渲染 |
+
+### 3.3 .ctune 文件格式规范（V1.0 草案）
+
+.ctune 本质上是一个基于 ZIP 容器封装（支持可选 AES-256 资源加密以保护付费版权）的自包含“空间乐谱包”，便于离线下载、分发与长期归档。
+
+**目录结构**
+
+```text
+MeetMeHalfway.ctune/
+├── manifest.json          # 作品元数据、版本、版权、依赖环境
+├── score.json             # 核心空间乐谱：路线拓扑、触发器、音乐状态机
+├── checksum.sha256        # 完整性校验
+├── cover.webp             # 封面图与轨迹缩略图
+├── map_snapshot/          # 可选：离线矢量地图切片缓存（保障弱网体验）
+├── audio/                 # 音频分轨资源（推荐 Opus / AAC / Ogg Vorbis，支持无缝循环元数据）
+│   ├── piano_theme_a.ogg
+│   ├── piano_var_a1.ogg
+│   ├── cello_theme_a.ogg
+│   ├── drums_bridge.ogg
+│   └── chorus_full_vocal.ogg
+└── presets/               # DSP 效果器参数预设（混响脉冲响应 IR、Echo 滤波模板等）
+```
+
+**score.json 核心结构示例**
+
+```json
+{
+  "schema_version": "1.0.0",
+  "meta": {
+    "id": "ct_98f2a1b4",
+    "title": "在中间见",
+    "title_en": "Meet Me Halfway",
+    "mode": "site_specific",
+    "coord_system": "WGS84",
+    "players": { "min": 2, "max": 2, "roles": ["west_piano", "east_cello"] },
+    "total_distance_m": 1600,
+    "recommended_time": "sunset",
+    "bpm": 108,
+    "time_signature": [4, 4],
+    "key": "D_major"
+  },
+  "route_graph": {
+    "nodes": [
+      { "id": "n_west_gate", "name": "公园西门", "lat": 30.2431, "lng": 120.1412, "radius_m": 25, "role": "west_piano" },
+      { "id": "n_forest", "name": "水杉林", "lat": 30.2445, "lng": 120.1440, "radius_m": 35, "role": "west_piano" },
+      { "id": "n_bridge", "name": "木桥", "lat": 30.2452, "lng": 120.1465, "radius_m": 20, "role": "west_piano" },
+      { "id": "n_pavilion", "name": "湖心亭", "lat": 30.2460, "lng": 120.1490, "radius_m": 30, "role": "shared" }
+    ],
+    "edges": [
+      { "from": "n_west_gate", "to": "n_forest", "distance_m": 320, "polyline": "..." },
+      { "from": "n_forest", "to": "n_bridge", "distance_m": 260, "polyline": "..." },
+      { "from": "n_bridge", "to": "n_pavilion", "distance_m": 220, "polyline": "..." }
+    ]
+  },
+  "music_graph": {
+    "segments": {
+      "seg_intro_piano": {
+        "bars": 8,
+        "loop_mode": "random_variation",
+        "pool": ["piano_theme_a.ogg", "piano_var_a1.ogg", "piano_var_a2.ogg"],
+        "pickup_beats": 0,
+        "tail_ms": 2400
+      },
+      "seg_chorus_reunion": {
+        "bars": 16,
+        "loop_mode": "play_once_then_outro",
+        "stems": ["piano_chorus.ogg", "cello_chorus.ogg", "drums_chorus.ogg", "vocal_chorus.ogg"]
+      }
+    },
+    "transitions": [
+      {
+        "from": "seg_intro_piano",
+        "to": "seg_bridge_build",
+        "quantize": "next_bar",
+        "bridge_clip": "fill_harp_2beat.ogg",
+        "crossfade_ms": 150
+      }
+    ]
+  },
+  "triggers": [
+    {
+      "id": "trg_enter_forest",
+      "type": "zone_enter",
+      "target_node": "n_forest",
+      "hysteresis_m": 8,
+      "conditions": { "weather": ["any"], "direction": "forward" },
+      "actions": [
+        { "cmd": "set_stem_gain", "stem": "ambient_pad", "value_db": -3, "ramp_ms": 4000 },
+        { "cmd": "set_reverb_wet", "bus": "master", "value": 0.45, "ramp_ms": 3000 }
+      ]
+    },
+    {
+      "id": "trg_proximity_blend",
+      "type": "rtpc_continuous",
+      "source": "peer_distance_m",
+      "range": [300, 30],
+      "mapping": "curve_exp",
+      "action": { "cmd": "set_stem_gain", "stem": "peer_cello_ghost", "target_db": [-60, -6] }
+    },
+    {
+      "id": "trg_reunion_chorus",
+      "type": "multiplayer_rendezvous",
+      "target_node": "n_pavilion",
+      "max_peer_distance_m": 25,
+      "sync_mode": "global_bar_align",
+      "actions": [{ "cmd": "goto_segment", "segment": "seg_chorus_reunion" }]
+    }
+  ],
+  "echo_slots": [
+    {
+      "node_id": "n_bridge",
+      "max_duration_s": 8,
+      "dsp_preset": "ethereal_memory_v1",
+      "probability": 0.6,
+      "max_concurrent": 1,
+      "key_lock": "D_major"
+    }
+  ]
+}
+```

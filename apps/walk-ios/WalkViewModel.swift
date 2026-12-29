@@ -96,8 +96,8 @@ final class WalkViewModel: ObservableObject {
     }
 
     /// Start recording an Echo at the current spot. Allowed while
-    /// walking/paused and on the finish page (README: 完走后或在
-    /// 指定节点录制). Binds WGS-84 lat/lng, heading and the
+    /// walking/paused and on the finish page (docs/architecture.md §4.3).
+    /// Binds WGS-84 lat/lng, heading and the
     /// nearest score node.
     func beginEchoRecording() {
         guard let scene = selectedScene,

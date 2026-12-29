@@ -138,7 +138,7 @@ void ctune_get_playback_state(ctune_engine_t* engine,
 int32_t ctune_get_last_error(char* out, int32_t capacity);
 
 /* ---- .ctune package loading ----------------------------------------
- * A .ctune file is a ZIP container (README 3.3) holding at its root:
+ * A .ctune file is a ZIP container (docs/ctune-format.md §3.3) holding at its root:
  *   manifest.json    work metadata, version, copyright, environment
  *   score.json       route topology, triggers, music state machine
  *   checksum.sha256  "<hex>  <path>" lines, one per packaged file
@@ -190,7 +190,7 @@ int32_t ctune_load_package(ctune_engine_t* engine,
 
 /* ---- Offline bounce -------------------------------------------------
  * Replays a recorded playback event log through the loaded scene
- * faster than real time and writes a WAV file (README 6.2, the
+ * faster than real time and writes a WAV file (docs/architecture.md §6.2, the
  * "专属录音带" export). The engine's musical clock is reset first, so
  * the bounce is deterministic for a given scene and event log; the
  * engine is left at the end of the bounce afterwards. Playback must
