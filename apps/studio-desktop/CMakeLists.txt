@@ -14,6 +14,7 @@ set(CMAKE_AUTOMOC ON)
 option(CTUNE_STUDIO_WITH_MAPLIBRE
        "Render the map with MapLibre Native instead of the built-in canvas"
        OFF)
+option(CTUNE_STUDIO_DEPLOY_QT "Deploy the Qt runtime and QML imports" OFF)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Quick QuickControls2)
 
@@ -32,6 +33,7 @@ qt_add_executable(chartune-studio
 qt_add_qml_module(chartune-studio
     URI Chartune.Studio
     VERSION 1.0
+    RESOURCE_PREFIX /qt/qml
     QML_FILES qml/Main.qml
 )
 
@@ -41,6 +43,22 @@ target_link_libraries(chartune-studio PRIVATE
     Qt6::QuickControls2
     ctune
 )
+
+include(GNUInstallDirs)
+install(TARGETS chartune-studio RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(CTUNE_STUDIO_DEPLOY_QT)
+    if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR Qt6_VERSION VERSION_LESS 6.8)
+        message(FATAL_ERROR "Studio runtime deployment requires Qt 6.8+ on Linux")
+    endif()
+    set_target_properties(chartune-studio PROPERTIES
+        INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
+    )
+    qt_generate_deploy_qml_app_script(
+        TARGET chartune-studio
+        OUTPUT_SCRIPT studio_deploy_script
+    )
+    install(SCRIPT "${studio_deploy_script}")
+endif()
 
 if(CTUNE_STUDIO_WITH_MAPLIBRE)
     # Requires the MapLibre Native Qt bindings (QMapLibre) on
