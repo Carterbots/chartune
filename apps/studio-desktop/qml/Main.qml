@@ -8,7 +8,7 @@ ApplicationWindow {
     id: window
     width: 1440
     height: 900
-    // Leave room for grouped transport buttons and labeled sliders without side scrolling.
+    // Leave room for the native controls without side scrolling.
     minimumWidth: 420
     minimumHeight: 240
     visible: true
@@ -23,6 +23,7 @@ ApplicationWindow {
     readonly property color rainBlue: "#5B8DEF"
     readonly property color textMain: "#F2EFE9"
     readonly property color textDim: "#9AA3B2"
+    readonly property color errorColor: "#E57373"
     readonly property int edgeMargin: 16
     readonly property int compactBreakpoint: 880
     readonly property int compactMapHeight: 320
@@ -74,6 +75,26 @@ ApplicationWindow {
         }
     }
 
+    component Divider: Rectangle {
+        implicitWidth: 1
+        implicitHeight: implicitWidth
+        color: window.contour
+    }
+
+    component InspectorHeading: RowLayout {
+        property alias text: headingLabel.text
+
+        Layout.fillWidth: true
+        spacing: 8
+        Text {
+            id: headingLabel
+            color: window.amber
+            font.pixelSize: 16
+            font.bold: true
+        }
+        Divider { Layout.fillWidth: true }
+    }
+
     component InspectorList: ListView {
         readonly property real rowWidth: Math.max(0, width - scrollBar.width - spacing)
 
@@ -105,14 +126,23 @@ ApplicationWindow {
     }
 
     ScrollView {
+        id: studioScrollView
         anchors.fill: parent
         clip: true
         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
-        ScrollBar.vertical.policy: ScrollBar.AsNeeded
+        ScrollBar.vertical: ScrollBar {
+            id: outerVerticalScrollBar
+            parent: studioScrollView
+            anchors.top: parent.top
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            policy: ScrollBar.AsNeeded
+        }
 
         Flickable {
             id: studioFlickable
-            contentWidth: width
+            // Keep a stable gutter so showing the bar cannot change Flow wrapping.
+            contentWidth: Math.max(0, width - outerVerticalScrollBar.width)
             contentHeight: Math.max(height, Math.ceil(studioPage.Layout.minimumHeight))
             flickableDirection: Flickable.VerticalFlick
             boundsBehavior: Flickable.StopAtBounds
@@ -156,7 +186,10 @@ ApplicationWindow {
                         text: studio.scoreOpen ? studio.scoreTitle : "未打开乐谱"
                         color: window.textMain
                         font.pixelSize: 14
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         Layout.preferredWidth: Math.min(implicitWidth, 240)
+                        Layout.maximumWidth: window.compactLayout ? 240 : 320
                     }
                     Text {
                         visible: studio.scoreOpen
@@ -171,11 +204,14 @@ ApplicationWindow {
                     color: window.textDim
                     font.pixelSize: 13
                     horizontalAlignment: window.compactLayout ? Text.AlignLeft : Text.AlignRight
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.preferredWidth: 180
                     Layout.maximumWidth: window.compactLayout ? Infinity : 420
                 }
                 Flow {
-                    Layout.fillWidth: window.compactLayout
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.preferredWidth: lintAction.implicitWidth + exportAction.implicitWidth
                                            + openAction.implicitWidth + 2 * spacing
                     spacing: 8
@@ -197,6 +233,11 @@ ApplicationWindow {
                         onClicked: scoreDialog.open()
                     }
                 }
+            }
+            Divider {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
             }
         }
 
@@ -233,12 +274,7 @@ ApplicationWindow {
                     anchors.margins: window.edgeMargin
                     spacing: 8
 
-                    Text {
-                        text: "米轴编排器"
-                        color: window.amber
-                        font.pixelSize: 16
-                        font.bold: true
-                    }
+                    InspectorHeading { text: "米轴编排器" }
                     RowLayout {
                         Text {
                             text: "参考步速 " + studio.referenceSpeedKmh.toFixed(1) + " km/h"
@@ -318,12 +354,7 @@ ApplicationWindow {
                         }
                     }
 
-                    Text {
-                        text: "路线节点"
-                        color: window.amber
-                        font.pixelSize: 16
-                        font.bold: true
-                    }
+                    InspectorHeading { text: "路线节点" }
                     InspectorList {
                         id: nodeList
                         Layout.minimumHeight: 42
@@ -359,12 +390,7 @@ ApplicationWindow {
                         }
                     }
 
-                    Text {
-                        text: "触发器检查器"
-                        color: window.amber
-                        font.pixelSize: 16
-                        font.bold: true
-                    }
+                    InspectorHeading { text: "触发器检查器" }
                     InspectorList {
                         id: triggerList
                         Layout.minimumHeight: 42
@@ -402,20 +428,22 @@ ApplicationWindow {
                     }
 
                     RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
                         Text {
                             text: "自动体检"
                             color: window.amber
                             font.pixelSize: 16
                             font.bold: true
                         }
-                        Item { Layout.fillWidth: true }
+                        Divider { Layout.fillWidth: true }
                         Text {
                             text: studio.scoreOpen
                                   ? studio.lintErrorCount + " 错误 · "
                                     + studio.lintWarningCount + " 警告"
                                   : ""
                             color: studio.lintErrorCount > 0
-                                   ? "#E36D6D" : window.cyan
+                                   ? window.errorColor : window.cyan
                             font.pixelSize: 12
                         }
                     }
@@ -433,7 +461,7 @@ ApplicationWindow {
                                       : modelData.severity === "warning"
                                         ? "!" : "i"
                                 color: modelData.severity === "error"
-                                       ? "#E36D6D"
+                                       ? window.errorColor
                                        : modelData.severity === "warning"
                                          ? window.amber : window.rainBlue
                                 font.pixelSize: 13
@@ -489,6 +517,7 @@ ApplicationWindow {
 
                     RowLayout {
                         id: transport
+                        width: Math.min(implicitWidth, simulationControls.width)
                         height: simulationControls.rowHeight
                         Button {
                             text: studio.simulating ? "暂停模拟" : "开始模拟"
@@ -510,6 +539,7 @@ ApplicationWindow {
                     }
                     RowLayout {
                         id: walkSpeed
+                        width: Math.min(implicitWidth, simulationControls.width)
                         height: simulationControls.rowHeight
                         spacing: 8
                         Text {
@@ -548,6 +578,7 @@ ApplicationWindow {
                     }
                     RowLayout {
                         id: weather
+                        width: Math.min(implicitWidth, simulationControls.width)
                         height: simulationControls.rowHeight
                         spacing: 8
                         Text { text: "天气"; color: window.textDim; font.pixelSize: 12 }
@@ -561,6 +592,7 @@ ApplicationWindow {
                     }
                     RowLayout {
                         id: simulationTime
+                        width: Math.min(implicitWidth, simulationControls.width)
                         height: simulationControls.rowHeight
                         spacing: 8
                         Text {
@@ -589,12 +621,14 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     spacing: 14
                     RowLayout {
+                        width: Math.min(implicitWidth, simulationControls.width)
                         spacing: 8
                         ElidingText {
                             text: "当前乐段 " + (studio.currentSegment || "—")
                             color: window.textMain
                             font.pixelSize: 13
                             Layout.preferredWidth: Math.min(implicitWidth, 200)
+                            Layout.maximumWidth: 200
                         }
                         Text {
                             text: studio.currentSegment
@@ -605,12 +639,14 @@ ApplicationWindow {
                         }
                     }
                     RowLayout {
+                        width: Math.min(implicitWidth, simulationControls.width)
                         spacing: 8
                         ElidingText {
                             text: "最近节点 " + (studio.nearestNode || "—")
                             color: window.textDim
                             font.pixelSize: 13
                             Layout.preferredWidth: Math.min(implicitWidth, 180)
+                            Layout.maximumWidth: 180
                         }
                         Text {
                             text: studio.nearestNode ? studio.distanceToNearestM.toFixed(0) + " m" : "—"

@@ -21,22 +21,19 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -62,7 +59,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -93,9 +89,11 @@ class MainActivity : ComponentActivity() {
                     secondary = AuroraCyan,
                     background = AbyssBlack,
                     surface = SlatePanel,
+                    error = WalkError,
                     onPrimary = AbyssBlack,
                     onBackground = TextPrimary,
                     onSurface = TextPrimary,
+                    onError = AbyssBlack,
                 )
             ) {
                 Surface(modifier = Modifier.fillMaxSize(), color = AbyssBlack) {
@@ -182,7 +180,11 @@ private fun WalkApp(viewModel: WalkViewModel = viewModel()) {
 
     Scaffold(
         containerColor = AbyssBlack,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(snackbarHostState) { data ->
+                Snackbar(snackbarData = data, containerColor = SlatePanel, contentColor = WalkError)
+            }
+        },
     ) { padding ->
         Box(
             modifier = Modifier
@@ -253,7 +255,6 @@ private fun WalkApp(viewModel: WalkViewModel = viewModel()) {
 
 private val DISCOVERY_MAP_HEIGHT = 240.dp
 private val PREPARATION_MAP_HEIGHT = 280.dp
-private val WALK_SECTION_SPACING = 20.dp
 
 @Composable
 private fun DiscoverScreen(
@@ -271,20 +272,29 @@ private fun DiscoverScreen(
             SceneFilter.ACCESSIBLE -> scene.accessible
         }
     }
+    val sectionGapExtra = WALK_SECTION_SPACING - WALK_ITEM_SPACING
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(WALK_PAGE_PADDING),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING),
     ) {
         item {
-            DiscoveryHeader(state, viewModel::setRegion, viewModel::setMapPrivacyConsented)
+            Box(Modifier.padding(bottom = sectionGapExtra)) {
+                DiscoveryHeader(state, viewModel::setRegion, viewModel::setMapPrivacyConsented)
+            }
         }
         item {
-            MapPanel(state, scene = null, modifier = Modifier.height(DISCOVERY_MAP_HEIGHT))
+            Box(Modifier.padding(bottom = sectionGapExtra)) {
+                MapPanel(state, scene = null, modifier = Modifier.height(DISCOVERY_MAP_HEIGHT))
+            }
         }
-        item { UgcEntryCard(onOpenUgc) }
         item {
-            CatalogueHeader(filter, { filter = it }, viewModel::refreshCatalogue)
+            Box(Modifier.padding(bottom = sectionGapExtra)) { UgcEntryCard(onOpenUgc) }
+        }
+        item {
+            Box(Modifier.padding(bottom = sectionGapExtra)) {
+                CatalogueHeader(filter, { filter = it }, viewModel::refreshCatalogue)
+            }
         }
         if (visibleScenes.isEmpty()) {
             item { EmptyCatalogue(state.catalogueLoading, state.hasLocationPermission) }
@@ -315,19 +325,16 @@ private fun DiscoveryHeader(
             )
             Text("径音 · 城市是唱片，你是唱针", color = MorningAmber, fontSize = 14.sp)
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = state.region == Region.CN,
-                onClick = { onRegionChange(Region.CN) },
-                label = { Text("中国大陆 · 高德") },
-                colors = chipColors(),
-            )
-            FilterChip(
-                selected = state.region == Region.GLOBAL,
-                onClick = { onRegionChange(Region.GLOBAL) },
-                label = { Text("海外 · MapLibre") },
-                colors = chipColors(),
-            )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING),
+            verticalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING),
+        ) {
+            WalkChoiceChip(label = "中国大陆 · 高德", selected = state.region == Region.CN) {
+                onRegionChange(Region.CN)
+            }
+            WalkChoiceChip(label = "海外 · MapLibre", selected = state.region == Region.GLOBAL) {
+                onRegionChange(Region.GLOBAL)
+            }
         }
         if (state.region == Region.CN && !state.mapPrivacyConsented) {
             Row(
@@ -352,10 +359,10 @@ private fun UgcEntryCard(onOpenUgc: () -> Unit) {
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = SlatePanel),
         shape = WALK_CARD_SHAPE,
-        border = BorderStroke(1.dp, EchoViolet.copy(alpha = 0.55f)),
+        border = BorderStroke(WALK_BORDER_WIDTH, WALK_UGC_ENTRY_BORDER),
     ) {
         Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(WALK_CARD_PADDING),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text("把这条路写成歌", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
@@ -383,19 +390,16 @@ private fun CatalogueHeader(
                 fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold,
             )
-            TextButton(onClick = onRefresh) { Text("刷新", color = MorningAmber) }
+            WalkTextAction("刷新", onRefresh, MorningAmber)
         }
         Row(
             modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING),
         ) {
             SceneFilter.entries.forEach { option ->
-                FilterChip(
-                    selected = filter == option,
-                    onClick = { onFilterChange(option) },
-                    label = { Text(option.label) },
-                    colors = chipColors(),
-                )
+                WalkChoiceChip(label = option.label, selected = filter == option) {
+                    onFilterChange(option)
+                }
             }
         }
     }
@@ -434,8 +438,9 @@ private fun SceneCard(scene: SceneSummary, userLocation: GeoPoint?, onClick: () 
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = SlatePanel),
         shape = WALK_CARD_SHAPE,
+        border = BorderStroke(WALK_BORDER_WIDTH, ContourLine),
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier = Modifier.padding(WALK_CARD_PADDING), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(scene.title, color = TextPrimary, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
             Text(scene.artist, color = TextMuted, fontSize = 14.sp)
             if (scene.downloaded) {
@@ -463,6 +468,7 @@ private fun PrepareScreen(
     ) {
         TextButton(
             onClick = viewModel::backToDiscover,
+            modifier = Modifier.heightIn(min = WALK_MIN_TOUCH_TARGET),
             contentPadding = PaddingValues(horizontal = 0.dp, vertical = 8.dp),
         ) { Text("‹ 返回发现", color = MorningAmber) }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -503,7 +509,7 @@ private fun PreparationDetails(scene: SceneSummary, state: WalkUiState) {
         "${scene.playersMin}-${scene.playersMax} 人",
         scene.weatherTag.takeIf { it.isNotBlank() },
     )
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    WalkPanel {
         Text(routeDetails.joinToString(" · "), color = TextPrimary, fontSize = 15.sp)
         state.location?.let { location ->
             Text(
@@ -533,15 +539,13 @@ private fun PreparationDetails(scene: SceneSummary, state: WalkUiState) {
 @Composable
 private fun OfflinePackageControl(scene: SceneSummary, state: WalkUiState, onDownload: () -> Unit) {
     if (!scene.downloaded || state.updateAvailable) {
-        OutlinedButton(
+        WalkOutlinedAction(
+            label = if (state.updateAvailable) "更新离线包" else "下载离线包",
             onClick = onDownload,
             enabled = !state.preparing,
             modifier = Modifier.fillMaxWidth(),
-            shape = WALK_CARD_SHAPE,
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = AuroraCyan),
-        ) {
-            Text(if (state.updateAvailable) "更新离线包" else "下载离线包", textAlign = TextAlign.Center)
-        }
+            accent = AuroraCyan,
+        )
     } else {
         Text("乐谱和音频已下载，可离线播放", color = AuroraCyan, fontSize = 14.sp)
     }
@@ -553,28 +557,26 @@ private fun SyncControls(state: WalkUiState, viewModel: WalkViewModel) {
     var token by remember { mutableStateOf(state.authToken) }
     // The same backend JWT authorizes Echo/UGC uploads.
     LaunchedEffect(token) { viewModel.setAuthToken(token) }
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = WALK_CARD_SHAPE,
-        colors = CardDefaults.cardColors(containerColor = SlatePanel),
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                "双人 / 多人同步（可选）",
-                color = TextPrimary,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
+    WalkPanel {
+        Text(
+            "双人 / 多人同步（可选）",
+            color = TextPrimary,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        SyncField("房间口令", state.roomId, viewModel::setRoomId)
+        SyncField("你的用户 ID", state.userId, viewModel::setUserId)
+        SyncField("同步令牌（JWT）", token) { token = it }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING),
+            verticalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING),
+        ) {
+            WalkOutlinedAction(
+                label = if (state.syncConnected) "已连接同步" else "加入房间",
+                onClick = { viewModel.joinRoom(token) },
             )
-            SyncField("房间口令", state.roomId, viewModel::setRoomId)
-            SyncField("你的用户 ID", state.userId, viewModel::setUserId)
-            SyncField("同步令牌（JWT）", token) { token = it }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = { viewModel.joinRoom(token) }) {
-                    Text(if (state.syncConnected) "已连接同步" else "加入房间")
-                }
-                if (state.syncConnected) {
-                    OutlinedButton(onClick = viewModel::leaveRoom) { Text("离开房间") }
-                }
+            if (state.syncConnected) {
+                WalkOutlinedAction("离开房间", viewModel::leaveRoom)
             }
         }
     }
@@ -588,7 +590,7 @@ private fun SyncField(label: String, value: String, onValueChange: (String) -> U
         label = { Text(label) },
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
-        colors = textFieldColors(),
+        colors = walkTextFieldColors(),
     )
 }
 
@@ -606,14 +608,12 @@ private fun MapPanel(
 ) {
     val context = LocalContext.current
     val needsConsent = state.region == Region.CN && !state.mapPrivacyConsented
-    // The draft map inside the UGC overlay keeps its original corners.
-    val shape = if (routePoints == null) WALK_MAP_SHAPE else WALK_CARD_SHAPE
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
+            .clip(WALK_MAP_SHAPE)
             .background(SlatePanel)
-            .border(1.dp, ContourLine, shape),
+            .border(WALK_BORDER_WIDTH, ContourLine, WALK_MAP_SHAPE),
         contentAlignment = Alignment.Center,
     ) {
         if (needsConsent) {
@@ -681,23 +681,6 @@ private fun ObserveMapLifecycle(adapter: MapAdapter, lifecycle: Lifecycle) {
         }
     }
 }
-
-@Composable
-private fun chipColors() = FilterChipDefaults.filterChipColors(
-    selectedContainerColor = MorningAmber,
-    selectedLabelColor = AbyssBlack,
-    labelColor = TextMuted,
-)
-
-@Composable
-private fun textFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = MorningAmber,
-    unfocusedBorderColor = ContourLine,
-    focusedLabelColor = MorningAmber,
-    unfocusedLabelColor = TextMuted,
-    focusedTextColor = TextPrimary,
-    unfocusedTextColor = TextPrimary,
-)
 
 internal fun formatDistance(meters: Double): String =
     if (meters >= 1000.0) "%.2f km".format(meters / 1000.0)

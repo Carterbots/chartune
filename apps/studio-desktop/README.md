@@ -1,0 +1,33 @@
+# chartune Studio（桌面端）
+
+Qt 6 Quick/QML 桌面空间乐谱工具。当前工作区提供乐谱导入、路线与触发器检查、虚拟行人模拟、音频播放及 `.ctune` 本地导出。
+
+## 目录与入口
+
+| 路径 | 职责 |
+| --- | --- |
+| `CMakeLists.txt` | Qt Quick、共享 `libctune` 和可选地图依赖的构建配置。 |
+| `qml/Main.qml` | 主窗口、地图/检查器布局、模拟控制与导入/导出对话框。 |
+| `src/main.cpp` | Qt 应用入口、QML 类型注册及默认地图适配器注册。 |
+| `src/StudioController.{h,cpp}` | QML 可见的乐谱、模拟、环境、播放与状态控制。 |
+| `src/MapAdapter.h`、`src/CanvasMapAdapter.{h,cpp}` | 地图适配接口与默认矢量画布。 |
+| `src/ScoreLint.{h,cpp}` | 乐谱结构、节点、触发器与资源检查。 |
+| `src/PackageExporter.{h,cpp}` | 收集工程资源并导出 `.ctune` 包。 |
+
+## 当前工作流
+
+1. 在界面中打开 `score.json`。
+2. 检查乐段、路线节点和触发器；“自动体检”报告错误和警告。
+3. 设置参考步速、模拟天气和时刻，驱动虚拟行人观察状态与播放变化。
+4. 通过导出对话框生成 `.ctune` 包。
+
+导出前应处理阻止导出的错误，并确保乐谱引用的音频资源确实存在。包格式及当前兼容范围见[空间乐谱格式](../../docs/ctune-format.md)。Studio 的文件布局和检查规则以 `ScoreLint.cpp`、`PackageExporter.cpp` 与 `core/libctune` 解析器为准。
+
+## 构建边界
+
+- 需要 CMake 3.22+、C++20 和 Qt 6.5+ 的 `Quick`、`QuickControls2` 组件。
+- Studio 通过 CMake 子目录复用 `core/libctune`。
+- 默认关闭 `CTUNE_STUDIO_WITH_MAPLIBRE`，使用内置 `CanvasMapAdapter`；`CTUNE_STUDIO_DEPLOY_QT` 用于 Linux Qt 运行时部署，要求 Qt 6.8+。
+- CMake 中保留可选 QMapLibre 构建入口；该选项不代表默认构建已启用 MapLibre 地图实现。
+
+本地配置与发布产物见[构建与发布说明](../../docs/build-and-release.md)。本项目没有独立的 Studio 自动化 UI/E2E 测试目录；核心库测试与服务端测试入口见各自模块说明。构建不等同于测试通过。

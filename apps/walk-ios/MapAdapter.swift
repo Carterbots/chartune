@@ -153,6 +153,27 @@ final class AppleMapAdapter: MapAdapter {
 
 /// UIKit appears only inside this map encapsulation, as SPEC allows.
 private struct MapKitRouteView: UIViewRepresentable {
+    private final class RouteAnnotation: MKPointAnnotation {
+        enum Kind {
+            case node, echo, user, peer
+
+            var tint: Color {
+                switch self {
+                case .node: return .dawnAmber
+                case .echo: return .echoViolet
+                case .user, .peer: return .auroraTeal
+                }
+            }
+        }
+
+        let kind: Kind
+
+        init(kind: Kind) {
+            self.kind = kind
+            super.init()
+        }
+    }
+
     let adapter: AppleMapAdapter
     let nodes: [SceneNode]
     let echoes: [EchoItem]
@@ -181,7 +202,7 @@ private struct MapKitRouteView: UIViewRepresentable {
             let point = CLLocationCoordinate2D(latitude: display.lat,
                                                longitude: display.lng)
             displayPoints.append(point)
-            let annotation = MKPointAnnotation()
+            let annotation = RouteAnnotation(kind: .node)
             annotation.coordinate = point
             annotation.title = node.name
             mapView.addAnnotation(annotation)
@@ -194,7 +215,7 @@ private struct MapKitRouteView: UIViewRepresentable {
         for echo in echoes {
             guard let coordinate = echo.coordinate else { continue }
             let display = adapter.displayCoordinate(forWGS84: coordinate)
-            let annotation = MKPointAnnotation()
+            let annotation = RouteAnnotation(kind: .echo)
             annotation.coordinate = CLLocationCoordinate2D(
                 latitude: display.lat, longitude: display.lng)
             annotation.title = echo.featured ? "精选回声" : "回声"
@@ -203,7 +224,7 @@ private struct MapKitRouteView: UIViewRepresentable {
         }
         if let userCoordinate {
             let display = adapter.displayCoordinate(forWGS84: userCoordinate)
-            let annotation = MKPointAnnotation()
+            let annotation = RouteAnnotation(kind: .user)
             annotation.coordinate = CLLocationCoordinate2D(
                 latitude: display.lat, longitude: display.lng)
             annotation.title = "你"
@@ -211,7 +232,7 @@ private struct MapKitRouteView: UIViewRepresentable {
         }
         if let peerCoordinate {
             let display = adapter.displayCoordinate(forWGS84: peerCoordinate)
-            let annotation = MKPointAnnotation()
+            let annotation = RouteAnnotation(kind: .peer)
             annotation.coordinate = CLLocationCoordinate2D(
                 latitude: display.lat, longitude: display.lng)
             annotation.title = "同伴"
@@ -261,18 +282,8 @@ private struct MapKitRouteView: UIViewRepresentable {
                 ?? MKMarkerAnnotationView(annotation: annotation,
                                           reuseIdentifier: identifier)
             view.annotation = annotation
-            if annotation.title == "同伴" {
-                view.markerTintColor = UIColor(
-                    red: 0.392, green: 0.890, blue: 0.831, alpha: 1.0)
-            } else if annotation.title == "回声"
-                        || annotation.title == "精选回声" {
-                // 回声紫 #B39DDB (docs/architecture.md §5.1).
-                view.markerTintColor = UIColor(
-                    red: 0.702, green: 0.616, blue: 0.859, alpha: 1.0)
-            } else {
-                view.markerTintColor = UIColor(
-                    red: 0.961, green: 0.725, blue: 0.443, alpha: 1.0)
-            }
+            let tint = (annotation as? RouteAnnotation)?.kind.tint ?? .dawnAmber
+            view.markerTintColor = UIColor(tint)
             view.glyphImage = nil
             view.displayPriority = .required
             return view
@@ -317,7 +328,7 @@ final class MapLibreMapAdapter: MapAdapter {
 }
 
 /// Equirectangular projection of the route onto a dark canvas with a
-/// contour-like grid, amber route line and aurora peer marker.
+/// contour-like grid, amber route line and aurora position markers.
 private struct ProjectedRouteView: View {
     let nodes: [SceneNode]
     let echoes: [EchoItem]
@@ -350,9 +361,7 @@ private struct ProjectedRouteView: View {
             for point in points {
                 let rect = CGRect(x: point.x - 5, y: point.y - 5,
                                   width: 10, height: 10)
-                context.fill(Path(ellipseIn: rect),
-                             with: .color(Color(red: 0.961, green: 0.725,
-                                                blue: 0.443)))
+                context.fill(Path(ellipseIn: rect), with: .color(.dawnAmber))
             }
             for echo in echoes {
                 guard let point = project(echo.coordinate, size: size)
@@ -375,14 +384,14 @@ private struct ProjectedRouteView: View {
             if let user = project(userCoordinate, size: size) {
                 let rect = CGRect(x: user.x - 7, y: user.y - 7,
                                   width: 14, height: 14)
-                context.fill(Path(ellipseIn: rect), with: .color(.white))
+                let marker = Path(ellipseIn: rect)
+                context.fill(marker, with: .color(.auroraTeal))
+                context.stroke(marker, with: .color(.textPrimary), lineWidth: 2)
             }
             if let peer = project(peerCoordinate, size: size) {
                 let rect = CGRect(x: peer.x - 7, y: peer.y - 7,
                                   width: 14, height: 14)
-                context.fill(
-                    Path(ellipseIn: rect),
-                    with: .color(Color(red: 0.392, green: 0.890, blue: 0.831)))
+                context.fill(Path(ellipseIn: rect), with: .color(.auroraTeal))
             }
         }
     }

@@ -52,11 +52,12 @@ struct EchoRecordView: View {
             }
         } message: {
             Text(controller.errorMessage ?? "")
+                .foregroundColor(.chartuneErrorRed)
         }
     }
 
     private var idleContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: WalkLayout.itemSpacing) {
             Label("录 3~10 秒：环境音、哼唱，或一句话寄语",
                   systemImage: "waveform")
             Label("公开回声经审核后，会在未来陌生人走近时响起",
@@ -76,7 +77,7 @@ struct EchoRecordView: View {
     }
 
     private var recordingContent: some View {
-        VStack(spacing: 18) {
+        VStack(spacing: WalkLayout.itemSpacing) {
             LevelMeter(level: controller.recorder.level)
             Text(String(format: "%.1f / 10 秒",
                         Double(controller.recorder.elapsedMs) / 1000))
@@ -107,7 +108,7 @@ struct EchoRecordView: View {
     }
 
     private var reviewContent: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: WalkLayout.itemSpacing) {
             if let draft = controller.draft {
                 Text(String(format: "已录 %.1f 秒 · %@",
                             Double(draft.durationMs) / 1000, draft.sceneTitle))
@@ -129,29 +130,32 @@ struct EchoRecordView: View {
             .pickerStyle(.inline)
             .foregroundStyle(.white)
             TextField("一句话说明（可选，帮助审核）", text: $transcript)
-                .textFieldStyle(.roundedBorder)
+                .modifier(WalkOverlayField())
             Button {
                 controller.submitDraft(visibility: visibility,
                                        transcript: transcript)
             } label: {
-                if controller.recordPhase == .uploading {
-                    ProgressView()
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                } else {
-                    Text(visibility == .public
-                         ? "提交审核" : "保存私密回声")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
+                Group {
+                    if controller.recordPhase == .uploading {
+                        ProgressView()
+                    } else {
+                        Text(visibility == .public
+                             ? "提交审核" : "保存私密回声")
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .modifier(WalkActionTarget(fillsWidth: true))
             }
             .buttonStyle(.borderedProminent)
             .tint(Color.echoViolet)
             .foregroundStyle(Color.abyssBlack)
             .disabled(controller.recordPhase == .uploading)
-            Button("放弃这段", role: .destructive) {
+            Button(role: .destructive) {
                 controller.discardDraft()
                 dismiss()
+            } label: {
+                WalkTextActionLabel(title: "放弃这段")
             }
             .disabled(controller.recordPhase == .uploading)
         }
@@ -273,7 +277,7 @@ struct EchoListView: View {
             if record.moderationStatus == .rejected, !record.moderationReason.isEmpty {
                 Text(record.moderationReason)
                     .font(.caption)
-                    .foregroundStyle(.red.opacity(0.85))
+                    .foregroundStyle(Color.chartuneErrorRed)
             }
             WalkOverlayCardActions {
                 Button(role: .destructive) {
@@ -304,7 +308,7 @@ struct ModerationChip: View {
         switch status {
         case .pending: return Color.dawnAmber
         case .approved: return Color.auroraTeal
-        case .rejected: return Color.red.opacity(0.75)
+        case .rejected: return Color.chartuneErrorRed
         }
     }
 }

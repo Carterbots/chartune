@@ -9,12 +9,14 @@ outside the MapKit encapsulation in `MapAdapter.swift`.
 | File | Responsibility |
 | --- | --- |
 | `ChartuneWalkApp.swift` | `@main` SwiftUI app entry, dark appearance |
-| `ContentView.swift` | Discovery list, preparation, eyes-free walking UI, finish page (see [visual identity §5.1](../../docs/architecture.md#51-品牌与视觉设计系统visual-identity)) |
-| `Models.swift` | `WalkScene` / `SceneNode` / `PeerState` / weather + playback snapshots; explicit `lat`/`lng` WGS-84 fields, UTC-ms timestamps, meter distances |
+| `ContentView.swift` | Discovery list, preparation, eyes-free walking UI and finish page (see [visual identity §5.1](../../docs/architecture.md#51-品牌与视觉设计系统visual-identity)) |
+| `Models.swift` | `WalkScene` / `SceneNode` / `PeerState` / weather + playback snapshots and `AppConfig`; explicit `lat`/`lng` WGS-84 fields, UTC-ms timestamps, meter distances |
+| `SceneClient.swift` | Nearby catalogue, downloaded-scene index, package download and verification/preparation through libctune |
 | `EngineBridge.swift` | Owns the opaque `ctune_engine_t`, wraps create/load/update/start/stop/state queries, AVAudioSession + interruption handling |
+| `WalkAppearance.swift` | Shared SwiftUI colors, typography and layout helpers used across screens |
 | `ChartuneWalk-Bridging-Header.h` | Imports `ctune_api.h` into Swift |
-| `MapAdapter.swift` | `MapAdapter` protocol; `AppleMapAdapter` (MapKit, WGS-84↔GCJ-02 conversion contained in the adapter) and `MapLibreMapAdapter` (overseas, native WGS-84) |
-| `LocationManager.swift` | CoreLocation background updates throttled to 250 ms WGS-84 samples |
+| `MapAdapter.swift` | `MapAdapter` protocol; `AppleMapAdapter` uses MapKit with WGS-84↔GCJ-02 conversion contained in the adapter. `MapLibreMapAdapter` currently draws an in-app projected SwiftUI canvas in native WGS-84; it does not link the MapLibre SDK or render OSM tiles. |
+| `LocationManager.swift` | CoreLocation WGS-84 updates throttled to a 250 ms minimum interval; background behavior depends on the host app target capabilities and permissions configured below |
 | `WeatherClient.swift` | `GET /api/v1/weather` against the chartune backend only; no third-party weather key in the client |
 | `SyncClient.swift` | `wss://<host>/ws/sync` peer_state send/receive, 20 s ping heartbeat, reconnect backoff |
 | `WalkViewModel.swift` | State machine: discovering → preparing → walking/paused → finished; wires location → engine → weather → sync → Echo |
@@ -81,9 +83,11 @@ layout helpers used by `ContentView.swift` and the other views. Then:
    - `UIBackgroundModes`: `location` and `audio`.
    - `CHARTUNE_API_BASE_URL` (e.g. `https://api.chartune.app`),
      `CHARTUNE_SYNC_BASE_URL` (e.g. `wss://api.chartune.app`), and
-     `CHARTUNE_USER_ID` — read by `AppConfig.fromBundle()`. The auth
-     token for sync is supplied at runtime by the login flow, never
-     stored in the plist.
+     `CHARTUNE_USER_ID` — read by `AppConfig.fromBundle()`. The sync
+     client appends `/ws/sync` to the base URL. The default token is empty;
+     inject a valid token at runtime from the host app or an external
+     identity provider. This repository does not include login or token
+     issuance flows, and the token must not be stored in the plist.
 
 5. **Assets**. Downloaded `.ctune` archives and their catalogue entries live in
    `Application Support/OfflineScenes/`. The engine verifies and decodes the
@@ -115,9 +119,7 @@ layout helpers used by `ContentView.swift` and the other views. Then:
   随距离指数衰减（15 m 内全音量，70 m 外淡出停止，迟滞防抖），
   每段回声每次行走最多自动播放一次，播放经
   `POST /api/v1/echoes/{echoID}/play` 计数。
-- **鉴权与场景 id**：Echo 接口需要 Bearer JWT（登录流程注入
-  `AppConfig.authToken`）；`scene_id` 必须是服务器已登记的 UUID，
-  内置目录的 `ct_...` id 会被客户端提前拦下并提示。
+- **鉴权与场景 id**：需鉴权的 Echo 和同步操作使用 Bearer JWT；当前仓库不包含登录或令牌签发界面/流程，宿主应用需通过 `AppConfig` 在运行时注入有效令牌。UGC 提交也可在界面中提供 JWT。`scene_id` 必须是服务器已登记的 UUID；内置目录的 `ct_...` id 会被客户端提前拦下并提示。
 - **轻量 UGC**：发现页「把这条路写成歌」→ 选模板 → 走一遍录
   轨迹（或选起终点直线）→ 沿途打情绪/语音/照片标记 → 自动编排
   生成 `score.json` 草稿（节点间距约 150 m，标记成为命名节点，

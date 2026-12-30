@@ -226,7 +226,7 @@ private struct SceneCard: View {
             }
             metadata
         }
-        .modifier(WalkPanel())
+        .modifier(WalkPanel(borderColor: .contourLine))
     }
 
     private var title: some View {

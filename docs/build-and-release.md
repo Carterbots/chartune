@@ -1,10 +1,14 @@
 # 手动构建与发布
 
-[Build and release 工作流](../.github/workflows/build-release.yml)只接受 `workflow_dispatch`。推送代码、推送标签和提交拉取请求都不会触发构建。
-
-工作流合入仓库默认分支后，GitHub 才会在 Actions 中提供手动运行入口。
+[Build and release 工作流](../.github/workflows/build-release.yml)只接受 `workflow_dispatch`。推送代码、推送标签和提交拉取请求都不会触发 CI 构建。工作流合入默认分支后，GitHub 才会在 Actions 提供手动运行入口。仓库结构和模块入口见[根 README](../README.md)与 [SPEC.md 第 3 节](../SPEC.md#3-仓库目录结构按实际实现维护)。
 
 构建产物中属于本仓库的代码遵循 [MITNC-1.1（MIT + No Capture）](../LICENSE)。再分发时须保留版权声明、完整许可证及相关权利声明。第三方依赖仍遵循各自的许可证。
+
+## 本地开发与验证说明
+
+命令随各模块说明维护，避免在仓库总文档重复。请从[模块 README](../README.md#模块入口)进入 Studio、Android、libctune 与 Server 的命令和依赖说明；iOS 接入见[iOS README](../apps/walk-ios/README.md)。本页后续列出 CI 工作流与实际发布产物。
+
+本仓库没有已提交 iOS Xcode 工程。构建命令不覆盖端到端设备流程；平台地图、定位/后台音频及真实后端连通性需要在对应运行环境另外核验。服务端集成还需要数据库、Redis、天气与对象存储配置。
 
 ## 构建产物
 

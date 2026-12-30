@@ -32,64 +32,65 @@
 
 ---
 
-## 3. 仓库目录结构（严格遵循，禁止自创目录）
+## 3. 仓库目录结构（按实际实现维护）
 
-下图列出模块边界与主要入口，省略部分源文件。在仓库内构建时，建议将 CMake 产物放在根目录或对应模块下的 `build/`，将发布产物放在根目录的 `dist/`。这些目录由 `.gitignore` 排除。
+以下目录和职责以当前提交的文件为准，省略同目录下部分辅助源文件；它是结构说明而不是新建目录要求。`/tmp` 构建路径是命令示例，不表示仓库内已有构建目录。根目录 `dist/` 由发布工作流在运行时创建；仓库内忽略规则请以 `.gitignore` 为准。
 
 ```text
 /
-├── README.md                    # 项目概览、模块入口与发布说明
-├── SPEC.md                      # 技术栈、目录约定与跨端数据契约
+├── README.md                           # 项目入口、开发命令与文档导航
+├── SPEC.md                             # 技术约束与跨端数据契约
 ├── LICENSE
-├── .gitignore                   # 本地配置、构建产物与缓存的忽略规则
-├── .github/workflows/
-│   └── build-release.yml         # 手动构建与发布预发行版
-├── docs/                        # 项目文档与 GitHub Pages 发布目录
-│   ├── index.html               # 中文静态项目主页（原生 HTML / CSS / SVG / JS）
-│   ├── .nojekyll                # 禁用 Jekyll 处理
+├── .gitignore
+├── .github/workflows/build-release.yml # 手动构建与可选预发行版发布
+├── docs/
+│   ├── index.html                      # 静态项目主页
+│   ├── .nojekyll
 │   ├── architecture.md
 │   ├── build-and-release.md
 │   ├── ctune-format.md
 │   └── product.md
-├── core/
-│   └── libctune/                # C++20 共享音频与天文计算核心
-│       ├── CMakeLists.txt
-│       ├── include/
-│       │   └── ctune_api.h      # 【唯一对外接口】纯 C99 头文件，供 Qt/Swift/JNI 调用
-│       ├── src/
-│       │   ├── ctune_api.cpp    # C 接口实现
-│       │   ├── scheduler/       # 乐谱解析、作品包读取与音频调度
-│       │   ├── audio/           # miniaudio / Oboe 封装层
-│       │   └── astro/           # 本地 SunCalc C++ 实现（计算日出日落、太阳高度角）
-│       └── tests/               # 核心库单元测试
+├── core/libctune/
+│   ├── CMakeLists.txt
+│   ├── include/ctune_api.h             # 唯一公开的纯 C API
+│   ├── src/
+│   │   ├── ctune_api.cpp               # C API 实现
+│   │   ├── astro/                      # suncalc.cpp / suncalc.h
+│   │   ├── audio/                      # 设备后端、分轨解码、WAV bounce
+│   │   └── scheduler/                  # JSON、scene、package、调度及 ring buffer
+│   └── tests/                          # test_main、package、scene、SunCalc 测试
 ├── apps/
-│   ├── studio-desktop/          # Qt 6 桌面端
+│   ├── studio-desktop/
 │   │   ├── CMakeLists.txt
-│   │   ├── qml/                 # Qt Quick 界面，入口 Main.qml
-│   │   └── src/                 # C++ 入口、地图适配、乐谱检查与导出
-│   ├── walk-ios/                # SwiftUI 客户端，Swift 源文件位于模块根目录
-│   │   ├── README.md            # Xcode 接入与文件职责
-│   │   ├── ChartuneWalkApp.swift
-│   │   └── ChartuneWalk-Bridging-Header.h
-│   └── walk-android/            # Kotlin + Compose 客户端
-│       ├── build.gradle.kts
-│       └── src/main/
-│           ├── AndroidManifest.xml
-│           ├── java/com/chartune/walk/  # Kotlin 源码，入口 MainActivity.kt
-│           └── cpp/                     # CMake 与 C 语言 JNI 桥接
-└── server/                      # Go 后端服务（API + WebSocket 同步）
-    ├── go.mod
-    ├── go.sum
-    ├── cmd/
-    │   ├── api/                 # REST API 入口（业务、PostGIS、天气代理、S3 签名）
-    │   └── sync/                # WebSocket 实时同步服务入口（连接 Redis Pub/Sub）
-    ├── internal/
-    │   ├── geo/                 # PostGIS 查询逻辑
-    │   ├── weather/             # 和风天气 / OpenWeather 代理与 Redis 缓存
-    │   ├── storage/             # S3 预签名上传/下载与 CDN URL 拼接
-    │   └── ws/                  # WebSocket 房间与广播管理
-    └── migrations/              # PostgreSQL + PostGIS 建表 SQL
+│   │   ├── qml/Main.qml                # QML 界面入口
+│   │   └── src/                        # main.cpp、控制器、画布适配、lint、导出
+│   ├── walk-android/
+│   │   ├── build.gradle.kts            # Android/Compose 构建配置
+│   │   └── src/main/
+│   │       ├── AndroidManifest.xml
+│   │       ├── java/com/chartune/walk/ # Kotlin；MainActivity.kt 为 Activity 入口
+│   │       └── cpp/                    # CMake 与 jni_bridge.c
+│   └── walk-ios/                       # Swift 文件直接位于此目录
+│       ├── ChartuneWalkApp.swift       # @main SwiftUI 入口
+│       ├── ChartuneWalk-Bridging-Header.h
+│       └── README.md                  # 本地 Xcode 接入说明；无已提交 .xcodeproj
+└── server/
+    ├── go.mod / go.sum                 # Go module 与锁定依赖版本
+    ├── cmd/api/                        # HTTP API 入口及 Echo/UGC/API 实现
+    ├── cmd/sync/                       # WebSocket Sync 入口
+    ├── internal/                       # geo、storage、weather、ws 与测试
+    └── migrations/                     # PostgreSQL SQL 迁移文件
 ```
+
+### 模块职责和实际入口
+
+- **Studio**：`apps/studio-desktop/src/main.cpp` 启动 Qt Quick/QML；`StudioController` 连接界面与功能，`CanvasMapAdapter` 提供默认矢量画布，`ScoreLint` 检查 score，`PackageExporter` 导出作品包。`CTUNE_STUDIO_WITH_MAPLIBRE` 默认关闭，MapLibre Native 需显式启用并提供 QMapLibre；不能把它描述为默认可用地图后端。
+- **Walk Android**：Gradle app 的入口是 `com.chartune.walk.MainActivity`。Kotlin/Compose 源文件位于 `src/main/java/com/chartune/walk/`；`src/main/cpp/jni_bridge.c` 通过 C API 桥接，CMake 将 libctune 与 Android Oboe 后端接入。地图 SDK 及网络客户端依赖以 `build.gradle.kts` 为准。
+- **Walk iOS**：`ChartuneWalkApp.swift` 是 SwiftUI 入口，`EngineBridge.swift` 持有 C 引擎边界；`MapAdapter.swift` 封装地图差异，其他文件分别承担位置、天气、同步、Echo 和轻量 UGC。源码目录没有 `.xcodeproj` 或 `Package.swift`，必须参照模块 README 本地配置 Xcode 工程。
+- **libctune**：公开接口仅 `include/ctune_api.h`。`src/scheduler/` 实现 score/package 解析、空间与节拍调度；`src/audio/` 提供音频设备适配、分轨源与离线 WAV bounce；`src/astro/` 实现 SunCalc。CMake 的 `CTUNE_BUILD_TESTS` 默认 OFF，`CTUNE_WITH_MINIAUDIO` 默认 ON，Android CMake 会启用 Oboe。
+- **Server**：`cmd/api/main.go` 组装 HTTP 服务及 geo/weather/storage；`cmd/sync/main.go` 是独立同步服务入口，`internal/ws/` 处理连接和消息。`internal/geo/` 处理地理数据，`internal/weather/` 天气服务，`internal/storage/` S3 兼容存储。数据库结构以 `migrations/` 为准。
+
+开发命令、静态验证建议、CI 构建产物和发布限制统一见[构建与发布](docs/build-and-release.md)。各模块入口与职责说明由根 README 的模块入口表链接到模块 README。
 
 ---
 

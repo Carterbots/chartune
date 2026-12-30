@@ -1,7 +1,6 @@
 package com.chartune.walk
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,17 +11,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -33,7 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -119,7 +117,7 @@ internal fun EchoRecordOverlay(
 
 @Composable
 private fun EchoIdleCard(onStartRecording: () -> Unit) {
-    WalkOverlayPanel(spacing = 14.dp) {
+    WalkPanel {
         Text(
             "录 3~10 秒：环境音、哼唱，或一句话寄语",
             color = TextPrimary,
@@ -140,10 +138,7 @@ private fun EchoIdleCard(onStartRecording: () -> Unit) {
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = ECHO_ACTION_MIN_HEIGHT),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = EchoViolet,
-                contentColor = AbyssBlack,
-            ),
+            colors = walkFilledActionColors(EchoViolet),
             shape = WALK_CARD_SHAPE,
         ) {
             Text("开始录制", fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -158,7 +153,7 @@ private fun EchoRecordingCard(
     onStop: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    WalkOverlayPanel(spacing = 18.dp, horizontalAlignment = Alignment.CenterHorizontally) {
+    WalkPanel(horizontalAlignment = Alignment.CenterHorizontally) {
         LevelMeter(level = level)
         Text(
             "%.1f / 10 秒".format(elapsedMs / 1000.0),
@@ -174,17 +169,12 @@ private fun EchoRecordingCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = ECHO_ACTION_MIN_HEIGHT),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = EchoViolet,
-                contentColor = AbyssBlack,
-            ),
+            colors = walkFilledActionColors(EchoViolet),
             shape = WALK_CARD_SHAPE,
         ) {
             Text("录好了", fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
-        TextButton(onClick = onCancel) {
-            Text("取消", color = Color(0xFFE57373))
-        }
+        WalkTextAction("取消", onCancel, WalkError)
     }
 }
 
@@ -201,7 +191,7 @@ private fun EchoReviewCard(
 ) {
     val uploading =
         state.recordPhase == EchoController.RecordPhase.UPLOADING
-    WalkOverlayPanel(spacing = 16.dp) {
+    WalkPanel {
         state.draft?.let { draft ->
             Text(
                 "已录 %.1f 秒 · %s".format(
@@ -211,35 +201,22 @@ private fun EchoReviewCard(
                 color = TextPrimary,
                 fontSize = 15.sp,
             )
-            OutlinedButton(onClick = onPreview, enabled = !uploading, modifier = Modifier.fillMaxWidth()) {
-                Text("试听", color = EchoViolet)
-            }
+            WalkOutlinedAction(
+                label = "试听",
+                onClick = onPreview,
+                enabled = !uploading,
+                modifier = Modifier.fillMaxWidth(),
+                accent = EchoViolet,
+            )
         }
-        EchoVisibility.entries.forEach { option ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onVisibilityChange(option) },
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(
-                    selected = visibility == option,
-                    onClick = { onVisibilityChange(option) },
-                    colors = RadioButtonDefaults.colors(
-                        selectedColor = EchoViolet,
-                        unselectedColor = TextMuted,
-                    ),
-                )
-                Text(option.displayName, color = TextPrimary, fontSize = 14.sp)
-            }
-        }
+        EchoVisibilityOptions(visibility, onVisibilityChange)
         OutlinedTextField(
             value = transcript,
             onValueChange = onTranscriptChange,
             label = { Text("一句话说明（可选，帮助审核）") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
-            colors = echoTextFieldColors(),
+            colors = walkTextFieldColors(accent = EchoViolet),
         )
         Button(
             onClick = onSubmit,
@@ -247,15 +224,12 @@ private fun EchoReviewCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = ECHO_ACTION_MIN_HEIGHT),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = EchoViolet,
-                contentColor = AbyssBlack,
-            ),
+            colors = walkFilledActionColors(EchoViolet),
             shape = WALK_CARD_SHAPE,
         ) {
             if (uploading) {
                 CircularProgressIndicator(
-                    color = AbyssBlack,
+                    color = LocalContentColor.current,
                     modifier = Modifier.size(22.dp),
                 )
             } else {
@@ -270,8 +244,31 @@ private fun EchoReviewCard(
                 )
             }
         }
-        TextButton(onClick = onDiscard, enabled = !uploading) {
-            Text("放弃这段", color = Color(0xFFE57373))
+        WalkTextAction("放弃这段", onDiscard, WalkError, enabled = !uploading)
+    }
+}
+
+@Composable
+private fun EchoVisibilityOptions(visibility: EchoVisibility, onVisibilityChange: (EchoVisibility) -> Unit) {
+    Column(Modifier.fillMaxWidth().selectableGroup()) {
+        EchoVisibility.entries.forEach { option ->
+            val selected = visibility == option
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = WALK_MIN_TOUCH_TARGET)
+                    .selectable(selected = selected, role = Role.RadioButton, onClick = { onVisibilityChange(option) })
+                    .padding(horizontal = WALK_ITEM_SPACING),
+                horizontalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = selected,
+                    onClick = null,
+                    colors = RadioButtonDefaults.colors(selectedColor = EchoViolet, unselectedColor = TextMuted),
+                )
+                Text(option.displayName, color = if (selected) EchoViolet else TextPrimary, fontSize = 14.sp)
+            }
         }
     }
 }
@@ -316,7 +313,7 @@ internal fun EchoListOverlay(
     val state by controller.uiState.collectAsState()
     WalkOverlay(title = "回声", onClose = onClose) {
         val nearby = controller.nearbyByDistance()
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING)) {
             Text(
                 "附近的回声",
                 color = EchoViolet,
@@ -343,7 +340,7 @@ internal fun EchoListOverlay(
                 )
             }
         }
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING)) {
             Text(
                 "我的回声",
                 color = MorningAmber,
@@ -369,7 +366,7 @@ private fun NearbyEchoCard(
     onTogglePlayback: () -> Unit,
     onReport: () -> Unit,
 ) {
-    WalkOverlayPanel(spacing = 8.dp) {
+    WalkPanel {
         Text(
             echo.transcript.ifBlank { if (echo.featured) "精选回声" else "一段时空回声" },
             color = TextPrimary,
@@ -382,12 +379,8 @@ private fun NearbyEchoCard(
             fontSize = 12.sp,
         )
         WalkOverlayCardActions {
-            TextButton(onClick = onTogglePlayback) {
-                Text(if (isPlaying) "停止" else "播放", color = EchoViolet)
-            }
-            TextButton(onClick = onReport) {
-                Text("举报", color = TextMuted)
-            }
+            WalkTextAction(if (isPlaying) "停止" else "播放", onTogglePlayback, EchoViolet)
+            WalkTextAction("举报", onReport, TextMuted)
         }
     }
 }
@@ -395,7 +388,7 @@ private fun NearbyEchoCard(
 @Composable
 private fun MyEchoCard(record: LocalEchoRecord, onDelete: () -> Unit) {
     val visibility = if (record.visibility == EchoVisibility.PUBLIC) "公开" else "私密"
-    WalkOverlayPanel(spacing = 8.dp) {
+    WalkPanel {
         Text(
             record.transcript.ifBlank { record.sceneTitle },
             color = TextPrimary,
@@ -406,12 +399,10 @@ private fun MyEchoCard(record: LocalEchoRecord, onDelete: () -> Unit) {
         if (record.moderationStatus == EchoModerationStatus.REJECTED &&
             record.moderationReason.isNotBlank()
         ) {
-            Text(record.moderationReason, color = Color(0xFFE57373), fontSize = 12.sp)
+            Text(record.moderationReason, color = WalkError, fontSize = 12.sp)
         }
         WalkOverlayCardActions {
-            TextButton(onClick = onDelete) {
-                Text("删除", color = Color(0xFFE57373))
-            }
+            WalkTextAction("删除", onDelete, WalkError)
         }
     }
 }
@@ -425,13 +416,11 @@ private fun EchoFeedback(state: EchoController.EchoUiState, onDismissError: () -
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 error,
-                color = Color(0xFFE57373),
+                color = WalkError,
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onDismissError) {
-                Text("知道了", color = EchoViolet)
-            }
+            WalkTextAction("知道了", onDismissError, EchoViolet)
         }
     }
 }
@@ -441,7 +430,7 @@ private fun ModerationChip(status: EchoModerationStatus) {
     val chipColor = when (status) {
         EchoModerationStatus.PENDING -> MorningAmber
         EchoModerationStatus.APPROVED -> AuroraCyan
-        EchoModerationStatus.REJECTED -> Color(0xFFE57373)
+        EchoModerationStatus.REJECTED -> WalkError
     }
     Box(
         modifier = Modifier
@@ -457,13 +446,3 @@ private fun ModerationChip(status: EchoModerationStatus) {
         )
     }
 }
-
-@Composable
-internal fun echoTextFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = EchoViolet,
-    unfocusedBorderColor = ContourLine,
-    focusedLabelColor = EchoViolet,
-    unfocusedLabelColor = TextMuted,
-    focusedTextColor = TextPrimary,
-    unfocusedTextColor = TextPrimary,
-)

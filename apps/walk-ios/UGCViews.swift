@@ -44,6 +44,7 @@ struct UGCView: View {
             }
         } message: {
             Text(viewModel.errorMessage ?? "")
+                .foregroundColor(.chartuneErrorRed)
         }
         .onDisappear {
             viewModel.cancelVoiceMark()
@@ -55,13 +56,13 @@ struct UGCView: View {
     private var titleField: some View {
         TextField("给这首歌起个名字（例如：毕业那天的湖边）",
                   text: $viewModel.title)
-            .textFieldStyle(.roundedBorder)
+            .modifier(WalkOverlayField())
     }
 
     // MARK: Step 1 -- template
 
     private var templateSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: WalkLayout.itemSpacing) {
             stepTitle(1, "选音乐模板")
             ForEach(SongTemplate.catalogue) { template in
                 Button {
@@ -103,7 +104,7 @@ struct UGCView: View {
     // MARK: Step 2 -- route
 
     private var routeSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: WalkLayout.itemSpacing) {
             stepTitle(2, "选一段路")
             WalkChoiceGroup(title: "路线方式", selection: $viewModel.routeMode,
                             options: UGCViewModel.RouteMode.allCases, label: \.displayName)
@@ -172,22 +173,20 @@ struct UGCView: View {
     // MARK: Step 3 -- marks
 
     private var marksSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: WalkLayout.itemSpacing) {
             stepTitle(3, "沿途打点（可选）")
-            HStack(spacing: 10) {
-                TextField("此刻的心情…", text: $emotionNote)
-                    .textFieldStyle(.roundedBorder)
-                Button {
-                    viewModel.addEmotionMark(note: emotionNote)
-                    emotionNote = ""
-                } label: {
-                    WalkTextActionLabel(title: "情绪打点")
-                }
-                .tint(Color.echoViolet)
+            TextField("此刻的心情…", text: $emotionNote)
+                .modifier(WalkOverlayField())
+            Button {
+                viewModel.addEmotionMark(note: emotionNote)
+                emotionNote = ""
+            } label: {
+                WalkTextActionLabel(title: "情绪打点")
             }
+            .tint(Color.echoViolet)
             markActions
             ForEach(viewModel.marks) { mark in
-                HStack(spacing: 10) {
+                HStack(spacing: WalkLayout.itemSpacing) {
                     Image(systemName: mark.kind.systemImage)
                         .foregroundStyle(Color.echoViolet)
                     Text(mark.note.isEmpty
@@ -202,7 +201,9 @@ struct UGCView: View {
                         viewModel.removeMark(mark)
                     } label: {
                         Image(systemName: "trash")
+                            .modifier(WalkActionTarget())
                     }
+                    .accessibilityLabel("删除标记")
                 }
                 .font(.subheadline)
             }
@@ -249,7 +250,7 @@ struct UGCView: View {
     // MARK: Step 4 -- generate / audition / submit
 
     private var generateSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: WalkLayout.itemSpacing) {
             stepTitle(4, "生成你的歌")
             Button {
                 viewModel.generateDraft()
@@ -328,9 +329,9 @@ struct UGCView: View {
     }
 
     private func submitControls(draft: UGCDraft) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: WalkLayout.itemSpacing) {
             SecureField("提交访问令牌（JWT）", text: $viewModel.submissionToken)
-                .textFieldStyle(.roundedBorder)
+                .modifier(WalkOverlayField())
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .disabled(viewModel.submittingDraftID != nil)
@@ -339,7 +340,7 @@ struct UGCView: View {
             } label: {
                 if viewModel.submittingDraftID == draft.id {
                     ProgressView()
-                        .frame(maxWidth: .infinity, minHeight: WalkLayout.minimumActionHeight)
+                        .modifier(WalkActionTarget(fillsWidth: true))
                 } else {
                     WalkActionLabel(title: draft.submittedObjectKey == nil ? "提交这首歌" : "重新提交",
                                     symbol: "square.and.arrow.up")
@@ -352,15 +353,16 @@ struct UGCView: View {
             if let message = viewModel.submissionErrors[draft.id] {
                 Text(message)
                     .font(.footnote)
-                    .foregroundStyle(Color.red.opacity(0.9))
+                    .foregroundStyle(Color.chartuneErrorRed)
             }
             if let shareURL = draft.shareURL,
                let url = URL(string: shareURL) {
                 ShareLink(item: url) {
                     Label("把分享链接送给想送的人",
                           systemImage: "gift")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .modifier(WalkActionTarget(fillsWidth: true))
                 }
                 .buttonStyle(.bordered)
                 .tint(Color.dawnAmber)
@@ -369,7 +371,7 @@ struct UGCView: View {
     }
 
     private var savedDraftsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: WalkLayout.itemSpacing) {
             if !viewModel.savedDrafts.isEmpty {
                 Text("我的草稿")
                     .font(.headline)

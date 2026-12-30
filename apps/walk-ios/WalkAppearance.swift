@@ -8,8 +8,9 @@ extension Color {
     static let contourLine = Color(red: 0.137, green: 0.165, blue: 0.220) // #232A38
     static let dawnAmber = Color(red: 0.961, green: 0.725, blue: 0.443) // #F5B971
     static let auroraTeal = Color(red: 0.392, green: 0.890, blue: 0.831) // #64E3D4
-    static let rainBlue = Color(red: 0.357, green: 0.557, blue: 0.929) // #5B8DEF
+    static let rainBlue = Color(.sRGB, red: 91.0 / 255, green: 141.0 / 255, blue: 239.0 / 255) // #5B8DEF
     static let echoViolet = Color(red: 0.702, green: 0.616, blue: 0.859) // #B39DDB
+    static let chartuneErrorRed = Color(.sRGB, red: 229.0 / 255, green: 115.0 / 255, blue: 115.0 / 255) // #E57373
     static let textPrimary = Color(red: 0.949, green: 0.937, blue: 0.914) // #F2EFE9
     static let textMuted = Color(red: 0.604, green: 0.639, blue: 0.698) // #9AA3B2
 }
@@ -25,6 +26,31 @@ enum WalkLayout {
     static let minimumActionHeight: CGFloat = 44
     static let discoveryMapHeight: CGFloat = 240
     static let preparationMapHeight: CGFloat = 280
+}
+
+struct WalkOverlayField: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: WalkLayout.cardRadius)
+        content
+            .focused($isFocused)
+            .textFieldStyle(.plain)
+            .tint(Color.echoViolet)
+            .padding(WalkLayout.itemSpacing)
+            .frame(maxWidth: .infinity, minHeight: WalkLayout.minimumActionHeight, alignment: .leading)
+            .background {
+                shape.fill(Color.charcoalPanel)
+                    .contentShape(shape)
+                    .onTapGesture { if isEnabled { isFocused = true } }
+                    .accessibilityHidden(true)
+            }
+            .overlay {
+                shape.strokeBorder(isFocused && isEnabled ? Color.echoViolet : Color.contourLine)
+                    .allowsHitTesting(false)
+            }
+    }
 }
 
 struct WalkMapFrame: ViewModifier {
@@ -234,17 +260,28 @@ struct WalkChoiceGroup<Option: Hashable>: View {
                     .foregroundStyle(selected ? Color.abyssBlack : Color.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 12)
-                    .frame(minHeight: WalkLayout.minimumActionHeight)
+                    .frame(minWidth: WalkLayout.minimumActionHeight, minHeight: WalkLayout.minimumActionHeight)
                     .background(selected ? Color.dawnAmber : Color.charcoalPanel, in: Capsule())
                     .overlay {
                         Capsule().strokeBorder(selected ? Color.dawnAmber : Color.contourLine)
                             .allowsHitTesting(false)
                     }
-                    .contentShape(Capsule())
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected ? .isSelected : [])
         }
+    }
+}
+
+struct WalkActionTarget: ViewModifier {
+    var fillsWidth = false
+
+    func body(content: Content) -> some View {
+        content
+            .frame(minWidth: WalkLayout.minimumActionHeight, maxWidth: fillsWidth ? .infinity : nil,
+                   minHeight: WalkLayout.minimumActionHeight)
+            .contentShape(Rectangle())
     }
 }
 
@@ -255,9 +292,7 @@ struct WalkTextActionLabel: View {
         Text(title)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(minWidth: WalkLayout.minimumActionHeight,
-                   minHeight: WalkLayout.minimumActionHeight)
-            .contentShape(Rectangle())
+            .modifier(WalkActionTarget())
     }
 }
 
@@ -269,6 +304,6 @@ struct WalkActionLabel: View {
         Label(title, systemImage: symbol)
             .multilineTextAlignment(.center)
             .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, minHeight: WalkLayout.minimumActionHeight)
+            .modifier(WalkActionTarget(fillsWidth: true))
     }
 }

@@ -1,0 +1,45 @@
+# chartune Walk（Android）
+
+Kotlin / Jetpack Compose 单模块客户端。定位、天气和多人状态驱动共享的 C++20 `libctune`，并提供作品发现、离线播放、Echo 和轻量 UGC。
+
+## 入口与分层
+
+Kotlin 源码统一位于 [`src/main/java/com/chartune/walk/`](src/main/java/com/chartune/walk/)。
+
+| 源码 | 职责 |
+| --- | --- |
+| `MainActivity.kt` | 应用入口、权限申请、发现/准备页面、地图组件和弹层切换。 |
+| `WalkViewModel.kt` | `DISCOVER` → `PREPARE` → `WALKING` → `FINISHED` 状态与服务协作。 |
+| `WalkPresentation.kt`、`WalkOverlay.kt`、`WalkTheme.kt` | 行走与完走页面、弹层容器、共享视觉 token 与控件。 |
+| `Models.kt` | WGS-84 坐标、天气、播放、同伴与目录数据模型。 |
+| `MapAdapter.kt` | 国内高德、海外 MapLibre 的地图渲染及坐标转换边界。 |
+| `LocationTracker.kt`、`WalkForegroundService.kt` | 定位采集、行走前台服务及通知。 |
+| `NativeEngine.kt` | Kotlin 侧的原生引擎接口。 |
+| `SceneClient.kt`、`WeatherClient.kt`、`SyncClient.kt` | 目录/离线包、天气代理和 WebSocket 同步。 |
+| `Echo*.kt` | 回声模型、录制、回放、上传与列表。 |
+| `UGC*.kt` | 模板、路线/标记采集、草稿、试听与提交。 |
+
+原生桥接见 [`src/main/cpp/`](src/main/cpp/)：Kotlin `NativeEngine` → C JNI → [`ctune_api.h`](../../core/libctune/include/ctune_api.h) → 共享引擎。Android 使用 Oboe 音频设备后端。
+
+## 工程与配置
+
+- 入口为本目录的 `settings.gradle.kts` 和 `build.gradle.kts`，不是仓库根目录；未提交 Gradle Wrapper。
+- 工具链：JDK 17，Android Gradle Plugin 8.7.3，Kotlin 2.0.21，Android SDK 35（最低 API 26），NDK 27.0.12077973，CMake 3.22.1。当前手动工作流使用 Gradle 8.10.2。
+- 目标 ABI：`arm64-v8a`、`armeabi-v7a`、`x86_64`。
+- `AndroidManifest.xml` 声明网络、定位、麦克风、通知和前台服务能力。实际使用受 Android 版本、应用权限及系统后台限制影响；高德地图还需用户同意隐私政策。
+
+| Gradle 属性 | 用途 |
+| --- | --- |
+| `chartune.apiBaseUrl` | REST API 的 HTTPS 基础地址。 |
+| `chartune.syncWsUrl` | 包含 `/ws/sync` 的完整 WSS 地址。 |
+| `chartune.amapApiKey` | 高德地图客户端密钥，按包名与签名证书限制使用范围。 |
+
+默认后端地址为 `.example` 占位值，无法作为现成服务使用。不要把真实令牌或服务端密钥写进源码。构建流程及 Actions 变量见[构建与发布说明](../../docs/build-and-release.md)。运行时的身份信息与服务端权限规则见[服务端说明](../../server/README.md)。
+
+## 联调边界
+
+- **作品播放**：附近目录与本地离线作品合并展示，包下载后由共享引擎检查和加载。离线资源位于应用私有目录；不要向引擎传网络 URL。
+- **地图与环境**：业务层使用 WGS-84，只有地图适配层处理国内显示偏移；天气由自有后端代理，太阳状态由引擎本地计算。
+- **多人同步**：WebSocket 传递 `peer_state`，失效或断开时清除同伴状态；连接状态不等同于同伴位置仍有效。
+- **Echo 与 UGC**：录音/语音标记需要麦克风权限。需鉴权的上传操作使用运行时提供的 JWT；UGC 上传草稿 JSON 不等同于公开发布 `.ctune` 作品。
+- **验证范围**：仓库当前没有 Android 专用单元测试或仪器测试源集；不要将 Debug APK 构建结果等同于设备验证。

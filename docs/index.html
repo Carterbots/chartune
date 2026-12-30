@@ -13,6 +13,7 @@
       --sky: #faecd5;
       --panel: #fffdf8;
       --line: #d4c9b7;
+      --control-line: #8c7c68;
       --text: #28231e;
       --muted: #61584d;
       --amber: #8a4510;
@@ -36,9 +37,10 @@
       --bg: #0b0d12;
       --sky: #18232a;
       --panel: #141821;
-      --line: #303846;
-      --text: #f3f2ef;
-      --muted: #b1bac8;
+      --line: #232a38;
+      --control-line: #6d7b8e;
+      --text: #f2efe9;
+      --muted: #9aa3b2;
       --amber: #f5b971;
       --amber-hover: #ffd199;
       --on-amber: #0b0d12;
@@ -107,6 +109,7 @@
     a { color: inherit; text-underline-offset: 0.22em; }
     a:hover { color: var(--amber); }
     a:focus-visible, select:focus-visible { outline: 2px solid var(--mint); outline-offset: 4px; }
+    select:focus-visible { border-color: var(--control-line); }
 
     .wrap { width: min(70rem, calc(100% - 2rem)); margin-inline: auto; }
 

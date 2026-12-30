@@ -5,7 +5,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,14 +19,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -41,7 +36,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -50,15 +44,8 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import kotlin.math.sin
 
-internal val WALK_PAGE_PADDING = 20.dp
-internal val WALK_CARD_SHAPE = RoundedCornerShape(16.dp)
-internal val WALK_MAP_SHAPE = RoundedCornerShape(20.dp)
-
-private val ACTIVE_PAGE_PADDING = 24.dp
-private val ACTIVE_SECTION_SPACING = 24.dp
-private val ACTION_SPACING = 12.dp
-private val ECHO_HORIZONTAL_PADDING = 16.dp
 private const val PULSE_BAR_COUNT = 24
+private const val PULSE_ACCENT_STRIDE = 6
 
 @Composable
 internal fun WalkingScreen(
@@ -87,17 +74,16 @@ internal fun WalkingScreen(
 @Composable
 private fun WalkingFooter(onFinishWalk: () -> Unit) {
     Surface(color = SlatePanel, modifier = Modifier.fillMaxWidth()) {
-        OutlinedButton(
-            onClick = onFinishWalk,
-            modifier = Modifier
-                .padding(horizontal = ACTIVE_PAGE_PADDING, vertical = ACTION_SPACING)
-                .fillMaxWidth()
-                .heightIn(min = 48.dp),
-            shape = WALK_CARD_SHAPE,
-            border = BorderStroke(1.dp, TextMuted.copy(alpha = 0.55f)),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMuted),
-        ) {
-            Text("结束这次行走", textAlign = TextAlign.Center)
+        Column {
+            HorizontalDivider(thickness = WALK_BORDER_WIDTH, color = ContourLine)
+            WalkOutlinedAction(
+                label = "结束这次行走",
+                onClick = onFinishWalk,
+                modifier = Modifier
+                    .padding(horizontal = WALK_PAGE_PADDING, vertical = WALK_ITEM_SPACING)
+                    .fillMaxWidth(),
+                accent = TextMuted,
+            )
         }
     }
 }
@@ -117,17 +103,17 @@ private fun WalkingHeading(title: String, playback: PlaybackState?) {
             title,
             modifier = Modifier.semantics { heading() },
             color = TextPrimary,
-            fontSize = 24.sp,
+            fontSize = 22.sp,
             fontWeight = FontWeight.SemiBold,
             textAlign = TextAlign.Center,
         )
         Text(
             segmentLabel,
             color = MorningAmber,
-            fontSize = 17.sp,
+            fontSize = 15.sp,
             textAlign = TextAlign.Center,
         )
-        Text("请收起手机，把眼睛留给风景", color = TextMuted, fontSize = 15.sp, textAlign = TextAlign.Center)
+        Text("请收起手机，把眼睛留给风景", color = TextMuted, fontSize = 13.sp, textAlign = TextAlign.Center)
     }
 }
 
@@ -194,11 +180,12 @@ private fun WalkingPulse() {
     Canvas(Modifier.width(211.dp).height(96.dp)) {
         val slot = size.width / PULSE_BAR_COUNT
         val barWidth = minOf(4.dp.toPx(), slot / 2)
-        val amber = MorningAmber.copy(alpha = 0.58f)
+        val mutedAmber = MorningAmber.copy(alpha = 0.58f)
         repeat(PULSE_BAR_COUNT) { index ->
             val barHeight = (18.dp.toPx() + 34.dp.toPx() * abs(sin(index * 0.55)).toFloat()) * breathing
+            // Match iOS's zero-based accent pattern.
             drawRoundRect(
-                color = amber,
+                color = if (index % PULSE_ACCENT_STRIDE == 0) MorningAmber else mutedAmber,
                 topLeft = Offset(slot * (index + 0.5f) - barWidth / 2, (size.height - barHeight) / 2),
                 size = Size(barWidth, barHeight),
                 cornerRadius = CornerRadius(barWidth / 2),
@@ -247,19 +234,10 @@ internal fun FinishedScreen(
 @Composable
 private fun FinishedSummary(state: WalkUiState) {
     val elapsedMs = (state.walkFinishedAtUtcMs - state.walkStartedAtUtcMs).coerceAtLeast(0L)
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = WALK_CARD_SHAPE,
-        colors = CardDefaults.cardColors(containerColor = SlatePanel),
-    ) {
-        Column(
-            modifier = Modifier.padding(WALK_PAGE_PADDING),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            SummaryRow("行走距离", formatDistance(state.walkedDistanceM))
-            SummaryRow("用时", formatDuration(elapsedMs))
-            SummaryRow("结束乐段", state.playback?.segmentId?.ifBlank { "—" } ?: "—")
-        }
+    WalkPanel {
+        SummaryRow("行走距离", formatDistance(state.walkedDistanceM))
+        SummaryRow("用时", formatDuration(elapsedMs))
+        SummaryRow("结束乐段", state.playback?.segmentId?.ifBlank { "—" } ?: "—")
     }
 }
 
@@ -267,7 +245,7 @@ private fun FinishedSummary(state: WalkUiState) {
 private fun SummaryRow(label: String, value: String) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, modifier = Modifier.weight(1f), color = TextMuted, fontSize = 15.sp)
@@ -293,9 +271,9 @@ private fun ActivePage(
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .heightIn(min = maxHeight)
-                .padding(ACTIVE_PAGE_PADDING),
+                .padding(WALK_PAGE_PADDING),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(ACTIVE_SECTION_SPACING, Alignment.CenterVertically),
+            verticalArrangement = Arrangement.spacedBy(WALK_SECTION_SPACING, Alignment.CenterVertically),
             content = content,
         )
     }
@@ -312,36 +290,22 @@ private fun EchoActions(
     val textMeasurer = rememberTextMeasurer()
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val labelWidth = with(LocalDensity.current) {
-            ((maxWidth - ACTION_SPACING) / 2 - ECHO_HORIZONTAL_PADDING * 2).toPx()
+            ((maxWidth - WALK_ITEM_SPACING) / 2 - WALK_CARD_PADDING * 2).toPx()
         }
         val longestLabel = listOf(recordLabel, listLabel).maxOf { label ->
             textMeasurer.measure(AnnotatedString(label), style = labelStyle, softWrap = false).size.width
         }
         if (longestLabel <= labelWidth) {
-            Row(horizontalArrangement = Arrangement.spacedBy(ACTION_SPACING)) {
-                EchoButton(recordLabel, labelStyle, onRecordEcho, Modifier.weight(1f))
-                EchoButton(listLabel, labelStyle, onOpenEchoList, Modifier.weight(1f))
+            Row(horizontalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING)) {
+                WalkOutlinedAction(recordLabel, onRecordEcho, Modifier.weight(1f), accent = EchoViolet)
+                WalkOutlinedAction(listLabel, onOpenEchoList, Modifier.weight(1f), accent = EchoViolet)
             }
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(ACTION_SPACING)) {
-                EchoButton(recordLabel, labelStyle, onRecordEcho, Modifier.fillMaxWidth())
-                EchoButton(listLabel, labelStyle, onOpenEchoList, Modifier.fillMaxWidth())
+            Column(verticalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING)) {
+                WalkOutlinedAction(recordLabel, onRecordEcho, Modifier.fillMaxWidth(), accent = EchoViolet)
+                WalkOutlinedAction(listLabel, onOpenEchoList, Modifier.fillMaxWidth(), accent = EchoViolet)
             }
         }
-    }
-}
-
-@Composable
-private fun EchoButton(label: String, style: TextStyle, onClick: () -> Unit, modifier: Modifier) {
-    OutlinedButton(
-        onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp),
-        shape = WALK_CARD_SHAPE,
-        border = BorderStroke(1.dp, EchoViolet.copy(alpha = 0.55f)),
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = EchoViolet),
-        contentPadding = PaddingValues(horizontal = ECHO_HORIZONTAL_PADDING, vertical = 12.dp),
-    ) {
-        Text(label, style = style, textAlign = TextAlign.Center)
     }
 }
 
@@ -351,7 +315,7 @@ internal fun WalkPrimaryButton(label: String, onClick: () -> Unit, enabled: Bool
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = MorningAmber, contentColor = AbyssBlack),
+        colors = walkFilledActionColors(),
         shape = WALK_CARD_SHAPE,
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
     ) {

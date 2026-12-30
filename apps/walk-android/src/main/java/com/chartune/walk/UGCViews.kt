@@ -4,7 +4,6 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,17 +15,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
@@ -37,15 +34,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val UGC_ACTION_MIN_HEIGHT = 48.dp
 private val UGC_GENERATE_MIN_HEIGHT = 52.dp
 private val UGC_STEP_BADGE_MIN_SIZE = 20.dp
 private val UGC_AUDITION_SPEEDS = listOf(1.0, 5.0, 10.0, 20.0)
@@ -106,17 +102,22 @@ internal fun UgcOverlay(
             label = { Text("给这首歌起个名字（例如：毕业那天的湖边）") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
-            colors = echoTextFieldColors(),
+            colors = walkTextFieldColors(),
         )
 
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING)) {
             StepTitle(1, "选音乐模板")
-            SongTemplate.catalogue.forEach { template ->
-                UgcTemplateCard(
-                    template = template,
-                    selected = state.template.id == template.id,
-                    onSelect = { viewModel.setTemplate(template) },
-                )
+            Column(
+                modifier = Modifier.selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING),
+            ) {
+                SongTemplate.catalogue.forEach { template ->
+                    UgcTemplateCard(
+                        template = template,
+                        selected = state.template.id == template.id,
+                        onSelect = { viewModel.setTemplate(template) },
+                    )
+                }
             }
         }
 
@@ -143,7 +144,7 @@ internal fun UgcOverlay(
             UgcDraftPanel(draft, state, viewModel, draftMap, authToken, onSetAuthToken)
         }
         if (state.savedDrafts.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING)) {
                 Text(
                     "我的草稿",
                     color = TextPrimary,
@@ -165,11 +166,9 @@ internal fun UgcOverlay(
 
 @Composable
 private fun UgcTemplateCard(template: SongTemplate, selected: Boolean, onSelect: () -> Unit) {
-    WalkOverlayPanel(
-        modifier = Modifier.clickable(onClick = onSelect),
-        spacing = 3.dp,
+    WalkPanel(
+        modifier = Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onSelect),
         borderColor = if (selected) MorningAmber else ContourLine,
-        borderWidth = 1.5.dp,
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -194,19 +193,16 @@ private fun UgcTemplateCard(template: SongTemplate, selected: Boolean, onSelect:
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UgcRoutePanel(state: UGCViewModel.UgcUiState, viewModel: UGCViewModel) {
-    WalkOverlayPanel(spacing = 10.dp) {
+    WalkPanel {
         StepTitle(2, "选一段路")
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             UGCViewModel.RouteMode.entries.forEach { mode ->
-                FilterChip(
-                    selected = state.routeMode == mode,
-                    onClick = { viewModel.setRouteMode(mode) },
-                    label = { Text(mode.displayName) },
-                    colors = ugcChipColors(),
-                )
+                WalkChoiceChip(label = mode.displayName, selected = state.routeMode == mode) {
+                    viewModel.setRouteMode(mode)
+                }
             }
         }
         when (state.routeMode) {
@@ -238,11 +234,8 @@ private fun UgcTrackControls(state: UGCViewModel.UgcUiState, onToggleRecording: 
     }
     Button(
         onClick = onToggleRecording,
-        modifier = Modifier.fillMaxWidth().heightIn(min = UGC_ACTION_MIN_HEIGHT),
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (state.isRecordingTrack) EchoViolet else MorningAmber,
-            contentColor = AbyssBlack,
-        ),
+        modifier = Modifier.fillMaxWidth().heightIn(min = WALK_MIN_TOUCH_TARGET),
+        colors = walkFilledActionColors(accent = if (state.isRecordingTrack) EchoViolet else MorningAmber),
         shape = WALK_CARD_SHAPE,
     ) {
         Text(label, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
@@ -264,15 +257,11 @@ private fun UgcEndpointControls(
     onSetEnd: () -> Unit,
 ) {
     FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        OutlinedButton(onClick = onSetStart) {
-            Text(if (startSet) "起点已定" else "把当前位置设为起点", color = MorningAmber)
-        }
-        OutlinedButton(onClick = onSetEnd) {
-            Text(if (endSet) "终点已定" else "把当前位置设为终点", color = AuroraCyan)
-        }
+        WalkOutlinedAction(if (startSet) "起点已定" else "把当前位置设为起点", onSetStart)
+        WalkOutlinedAction(if (endSet) "终点已定" else "把当前位置设为终点", onSetEnd, accent = AuroraCyan)
     }
     if (distanceM > 0) {
         Text("直线距离 ${formatDistance(distanceM)}", color = AuroraCyan, fontSize = 12.sp)
@@ -290,7 +279,7 @@ private fun UgcMarksPanel(
     onPickPhoto: () -> Unit,
     onRemoveMark: (RouteMark) -> Unit,
 ) {
-    WalkOverlayPanel(spacing = 10.dp) {
+    WalkPanel {
         StepTitle(3, "沿途打点（可选）")
         OutlinedTextField(
             value = emotionNote,
@@ -298,29 +287,19 @@ private fun UgcMarksPanel(
             label = { Text("此刻的心情…") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
-            colors = echoTextFieldColors(),
+            colors = walkTextFieldColors(),
         )
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Button(
-                onClick = onAddEmotionMark,
-                modifier = Modifier.heightIn(min = UGC_ACTION_MIN_HEIGHT),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = EchoViolet,
-                    contentColor = AbyssBlack,
-                ),
-                shape = WALK_CARD_SHAPE,
-            ) {
-                Text("情绪打点")
-            }
-            OutlinedButton(onClick = onVoiceMark) {
-                Text(if (state.isRecordingVoiceMark) "录好了" else "语音标记", color = EchoViolet)
-            }
-            OutlinedButton(onClick = onPickPhoto) {
-                Text("照片标记", color = RainBlue)
-            }
+            WalkOutlinedAction("情绪打点", onAddEmotionMark, accent = EchoViolet)
+            WalkOutlinedAction(
+                if (state.isRecordingVoiceMark) "录好了" else "语音标记",
+                onVoiceMark,
+                accent = EchoViolet,
+            )
+            WalkOutlinedAction("照片标记", onPickPhoto, accent = RainBlue)
         }
         state.marks.forEach { mark ->
             UgcMarkRow(mark, onDelete = { onRemoveMark(mark) })
@@ -342,26 +321,19 @@ private fun UgcMarkRow(mark: RouteMark, onDelete: () -> Unit) {
             modifier = Modifier.weight(1f),
         )
         Text(formatDistance(mark.distanceAlongM), color = TextMuted, fontSize = 12.sp)
-        TextButton(onClick = onDelete) {
-            Text("删除", color = Color(0xFFE57373))
-        }
+        WalkTextAction("删除", onDelete, WalkError)
     }
 }
 
 @Composable
 private fun UgcGenerateControls(canGenerate: Boolean, onGenerate: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING)) {
         StepTitle(4, "生成你的歌")
         Button(
             onClick = onGenerate,
             enabled = canGenerate,
             modifier = Modifier.fillMaxWidth().heightIn(min = UGC_GENERATE_MIN_HEIGHT),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = MorningAmber,
-                contentColor = AbyssBlack,
-                disabledContainerColor = ContourLine,
-                disabledContentColor = TextMuted,
-            ),
+            colors = walkFilledActionColors(),
             shape = WALK_CARD_SHAPE,
         ) {
             Text(
@@ -386,7 +358,7 @@ private fun UgcDraftPanel(
     authToken: String,
     onSetAuthToken: (String) -> Unit,
 ) {
-    WalkOverlayPanel {
+    WalkPanel {
         Text(draft.title, color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         Text(
             "${draft.template.name} · ${formatDistance(draft.totalDistanceM)} · " +
@@ -411,7 +383,7 @@ private fun UgcDraftPanel(
             singleLine = true,
             enabled = state.submittingDraftId == null,
             modifier = Modifier.fillMaxWidth(),
-            colors = echoTextFieldColors(),
+            colors = walkTextFieldColors(),
         )
         UgcSubmitButton(
             isSubmitting = state.submittingDraftId == draft.id,
@@ -420,7 +392,7 @@ private fun UgcDraftPanel(
             onSubmit = viewModel::submitDraft,
         )
         state.submissionErrors[draft.id]?.let { message ->
-            Text(message, color = Color(0xFFE57373), fontSize = 14.sp)
+            Text(message, color = WalkError, fontSize = 14.sp)
         }
         draft.shareUrl?.let { shareUrl -> UgcShareButton(draft.title, shareUrl) }
     }
@@ -433,16 +405,12 @@ private fun UgcAuditionControls(
     onToggleAudition: () -> Unit,
     onSetSpeed: (Double) -> Unit,
 ) {
-    OutlinedButton(
+    WalkOutlinedAction(
+        label = if (state.isAuditioning) "停止试听" else "本地试听（虚拟行人）",
         onClick = onToggleAudition,
-        modifier = Modifier.fillMaxWidth().heightIn(min = UGC_ACTION_MIN_HEIGHT),
-    ) {
-        Text(
-            if (state.isAuditioning) "停止试听" else "本地试听（虚拟行人）",
-            color = if (state.isAuditioning) EchoViolet else AuroraCyan,
-            textAlign = TextAlign.Center,
-        )
-    }
+        modifier = Modifier.fillMaxWidth(),
+        accent = if (state.isAuditioning) EchoViolet else AuroraCyan,
+    )
     UgcAuditionSpeeds(state.auditionSpeedMultiplier, onSetSpeed)
     if (state.isAuditioning) {
         LinearProgressIndicator(
@@ -468,16 +436,13 @@ private fun UgcAuditionSpeeds(currentSpeed: Double, onSetSpeed: (Double) -> Unit
         Text("试听倍速", color = TextMuted, fontSize = 12.sp)
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             UGC_AUDITION_SPEEDS.forEach { speed ->
-                FilterChip(
-                    selected = currentSpeed == speed,
-                    onClick = { onSetSpeed(speed) },
-                    label = { Text("${speed.toInt()}×") },
-                    colors = ugcChipColors(),
-                )
+                WalkChoiceChip(label = "${speed.toInt()}×", selected = currentSpeed == speed) {
+                    onSetSpeed(speed)
+                }
             }
         }
     }
@@ -493,12 +458,12 @@ private fun UgcSubmitButton(
     Button(
         onClick = onSubmit,
         enabled = canSubmit,
-        modifier = Modifier.fillMaxWidth().heightIn(min = UGC_ACTION_MIN_HEIGHT),
-        colors = ButtonDefaults.buttonColors(containerColor = AuroraCyan, contentColor = AbyssBlack),
+        modifier = Modifier.fillMaxWidth().heightIn(min = WALK_MIN_TOUCH_TARGET),
+        colors = walkFilledActionColors(),
         shape = WALK_CARD_SHAPE,
     ) {
         if (isSubmitting) {
-            CircularProgressIndicator(color = AbyssBlack, modifier = Modifier.size(20.dp))
+            CircularProgressIndicator(color = LocalContentColor.current, modifier = Modifier.size(20.dp))
         } else {
             Text(
                 if (hasSubmitted) "重新提交" else "提交这首歌",
@@ -513,7 +478,8 @@ private fun UgcSubmitButton(
 private fun UgcShareButton(title: String, shareUrl: String) {
     val context = LocalContext.current
     val label = "把分享链接送给想送的人"
-    OutlinedButton(
+    WalkOutlinedAction(
+        label = label,
         onClick = {
             val intent = Intent(Intent.ACTION_SEND)
                 .setType("text/plain")
@@ -521,15 +487,13 @@ private fun UgcShareButton(title: String, shareUrl: String) {
             context.startActivity(Intent.createChooser(intent, label))
         },
         modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text(label, color = MorningAmber, textAlign = TextAlign.Center)
-    }
+    )
 }
 
 @Composable
 private fun UgcSavedDraftCard(saved: UgcDraft, onOpen: () -> Unit, onDelete: () -> Unit) {
     val submissionStatus = if (saved.submittedObjectKey == null) "未提交" else "已提交"
-    WalkOverlayPanel(spacing = 8.dp) {
+    WalkPanel {
         Text(saved.title, color = TextPrimary, fontSize = 15.sp)
         Text(
             "${saved.template.name} · ${formatDistance(saved.totalDistanceM)} · $submissionStatus",
@@ -537,8 +501,8 @@ private fun UgcSavedDraftCard(saved: UgcDraft, onOpen: () -> Unit, onDelete: () 
             fontSize = 12.sp,
         )
         WalkOverlayCardActions {
-            TextButton(onClick = onOpen) { Text("打开", color = MorningAmber) }
-            TextButton(onClick = onDelete) { Text("删除", color = Color(0xFFE57373)) }
+            WalkTextAction("打开", onOpen, MorningAmber)
+            WalkTextAction("删除", onDelete, WalkError)
         }
     }
 }
@@ -552,23 +516,14 @@ private fun UgcFeedback(state: UGCViewModel.UgcUiState, onDismissError: () -> Un
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 error,
-                color = Color(0xFFE57373),
+                color = WalkError,
                 fontSize = 14.sp,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onDismissError) {
-                Text("知道了", color = MorningAmber)
-            }
+            WalkTextAction("知道了", onDismissError, MorningAmber)
         }
     }
 }
-
-@Composable
-private fun ugcChipColors() = FilterChipDefaults.filterChipColors(
-    selectedContainerColor = MorningAmber,
-    selectedLabelColor = AbyssBlack,
-    labelColor = TextMuted,
-)
 
 @Composable
 private fun StepTitle(step: Int, text: String) {
