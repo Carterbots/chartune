@@ -30,4 +30,13 @@ Qt 6 Quick/QML 桌面空间乐谱工具。当前工作区提供乐谱导入、�
 - 默认关闭 `CTUNE_STUDIO_WITH_MAPLIBRE`，使用内置 `CanvasMapAdapter`；`CTUNE_STUDIO_DEPLOY_QT` 用于 Linux Qt 运行时部署，要求 Qt 6.8+。
 - CMake 中保留可选 QMapLibre 构建入口；该选项不代表默认构建已启用 MapLibre 地图实现。
 
+## 本地构建
+
+在仓库根目录执行以下命令。需要已安装 CMake 3.22+、C++20 编译器和 Qt 6.5+ 的 `Quick`、`QuickControls2` 组件。
+
+```sh
+cmake -S apps/studio-desktop -B /tmp/chartune-studio-build -DCMAKE_BUILD_TYPE=Release
+cmake --build /tmp/chartune-studio-build --parallel
+```
+
 本地配置与发布产物见[构建与发布说明](../../docs/build-and-release.md)。本项目没有独立的 Studio 自动化 UI/E2E 测试目录；核心库测试与服务端测试入口见各自模块说明。构建不等同于测试通过。

@@ -33,4 +33,14 @@ CMake 入口为本目录的 `CMakeLists.txt`，可用选项：
 | `CTUNE_WITH_OBOE` | `OFF` | Android Oboe 设备后端；由 Android 工程按平台设置。 |
 | `CTUNE_BUILD_TESTS` | `OFF` | 原生测试目标。 |
 
-仓库目前包含核心测试源码；外层平台工程对工具链和依赖的配置不同，具体本地构建说明见[构建与发布](../../docs/build-and-release.md)。本文只描述源码结构，不表示当前已执行构建或测试。音频容器/编码支持与包字段能力见[空间乐谱格式](../../docs/ctune-format.md)，不可仅凭产品规划推断解码器能力。
+## 本地构建与测试
+
+在仓库根目录执行。默认启用 miniaudio，首次配置会下载该依赖；设置 `CTUNE_BUILD_TESTS=ON` 会生成核心测试目标。
+
+```sh
+cmake -S core/libctune -B /tmp/chartune-libctune-build -DCTUNE_BUILD_TESTS=ON
+cmake --build /tmp/chartune-libctune-build --parallel
+ctest --test-dir /tmp/chartune-libctune-build --output-on-failure
+```
+
+外层平台工程对工具链和依赖的配置不同。上述命令提供 libctune 的本地构建和测试入口，本次修改未执行这些命令。音频容器/编码支持与包字段能力见[空间乐谱格式](../../docs/ctune-format.md)，不可仅凭产品规划推断解码器能力。

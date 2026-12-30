@@ -40,6 +40,16 @@ Go 服务端模块包含两个独立进程：REST API（`cmd/api`）和 WebSocke
 
 具体环境变量读取、默认值及功能降级行为以 `cmd/api/main.go`、`cmd/sync/main.go`、`internal/storage/storage.go` 和 `internal/weather/weather.go` 为准。不要将真实凭据提交到仓库或放入客户端；API/Sync 的监听地址也不构成生产反向代理与 TLS 配置。
 
+## 本地验证
+
+在 `server/` 目录运行 Go 单元测试：
+
+```sh
+go test ./...
+```
+
+运行服务入口分别使用 `go run ./cmd/api` 和 `go run ./cmd/sync`。启动 API 需要可用的 PostgreSQL/PostGIS、Redis 和 S3 Bucket 配置；Sync 需要 Redis 和 `JWT_SECRET`。
+
 ## 数据库迁移与健康检查
 
 1. `0001_init.sql` 初始化扩展及作品、声音锚点等基础结构。

@@ -6,7 +6,7 @@
 
 ## 本地开发与验证说明
 
-命令随各模块说明维护，避免在仓库总文档重复。请从[模块 README](../README.md#模块入口)进入 Studio、Android、libctune 与 Server 的命令和依赖说明；iOS 接入见[iOS README](../apps/walk-ios/README.md)。本页后续列出 CI 工作流与实际发布产物。
+本地构建和验证命令随各模块说明维护，避免在仓库总文档重复。请从[模块 README](../README.md#模块入口)进入 Studio、Android、libctune 与 Server 的依赖、构建和验证命令；iOS 接入见[iOS README](../apps/walk-ios/README.md)。本页后续列出 CI 工作流与实际发布产物。
 
 本仓库没有已提交 iOS Xcode 工程。构建命令不覆盖端到端设备流程；平台地图、定位/后台音频及真实后端连通性需要在对应运行环境另外核验。服务端集成还需要数据库、Redis、天气与对象存储配置。
 

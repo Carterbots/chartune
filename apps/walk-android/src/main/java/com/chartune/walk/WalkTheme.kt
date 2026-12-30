@@ -49,11 +49,11 @@ internal fun WalkPanel(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .then(modifier)
             .clip(WALK_CARD_SHAPE)
             .background(SlatePanel)
             .border(WALK_BORDER_WIDTH, borderColor, WALK_CARD_SHAPE)
-            .padding(WALK_CARD_PADDING)
-            .then(modifier),
+            .padding(WALK_CARD_PADDING),
         verticalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING),
         horizontalAlignment = horizontalAlignment,
         content = content,

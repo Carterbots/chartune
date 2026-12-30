@@ -36,6 +36,16 @@ Kotlin 源码统一位于 [`src/main/java/com/chartune/walk/`](src/main/java/com
 
 默认后端地址为 `.example` 占位值，无法作为现成服务使用。不要把真实令牌或服务端密钥写进源码。构建流程及 Actions 变量见[构建与发布说明](../../docs/build-and-release.md)。运行时的身份信息与服务端权限规则见[服务端说明](../../server/README.md)。
 
+## 本地构建
+
+仓库未提交 Gradle Wrapper。安装 JDK 17、Gradle 8.10.2、Android SDK 35、NDK 27.0.12077973 和 CMake 3.22.1 后，从仓库根目录构建 Debug APK：
+
+```sh
+gradle -p apps/walk-android assembleDebug
+```
+
+可通过 `-Pchartune.apiBaseUrl=...`、`-Pchartune.syncWsUrl=...` 和 `-Pchartune.amapApiKey=...` 覆盖默认 Gradle 属性。
+
 ## 联调边界
 
 - **作品播放**：附近目录与本地离线作品合并展示，包下载后由共享引擎检查和加载。离线资源位于应用私有目录；不要向引擎传网络 URL。
