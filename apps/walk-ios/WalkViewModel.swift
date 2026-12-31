@@ -42,6 +42,8 @@ final class WalkViewModel: ObservableObject {
     @Published private(set) var elapsedSeconds: TimeInterval = 0
     @Published private(set) var walkedDistanceM: Double = 0
     @Published private(set) var hasArrived = false
+    @Published private(set) var routeGuidanceEnabled = false
+    @Published private(set) var isOffRoute = false
     @Published private(set) var history = WalkHistoryStore.Snapshot()
     @Published private(set) var isDeletingHistoryRecord = false
     @Published private(set) var failedHistoryDeletionID: UUID?
@@ -79,6 +81,8 @@ final class WalkViewModel: ObservableObject {
     private var playbackTask: Task<Void, Never>?
     private let walkClock = ContinuousClock()
     private var walkStartedAt: ContinuousClock.Instant?
+    private static let guidanceMaxAge: Duration = .seconds(10)
+    private var lastGuidanceFix: ContinuousClock.Instant?
     private var arrival: WalkArrival?
     private var walkStartedAtUtc = Date()
     private let historyStore = WalkHistoryStore.shared
@@ -118,6 +122,17 @@ final class WalkViewModel: ObservableObject {
     /// mainland China, MapLibre/OSM (WGS-84) elsewhere. Business
     /// code passes WGS-84 in and out; conversion stays in the adapter.
     func currentMapAdapter() -> any MapAdapter { mapAdapter }
+
+    var canEnableRouteGuidance: Bool {
+        guard let scene = selectedScene, scene.navigationStart != nil,
+              case .available(_)? = scene.offlineRoute else { return false }
+        return true
+    }
+
+    func setRouteGuidanceEnabled(_ enabled: Bool) {
+        guard phase == .preparing, !isPreparingPackage else { return }
+        routeGuidanceEnabled = enabled && canEnableRouteGuidance
+    }
 
     var preparationFix: LocationSample? {
         guard phase == .preparing, locationManager.purpose == .preparation,
@@ -208,6 +223,7 @@ final class WalkViewModel: ObservableObject {
             scene.navigationStart = preview.start
             scene.offlineRoute = preview.route
         }
+        routeGuidanceEnabled = false
         selectedScene = scene
         mapAdapter = MapAdapterFactory.make(for: scene.startNode?.coordinate)
         phase = .preparing
@@ -374,6 +390,8 @@ final class WalkViewModel: ObservableObject {
                 else { return }
                 self.downloadedScenes[ready.id] = ready
                 self.selectedScene = ready
+                // A revalidated or updated package may no longer have a fixed route.
+                if !self.canEnableRouteGuidance { self.routeGuidanceEnabled = false }
                 self.mapAdapter = MapAdapterFactory.make(for: ready.startNode?.coordinate)
                 self.publishCatalogue()
                 if startsWalk {
@@ -405,6 +423,8 @@ final class WalkViewModel: ObservableObject {
         walkedDistanceM = 0
         elapsedSeconds = 0
         hasArrived = false
+        isOffRoute = false
+        lastGuidanceFix = nil
         let startedAt = walkClock.now
         walkStartedAt = startedAt
         walkStartedAtUtc = Date()
@@ -448,6 +468,9 @@ final class WalkViewModel: ObservableObject {
     private func didPauseWalk() {
         guard phase == .walking else { return }
         appendControlEvent(CTUNE_BOUNCE_EVENT_PAUSE)
+        // ctune_pause already cleared the detector (manual and system pauses).
+        isOffRoute = false
+        lastGuidanceFix = nil
         phase = .paused
         locationManager.stop()
         userCoordinate = nil
@@ -465,6 +488,8 @@ final class WalkViewModel: ObservableObject {
             appendControlEvent(CTUNE_BOUNCE_EVENT_RESUME)
             let now = walkClock.now
             resumedAt = now
+            isOffRoute = false
+            lastGuidanceFix = nil
             arrival?.resume(at: now)
             echoController.resumeForWalk()
             syncClient.resumePeerDelivery()
@@ -513,6 +538,8 @@ final class WalkViewModel: ObservableObject {
     private func stopWalk(releaseEngine: Bool) {
         arrival = nil
         resumedAt = nil
+        clearRouteGuidance()
+        routeGuidanceEnabled = false
         echoController.cancelRecording()
         engine?.stop()
         echoController.endWalk()
@@ -565,7 +592,39 @@ final class WalkViewModel: ObservableObject {
         // Only live walking fixes count. Initial and weather snapshots feed audio only.
         if !hasArrived, arrival?.onFix(sample, now: walkClock.now) == true {
             hasArrived = true
+            clearRouteGuidance()
+        } else if routeGuidanceEnabled, !hasArrived {
+            submitRouteGuidance(sample)
         }
+    }
+
+    private func submitRouteGuidance(_ sample: LocationSample) {
+        guard locationManager.purpose == .walking, locationManager.isAuthorized,
+              let engine, let walkStartedAt, let fixInstant = sample.fixInstant,
+              fixInstant > walkStartedAt, isFreshGuidanceFix(fixInstant) else { return }
+        if let lastGuidanceFix, fixInstant <= lastGuidanceFix { return }
+        // Capture time, including paused time; never use UTC or callback time.
+        let duration = walkStartedAt.duration(to: fixInstant).components
+        let elapsedMs = duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000
+        lastGuidanceFix = fixInstant
+        let status = engine.updateRouteGuidance(
+            coordinate: sample.coordinate, elapsedMs: elapsedMs,
+            accuracyM: Float(sample.horizontalAccuracyM), speedMps: sample.speedMps,
+            courseDeg: sample.guidanceCourseDeg)
+        // A persistent state, not an instruction to play another cue. Both
+        // unknown (-1) and on-route (0) remove a previous warning.
+        if isOffRoute != (status == 1) { isOffRoute = status == 1 }
+    }
+
+    private func clearRouteGuidance() {
+        if lastGuidanceFix != nil { engine?.clearRouteGuidance() }
+        isOffRoute = false
+        lastGuidanceFix = nil
+    }
+
+    private func isFreshGuidanceFix(_ instant: ContinuousClock.Instant) -> Bool {
+        let age = instant.duration(to: walkClock.now)
+        return age >= .zero && age <= Self.guidanceMaxAge
     }
 
     // A throttled fix or weather refresh can outlive the pause. Compare
@@ -722,6 +781,10 @@ final class WalkViewModel: ObservableObject {
                 }
                 if self.phase == .walking || self.phase == .paused {
                     self.elapsedSeconds = self.walkElapsedSeconds()
+                    if let fix = self.lastGuidanceFix,
+                       !self.locationManager.isAuthorized || !self.isFreshGuidanceFix(fix) {
+                        self.clearRouteGuidance()
+                    }
                 }
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }

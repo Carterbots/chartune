@@ -337,6 +337,7 @@ private struct PreparationView: View {
                 preparationMap
                 routeSummary
                 startDirections
+                routeGuidanceControl
                 nodeList
                 safetyNotice
                 offlinePackageControls
@@ -556,6 +557,28 @@ private struct PreparationView: View {
         .modifier(WalkPanel())
     }
 
+    private var routeGuidanceControl: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Toggle("偏航听觉提示", isOn: Binding(
+                get: { viewModel.routeGuidanceEnabled },
+                set: { viewModel.setRouteGuidanceEnabled($0) }
+            ))
+            .font(.headline)
+            .foregroundStyle(Color.textPrimary)
+            .tint(Color.auroraTeal)
+            .disabled(!viewModel.canEnableRouteGuidance || viewModel.isPreparingPackage)
+            if !viewModel.canEnableRouteGuidance {
+                Text("需先确认固定起点和可用的离线路线图。")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.textMuted)
+            }
+            Text("走上路线后，持续偏离时会响起提示音。左右声道表示乐谱路线的大致方位，方向不明时居中。直连线不一定是道路，请勿按提示音直接转向。")
+                .font(.footnote)
+                .foregroundStyle(Color.textMuted)
+        }
+        .modifier(WalkPanel())
+    }
+
     private var safetyNotice: some View {
         Label("建议开启耳机通透模式。出发后请收起手机，把眼睛留给风景。",
               systemImage: "ear.and.waveform")
@@ -633,6 +656,12 @@ private struct WalkingView: View {
                 }
                 .multilineTextAlignment(.center)
                 statsGrid
+                if viewModel.phase == .walking && viewModel.isOffRoute && !viewModel.hasArrived {
+                    Label("已偏离乐谱路线，请先留意周围路况。", systemImage: "ear.and.waveform")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.dawnAmber)
+                        .multilineTextAlignment(.center)
+                }
                 if viewModel.hasArrived {
                     Text("已到达终点，可继续聆听，准备好后点「结束」。")
                         .font(.footnote)

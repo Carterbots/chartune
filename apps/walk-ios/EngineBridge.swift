@@ -189,6 +189,25 @@ final class EngineBridge: @unchecked Sendable {
         _ = submit(.environment(environment))
     }
 
+    /// Route guidance is deliberately outside WalkInput and the bounce log.
+    /// Only fresh live walking fixes call this control-thread API.
+    func updateRouteGuidance(coordinate: GeoCoordinate, elapsedMs: Int64,
+                             accuracyM: Float, speedMps: Float,
+                             courseDeg: Float) -> Int32 {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let engine, isRunning, !isBouncing else { return -1 }
+        return ctune_update_route_guidance(engine, coordinate.lat, coordinate.lng,
+                                           elapsedMs, accuracyM, speedMps, courseDeg)
+    }
+
+    func clearRouteGuidance() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let engine, !isBouncing else { return }
+        ctune_clear_route_guidance(engine)
+    }
+
     /// Return the exact input submitted to C, not a speculative event for a
     /// skipped control call. The walk owns the clock and the ordered log.
     func submit(_ input: WalkInput) -> ctune_bounce_event_t? {

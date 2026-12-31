@@ -12,6 +12,8 @@ struct LocationSample: Equatable {
     var headingDeg: Float
     // Heading can be a compass reading; only course describes ground travel.
     var courseDeg: Float
+    /// Require a measured course uncertainty before lateralizing a live cue.
+    var guidanceCourseDeg: Float
     var horizontalAccuracyM: Double
     /// Estimated capture time before throttling. Future-dated fixes cannot prove arrival.
     var fixInstant: ContinuousClock.Instant?
@@ -188,6 +190,8 @@ extension LocationManager: CLLocationManagerDelegate {
             speedMps: location.speed.isFinite && location.speed >= 0 ? Float(location.speed) : -1,
             headingDeg: Float(heading),
             courseDeg: hasCourse ? Float(location.course) : -1,
+            guidanceCourseDeg: hasCourse && (0...25).contains(location.courseAccuracy)
+                ? Float(location.course) : -1,
             horizontalAccuracyM: location.horizontalAccuracy,
             fixInstant: capturedAt)
         emitPendingIfDue()
