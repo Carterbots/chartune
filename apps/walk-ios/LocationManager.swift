@@ -10,6 +10,8 @@ struct LocationSample: Equatable {
     var timestampUtcMs: Int64
     var speedMps: Float
     var headingDeg: Float
+    // Heading can be a compass reading; only course describes ground travel.
+    var courseDeg: Float
     var horizontalAccuracyM: Double
     /// Estimated capture time before throttling. Future-dated fixes cannot prove arrival.
     var fixInstant: ContinuousClock.Instant?
@@ -128,6 +130,7 @@ extension LocationManager: CLLocationManagerDelegate {
     func locationManager(_ manager: CLLocationManager,
                          didUpdateLocations locations: [CLLocation]) {
         guard isTracking, let location = locations.last,
+              CLLocationCoordinate2DIsValid(location.coordinate),
               location.horizontalAccuracy >= 0,
               location.horizontalAccuracy <= 65
         else { return }
@@ -137,7 +140,8 @@ extension LocationManager: CLLocationManagerDelegate {
         if let latestFixTimestamp, location.timestamp == latestFixTimestamp { return }
         latestFixTimestamp = location.timestamp
         let heading: Double
-        if location.course >= 0 {
+        let hasCourse = (0...360).contains(location.course)
+        if hasCourse {
             heading = location.course
         } else if let compass = manager.heading, compass.trueHeading >= 0 {
             heading = compass.trueHeading
@@ -152,6 +156,7 @@ extension LocationManager: CLLocationManagerDelegate {
             // Core Location reports a negative value when speed is unavailable.
             speedMps: location.speed.isFinite && location.speed >= 0 ? Float(location.speed) : -1,
             headingDeg: Float(heading),
+            courseDeg: hasCourse ? Float(location.course) : -1,
             horizontalAccuracyM: location.horizontalAccuracy,
             fixInstant: age >= 0 ? receivedAt.advanced(by: .seconds(-age)) : nil)
         emitPendingIfDue()

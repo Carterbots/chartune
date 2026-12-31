@@ -386,15 +386,16 @@ final class WalkViewModel: ObservableObject {
         bounceLogIsFull = false
         peerHasEngineState = false
         bounceExport = .idle
-        lastWalkCoordinate = userCoordinate
+        lastWalkCoordinate = nil
         resumedAt = nil
-        if let sample = locationManager.lastSample {
+        if let sample = locationManager.lastSample, isCurrentFix(sample) {
+            lastWalkCoordinate = sample.coordinate
             pushEnvironment(sample: sample, atStart: true)
-        } else if let coordinate = userCoordinate ?? scene.startNode?.coordinate {
+        } else if let coordinate = scene.startNode?.coordinate {
             pushEnvironment(EngineBridge.environmentState(
                 coordinate: coordinate,
                 timestampUtcMs: Int64(Date().timeIntervalSince1970 * 1_000),
-                weather: weather), atStart: true)
+                weather: weather, speedMps: -1, headingDeg: -1), atStart: true)
         }
         phase = .walking
         if !scene.isLocalImport {
@@ -534,15 +535,15 @@ final class WalkViewModel: ObservableObject {
     // A throttled fix or weather refresh can outlive the pause. Compare
     // capture time, not the time the main actor received the callback.
     private func isCurrentFix(_ sample: LocationSample) -> Bool {
-        guard let resumedAt else { return true }
-        guard let instant = sample.fixInstant else { return false }
-        return instant > resumedAt
+        guard let instant = sample.fixInstant,
+              instant.duration(to: walkClock.now) <= .seconds(15) else { return false }
+        return resumedAt.map { instant > $0 } ?? true
     }
 
     private func pushEnvironment(sample: LocationSample, atStart: Bool = false) {
         pushEnvironment(EngineBridge.environmentState(
             coordinate: sample.coordinate, timestampUtcMs: sample.timestampUtcMs,
-            weather: weather, speedMps: sample.speedMps, headingDeg: sample.headingDeg),
+            weather: weather, speedMps: sample.speedMps, headingDeg: sample.courseDeg),
             atStart: atStart)
     }
 
