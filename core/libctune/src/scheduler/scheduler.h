@@ -36,6 +36,7 @@ namespace ctune {
  */
 class Scheduler {
 public:
+    static constexpr size_t kInputCapacity = 64;
     Scheduler(int32_t sample_rate, int32_t channels);
 
     /* Parse score.json and decode every referenced stem from
@@ -158,8 +159,8 @@ private:
     bool scene_loaded_ = false;
     std::unordered_map<std::string, StemChannel> stems_;
 
-    SpscRingBuffer<EnvMessage, 64> env_queue_;
-    SpscRingBuffer<PeerMessage, 64> peer_queue_;
+    SpscRingBuffer<EnvMessage, kInputCapacity> env_queue_;
+    SpscRingBuffer<PeerMessage, kInputCapacity> peer_queue_;
     std::atomic<uint32_t> peer_generation_{0};
     uint32_t rendered_peer_generation_ = 0;
 
@@ -178,6 +179,9 @@ private:
     std::vector<RouteSpan> route_spans_;
     const SceneEdge* matched_edge_ = nullptr;
     double route_progress_m_ = 0.0;
+    // Only valid while evaluating the newest fix, never for peer-only updates.
+    double previous_progress_m_ = 0.0;
+    bool can_interpolate_progress_ = false;
     double direction_anchor_m_ = 0.0;
     int route_direction_ = 0;
     int64_t sample_position_ = 0;

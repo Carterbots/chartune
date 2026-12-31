@@ -178,6 +178,7 @@ int32_t Scheduler::resetPlayback() {
     bridge_position_ = 0;
     nearest_node_ = nullptr;
     matched_edge_ = nullptr;
+    can_interpolate_progress_ = false;
     route_progress_m_ = direction_anchor_m_ = 0.0;
     route_direction_ = 0;
     has_env_ = false;
@@ -493,6 +494,7 @@ void Scheduler::matchRoute(const ctune_env_state_t& state) {
     double best_score = std::numeric_limits<double>::infinity();
     double best_progress = 0.0;
     int heading_direction = 0;
+    double best_distance_scale = 1.0;
     const bool heading_valid = state.speed_mps > 0.5f &&
                                state.heading_deg >= 0.0f && state.heading_deg <= 360.0f;
     const double course = heading_valid ? state.heading_deg * kPi / 180.0 : 0.0;
@@ -518,6 +520,7 @@ void Scheduler::matchRoute(const ctune_env_state_t& state) {
             best = &edge;
             best_score = score;
             best_progress = (span.start_m + t * span.length_m) * span.distance_scale;
+            best_distance_scale = span.distance_scale;
             heading_direction = alignment > 0.5 ? 1 : alignment < -0.5 ? -1 : 0;
         }
     }
@@ -530,6 +533,18 @@ void Scheduler::matchRoute(const ctune_env_state_t& state) {
     } else if (heading_direction != 0) {
         route_direction_ = heading_direction;
     }
+    // Infer a missed interval only on a continuous edge. Compare physical
+    // distance (not the author's scaled progress) to reject GPS jumps.
+    previous_progress_m_ = route_progress_m_;
+    if (best && best == matched_edge_ && has_env_ && env_.timestamp_utc_ms > 0 &&
+        state.timestamp_utc_ms > env_.timestamp_utc_ms && best_distance_scale > 0.0) {
+        const auto delta_ms = state.timestamp_utc_ms - env_.timestamp_utc_ms;
+        const double limit_m = 10.0 + 6.0 * (delta_ms / 1000.0);
+        can_interpolate_progress_ = delta_ms <= 15000 &&
+            std::abs(best_progress - previous_progress_m_) / best_distance_scale <= limit_m &&
+            geo::haversineMeters(env_.lat_wgs84, env_.lng_wgs84,
+                                 state.lat_wgs84, state.lng_wgs84) <= limit_m;
+    }
     matched_edge_ = best;
     route_progress_m_ = best_progress;
 }
@@ -538,14 +553,25 @@ bool Scheduler::matchesConditions(const SceneTrigger& trigger) const {
     if (trigger.requires_edge && (!matched_edge_ ||
         trigger.edge_from != matched_edge_->from || trigger.edge_to != matched_edge_->to))
         return false;
-    if (trigger.has_progress_range && (!matched_edge_ || trigger.progress_min_m < 0.0 ||
-        route_progress_m_ < trigger.progress_min_m || route_progress_m_ > trigger.progress_max_m))
-        return false;
+    int direction = route_direction_;
+    if (trigger.has_progress_range) {
+        const double lo = trigger.progress_min_m, hi = trigger.progress_max_m;
+        if (!matched_edge_ || !std::isfinite(lo) || !std::isfinite(hi) || lo < 0.0 || lo > hi)
+            return false;
+        if (route_progress_m_ < lo || route_progress_m_ > hi) {
+            // Both samples must be strictly outside on opposite sides. Leaving
+            // a range after firing inside it must not count as a second visit.
+            if (!can_interpolate_progress_ || trigger.type != "route_progress" ||
+                trigger.stationary_ms != 0) return false;
+            if (previous_progress_m_ < lo && route_progress_m_ > hi) direction = 1;
+            else if (previous_progress_m_ > hi && route_progress_m_ < lo) direction = -1;
+            else return false;
+        }
+    }
     if (!trigger.direction.empty() && trigger.direction != "any" &&
-        (!matched_edge_ || !((trigger.direction == "forward" && route_direction_ > 0) ||
-          (trigger.direction == "reverse" && route_direction_ < 0))))
+        (!matched_edge_ || !((trigger.direction == "forward" && direction > 0) ||
+          (trigger.direction == "reverse" && direction < 0))))
         return false;
-    if (trigger.direction == "invalid") return false;
     if (!trigger.weather.empty()) {
         constexpr std::string_view names[] = {"unknown", "clear", "cloudy", "overcast",
                                               "rain", "snow", "fog", "thunderstorm"};
@@ -560,6 +586,7 @@ bool Scheduler::matchesConditions(const SceneTrigger& trigger) const {
     if (trigger.has_speed_range &&
         (!std::isfinite(env_.speed_mps) || !std::isfinite(trigger.speed_min_mps) ||
          !std::isfinite(trigger.speed_max_mps) || trigger.speed_min_mps < 0.0 ||
+         trigger.speed_min_mps > trigger.speed_max_mps ||
          env_.speed_mps < trigger.speed_min_mps || env_.speed_mps > trigger.speed_max_mps))
         return false;
     if (trigger.stationary_ms < 0) return false;
@@ -587,6 +614,7 @@ void Scheduler::applyEnvironment(const ctune_env_state_t& state, bool evaluate_p
     published_sun_phase_.store(static_cast<int32_t>(sun.phase),
                                std::memory_order_relaxed);
     evaluateTriggers(evaluate_peer);
+    can_interpolate_progress_ = false;
 }
 
 void Scheduler::evaluateTriggers(bool evaluate_peer) {
@@ -634,20 +662,18 @@ void Scheduler::evaluateTriggers(bool evaluate_peer) {
             return now - state.stationary_since_ms >= trigger.stationary_ms;
         };
         if (trigger.type == "route_progress" && trigger.has_progress_range) {
-            // Fire once per visit to the range. Direction or weather changes
-            // alone do not rearm it until the walker leaves the margin.
             const double margin = std::max(0.0, trigger.hysteresis_m);
-            if (state.fired && (state.edge != matched_edge_ ||
-                route_progress_m_ < trigger.progress_min_m - margin ||
-                route_progress_m_ > trigger.progress_max_m + margin)) {
-                state.fired = false;
-            }
+            if (state.edge != matched_edge_) state.fired = false;
             const bool ready = dwellReady(allowed, matched_edge_);
             if (!state.fired && ready) {
                 state.fired = true;
                 state.edge = matched_edge_;
                 runActions(trigger.actions);
             }
+            // Rearm after evaluation: crossing the far margin ends this visit,
+            // including when the entire visit lay between consecutive fixes.
+            if (route_progress_m_ < trigger.progress_min_m - margin ||
+                route_progress_m_ > trigger.progress_max_m + margin) state.fired = false;
         } else if (trigger.type == "zone_enter" || trigger.type == "zone_exit") {
             const SceneNode* node = scene_.findNode(trigger.target_node);
             if (!node) continue;
@@ -707,7 +733,7 @@ void Scheduler::render(float* interleaved_out, uint32_t frames) {
     PeerMessage peer_message;
     PeerMessage latest_peer{};
     bool received_peer = false;
-    while (peer_queue_.pop(peer_message)) {
+    for (size_t i = 0; i < kInputCapacity && peer_queue_.pop(peer_message); ++i) {
         latest_peer = peer_message;
         received_peer = true;
     }
@@ -725,12 +751,12 @@ void Scheduler::render(float* interleaved_out, uint32_t frames) {
         peer_changed = true;
     }
     EnvMessage env_message;
-    // Evaluate every queued sample: intermediate movement or a zone exit
-    // must reset dwell. Pair the latest peer report only with the latest fix.
+    // Bound callback work even while a producer is concurrently refilling
+    // the queue. Pair peer state with the final fix in this batch only.
     if (env_queue_.pop(env_message)) {
-        for (;;) {
+        for (size_t count = 1; ; ++count) {
             EnvMessage next;
-            const bool has_next = env_queue_.pop(next);
+            const bool has_next = count < kInputCapacity && env_queue_.pop(next);
             if (!route_spans_.empty()) matchRoute(env_message.state);
             applyEnvironment(env_message.state, !has_next);
             if (!has_next) break;

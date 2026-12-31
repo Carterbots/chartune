@@ -10,7 +10,8 @@
 - 分轨、变奏池和过渡片段路径相对于 `audio/`，可带 `audio/` 前缀。使用 WGS-84 坐标和显式 `lat`、`lng` 字段，距离单位为米。
 - 有变奏池的乐段以进入该乐段的时刻为起点，每 `bars` 小节重选一次。`random_variation` 使用可重放的伪随机序列，同一乐段连续循环时避免重复上一条池条目；普通池按声明顺序轮换。`play_once_then_outro` 播放一个主体周期，只有存在唯一有效 transition 后继时才自动进入后继；`pickup_beats`、`tail_ms` 和 transition 的 `bridge_clip` 分别控制弱起、尾音释放和过渡填充。
 - `conditions` 中的条件同时成立才会触发。`sun_phase` 支持 `night`、`dawn`、`day`、`dusk` 和 `any`；`speed_mps` 是含端点的 `[最小, 最大]` 地面速度范围。
-- `zone_enter` 和 `route_progress` 可设 `stationary_ms`（整数毫秒，0 表示关闭）及 `stationary_speed_mps`（默认 0.5）。驻足需要在范围内持续收到满足条件的低速样本；离开范围、速度超限、时间倒退或样本间隔超过 15 秒会重新计时。Studio 可在目标位置把模拟步速设为 0 并继续模拟。
+- `zone_enter` 和 `route_progress` 可设 `stationary_ms`（整数毫秒，0 表示关闭）及 `stationary_speed_mps`（默认 0.5）。驻足需要在范围内持续收到满足条件的低速样本；离开范围、速度超限、时间倒退或样本间隔超过 6 秒会重新计时。Studio 可在目标位置把模拟步速设为 0 并继续模拟。
+- 未要求驻足的 `route_progress` 可在相邻定位完整跨过 `progress_m` 区间时补触发。两次定位必须匹配同一条边，时间递增且间隔不超过 15 秒，沿线实际距离和直线位移都不能超过 10 米加每秒 6 米的容差。方向取跨越方向，其他条件按后一条样本判定。
 - 下文的加密方案、其他编码格式和离线地图等内容属于产品设计。乐谱 JSON 用于展示协议结构，包含示意路线和资源名。
 
 ## 3. 核心概念与 .ctune 空间乐谱协议规范

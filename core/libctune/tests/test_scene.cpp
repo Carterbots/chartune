@@ -69,6 +69,48 @@ void checkStationaryZoneTrigger() {
     ctune_destroy(engine);
 }
 
+void checkRouteProgressCrossing() {
+    constexpr const char* score = R"({
+      "meta":{"bpm":120,"time_signature":[1,4]},
+      "route_graph":{"nodes":[{"id":"a","lat":0,"lng":0},
+        {"id":"b","lat":0,"lng":0.002}],
+        "edges":[{"from":"a","to":"b","distance_m":200}]},
+      "music_graph":{"initial_segment":"before","segments":{"before":{},"after":{}},
+        "transitions":[{"from":"before","to":"after","quantize":"immediate"}]},
+      "triggers":[{"id":"cross","type":"route_progress",
+        "conditions":{"edge":{"from":"a","to":"b"},"progress_m":[99,101],
+                      "direction":"forward"},
+        "actions":[{"cmd":"goto_segment","segment":"after"}]}]})";
+    auto* engine = ctune_create(48000, 1);
+    CHECK(engine != nullptr);
+    if (!engine) return;
+    CHECK(ctune_load_scene_json(engine, score, "") == CTUNE_OK);
+    ctune_env_state_t fix{};
+    fix.weather_code = CTUNE_WEATHER_CLEAR;
+    fix.speed_mps = 1.0f;
+    fix.heading_deg = 90.0f;
+    fix.timestamp_utc_ms = 1710000000000LL;
+    auto step = [&](double lng) {
+        fix.lng_wgs84 = lng;
+        fix.timestamp_utc_ms += 1000;
+        ctune_update_environment(engine, &fix);
+        float sample = 0.0f;
+        ctune_render(engine, &sample, 1);
+        ctune_playback_state_t playback{};
+        ctune_get_playback_state(engine, &playback);
+        return std::string(playback.segment_id);
+    };
+    CHECK(step(0.0) == "before");
+    CHECK(step(0.002) == "before"); // Implausible 222 m jump in one second.
+    CHECK(step(0.00102) == "before");
+    CHECK(step(0.00098) == "before"); // Reverse crossing.
+    fix.timestamp_utc_ms += 15000;
+    CHECK(step(0.00102) == "before"); // Stale pair.
+    CHECK(step(0.00098) == "before");
+    CHECK(step(0.00102) == "after"); // Valid crossing from 98 m to 102 m.
+    ctune_destroy(engine);
+}
+
 void checkRouteAndOutro() {
     constexpr const char* score = R"({
         "meta":{"bpm":120,"time_signature":[1,4]},
@@ -135,6 +177,7 @@ void checkRouteAndOutro() {
 void run_scene_tests() {
     checkEnvironmentConditionParsing();
     checkStationaryZoneTrigger();
+    checkRouteProgressCrossing();
     checkRouteAndOutro();
     const std::string json = R"({
       "schema_version": "1.0.0",
