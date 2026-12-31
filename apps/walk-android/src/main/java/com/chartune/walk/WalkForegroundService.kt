@@ -20,12 +20,18 @@ import androidx.core.content.ContextCompat
  * the foreground state and its notification.
  */
 class WalkForegroundService : Service() {
+    private var sceneTitle = "chartune 径音"
+    private var walkPaused = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val title = intent?.getStringExtra(EXTRA_TITLE) ?: "chartune 径音"
-        val notification = buildNotification(title)
+        intent?.getStringExtra(EXTRA_TITLE)?.let { sceneTitle = it }
+        when (intent?.action) {
+            ACTION_PAUSE -> walkPaused = true
+            ACTION_RESUME -> walkPaused = false
+        }
+        val notification = buildNotification(sceneTitle, walkPaused)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
@@ -39,7 +45,7 @@ class WalkForegroundService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun buildNotification(title: String): Notification {
+    private fun buildNotification(title: String, paused: Boolean): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         if (manager.getNotificationChannel(CHANNEL_ID) == null) {
             manager.createNotificationChannel(
@@ -54,14 +60,25 @@ class WalkForegroundService : Service() {
         }
         val openApp = PendingIntent.getActivity(
             this,
-            0,
+            REQUEST_OPEN,
             Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val toggleAction = if (paused) ACTION_RESUME else ACTION_PAUSE
+        val toggleLabel = if (paused) "继续行走" else "暂停行走"
+        val toggleIntent = PendingIntent.getActivity(
+            this,
+            REQUEST_TOGGLE,
+            Intent(this, MainActivity::class.java)
+                .setAction(ACTION_NOTIFICATION_CONTROL)
+                .putExtra(EXTRA_WALK_ACTION, toggleAction),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_map)
             .setContentTitle(title)
-            .setContentText("请收起手机，把眼睛留给风景")
+            .setContentText(if (paused) "行走已暂停 · 计时继续，导出保留静音" else "请收起手机，把眼睛留给风景")
+            .addAction(0, toggleLabel, toggleIntent)
             .setOngoing(true)
             .setContentIntent(openApp)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
@@ -72,10 +89,23 @@ class WalkForegroundService : Service() {
         private const val CHANNEL_ID = "chartune_walk"
         private const val NOTIFICATION_ID = 1001
         private const val EXTRA_TITLE = "extra_title"
+        private const val REQUEST_OPEN = 0
+        private const val REQUEST_TOGGLE = 1
+        const val ACTION_NOTIFICATION_CONTROL = "com.chartune.walk.NOTIFICATION_CONTROL"
+        const val EXTRA_WALK_ACTION = "walk_action"
+        const val ACTION_PAUSE = "com.chartune.walk.PAUSE"
+        const val ACTION_RESUME = "com.chartune.walk.RESUME"
 
         fun start(context: Context, sceneTitle: String) {
             val intent = Intent(context, WalkForegroundService::class.java)
                 .putExtra(EXTRA_TITLE, sceneTitle)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun setPaused(context: Context, sceneTitle: String, paused: Boolean) {
+            val intent = Intent(context, WalkForegroundService::class.java)
+                .putExtra(EXTRA_TITLE, sceneTitle)
+                .setAction(if (paused) ACTION_PAUSE else ACTION_RESUME)
             ContextCompat.startForegroundService(context, intent)
         }
 

@@ -436,6 +436,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         syncClient.setPeerDeliveryPaused(true)
         loggedPeer = null // ctune_pause already cleared the peer.
         locationTracker.stop()
+        WalkForegroundService.setPaused(appContext, state.selectedScene?.title ?: "chartune 径音", true)
         lastFix = null
         lastWeatherPoint = null // Refetch on the first fresh fix.
         weatherRequestId++
@@ -463,6 +464,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         recordBounceEvent(now - started, WalkBounceEvent.Resume)
         resumedAtElapsedMs = now
         syncClient.setPeerDeliveryPaused(false)
+        WalkForegroundService.setPaused(appContext, _uiState.value.selectedScene?.title ?: "chartune 径音", false)
         walkArrival?.resetAfterPause()
         echoController.setWalkPaused(false)
         _uiState.update { it.copy(walkPaused = false, errorMessage = null) }
