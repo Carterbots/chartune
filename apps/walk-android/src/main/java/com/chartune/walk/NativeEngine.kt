@@ -79,6 +79,27 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
         if (isAlive) nativeStop(handle)
     }
 
+    /** Keep the stop and snapshot under the same monitor as bounceToWav. */
+    @Synchronized
+    fun stopAndReadTriggerHistory(): WalkTriggerHistory? {
+        if (!isAlive) return null
+        nativeStop(handle)
+        val values = nativeGetTriggerHistory(handle) ?: return null
+        if (values.isEmpty() || values.size % 3 != 1) return null
+        val total = values[0]
+        val count = (values.size - 1) / 3
+        if (total < 0L || count != minOf(total, WalkTriggerHistory.CAPACITY.toLong()).toInt()) return null
+        val events = ArrayList<WalkTriggerEvent>(count)
+        for (index in 0 until count) {
+            val offset = 1 + index * 3
+            val kind = values[offset + 1]
+            val flags = values[offset + 2]
+            if (kind !in 1L..4L || flags !in 1L..63L) return null
+            events.add(WalkTriggerEvent(values[offset], kind.toInt(), flags.toInt()))
+        }
+        return WalkTriggerHistory.checked(total, events)
+    }
+
     /** ctune_render into interleaved float PCM. Only for hosts driving
      * their own audio callback; not while [start] is running. */
     @Synchronized
@@ -189,6 +210,7 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
     private external fun nativeStart(handle: Long): Int
     private external fun nativePause(handle: Long)
     private external fun nativeStop(handle: Long)
+    private external fun nativeGetTriggerHistory(handle: Long): LongArray?
     private external fun nativeRender(
         handle: Long,
         interleavedOut: FloatArray,

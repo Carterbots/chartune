@@ -65,6 +65,7 @@ data class WalkUiState(
     val arrivalStatus: WalkArrivalStatus = WalkArrivalStatus.UNKNOWN_ENDPOINT,
     val finishResult: WalkFinishResult? = null,
     val finishedWalkId: String? = null,
+    val finishedTriggerHistory: WalkTriggerHistory? = null,
     val walkPaused: Boolean = false,
     val routeGuidanceEnabled: Boolean = false,
     val isOffRoute: Boolean = false,
@@ -339,7 +340,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(screen = WalkScreen.DISCOVER, selectedScene = null, finishedWalkId = null,
                 routeGuidanceEnabled = false, isOffRoute = false,
-                finishedLocation = null,
+                finishedLocation = null, finishedTriggerHistory = null,
                 failedHistoryDeleteId = null,
                 arrivalStatus = WalkArrivalStatus.UNKNOWN_ENDPOINT, finishResult = null,
                 preparing = false, updateAvailable = false, errorMessage = null)
@@ -441,6 +442,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(screen = WalkScreen.WALKING, selectedScene = ready, playback = null,
                             location = null, preparationFix = null, finishedLocation = null,
+                            finishedTriggerHistory = null,
                             headingDeg = 0f, speedMps = -1f,
                             walkStartedAtUtcMs = startedUtcMs,
                             walkFinishedAtUtcMs = 0L, walkDurationMs = 0L, walkedDistanceM = 0.0,
@@ -576,7 +578,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         // The Echo fade may finish after this method returns. Restore the
         // engine synchronously while the walk log is still open.
         setWalkMasterGain(1.0f)
-        stopPlayback(closeEngine = false)
+        val triggerHistory = stopPlayback(closeEngine = false)
         locationTracker.stop()
         lastFix = null
         lastWeatherPoint = null
@@ -593,13 +595,14 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             result = result,
             eventCount = walkEventCount,
             replayEventCount = replayEventCount,
+            triggerHistory = triggerHistory,
         )
         val unavailableReason = wavExportUnavailableReason(durationMs)
         _uiState.update {
             it.copy(screen = WalkScreen.FINISHED, routeGuidanceEnabled = false, isOffRoute = false,
                 walkPaused = false, waitingForFocus = false, location = null,
                 finishedLocation = finalLocation,
-                finishResult = result, finishedWalkId = summary.id,
+                finishResult = result, finishedWalkId = summary.id, finishedTriggerHistory = triggerHistory,
                 walkFinishedAtUtcMs = summary.finishedAtUtcMs, walkDurationMs = durationMs,
                 walkedDistanceM = summary.distanceM, wavExportUnavailableReason = unavailableReason)
         }
@@ -767,20 +770,24 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun stopPlayback(closeEngine: Boolean = true) {
+    private fun stopPlayback(closeEngine: Boolean = true): WalkTriggerHistory? {
         abandonAudioFocus()
         walkArrival = null
         leaveRoom()
         playbackPollJob?.cancel()
         playbackPollJob = null
         lastGuidanceFixMs = null
-        engine?.stop()
-        if (closeEngine) {
+        // Only finish keeps the engine for export. Snapshot before a bounce
+        // can reset the scheduler, including when the walk was already paused.
+        val triggers = if (closeEngine) {
+            engine?.stop()
             engine?.close()
             engine = null
-        }
+            null
+        } else engine?.stopAndReadTriggerHistory()
         foregroundSession?.close()
         foregroundSession = null
+        return triggers
     }
 
     fun dismissError() {

@@ -27,6 +27,7 @@ data class WalkHistoryEntry(
     val exportedWavUri: String? = null,
     /** Monotonic duration for new walks; older records only have UTC labels. */
     val durationMs: Long? = null,
+    val triggerHistory: WalkTriggerHistory? = null,
 ) {
     val displayDurationMs: Long get() = durationMs ?: (finishedAtUtcMs - startedAtUtcMs).coerceAtLeast(0L)
 }
@@ -106,10 +107,16 @@ internal class WalkHistory(private val file: File) {
         }
         val rows = root.optJSONArray("records")
             ?: throw IOException("Walk history records are missing or malformed")
+        var triggerHistoryMalformed = false
         val decoded = buildList {
             val seen = mutableSetOf<String>()
             for (index in 0 until rows.length()) {
-                val entry = rows.optJSONObject(index)?.let { decode(it, index) } ?: continue
+                val item = rows.optJSONObject(index) ?: continue
+                val triggers = decodeTriggerHistory(item.optJSONObject("trigger_history"))
+                // A missing field is a legacy summary. A present but invalid field
+                // must never be silently rewritten as a legacy summary.
+                if (item.has("trigger_history") && triggers == null) triggerHistoryMalformed = true
+                val entry = decode(item, index, triggers) ?: continue
                 if (seen.add(entry.id)) add(entry)
                 if (size == MAX_RECORDS) break
             }
@@ -117,7 +124,7 @@ internal class WalkHistory(private val file: File) {
         if (rows.length() > 0 && decoded.isEmpty()) {
             throw IOException("Walk history contains no readable records")
         }
-        return Snapshot(decoded, complete = decoded.size == rows.length())
+        return Snapshot(decoded, complete = decoded.size == rows.length() && !triggerHistoryMalformed)
     }
 
     private fun writeFile(records: List<WalkHistoryEntry>): List<WalkHistoryEntry> {
@@ -139,7 +146,7 @@ internal class WalkHistory(private val file: File) {
         return records
     }
 
-    private fun decode(value: JSONObject, index: Int): WalkHistoryEntry? {
+    private fun decode(value: JSONObject, index: Int, triggers: WalkTriggerHistory?): WalkHistoryEntry? {
         val started = value.optLong("started_at_utc_ms", 0L)
         val finished = value.optLong("finished_at_utc_ms", 0L)
         if (started <= 0L || finished <= 0L) return null
@@ -158,6 +165,7 @@ internal class WalkHistory(private val file: File) {
                 .takeIf { it >= 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt(),
             exportedWavUri = (value.opt("exported_wav_uri") as? String)?.let(::safeWavUri),
             durationMs = value.opt("duration_ms")?.toString()?.toLongOrNull()?.takeIf { it >= 0L },
+            triggerHistory = triggers,
         )
     }
 
@@ -173,8 +181,43 @@ internal class WalkHistory(private val file: File) {
         .also { json ->
             replayEventCount?.let { json.put("replay_event_count", it) }
             durationMs?.let { json.put("duration_ms", it) }
+            triggerHistory?.let { history ->
+                json.put("trigger_history", JSONObject().put("total", history.total).put(
+                    "events", JSONArray().apply {
+                        history.events.forEach { event ->
+                            put(JSONObject().put("bar_index", event.barIndex)
+                                .put("kind", event.kind).put("flags", event.flags))
+                        }
+                    }))
+            }
             exportedWavUri?.let(::safeWavUri)?.let { json.put("exported_wav_uri", it) }
         }
+
+    // JSONObject's optLong also accepts numeric strings and rounds floating
+    // point values, including values outside the range of an exact Long.
+    private fun JSONObject.integer(name: String): Long? = when (val value = opt(name)) {
+        is Int -> value.toLong()
+        is Long -> value
+        else -> null
+    }
+
+    private fun decodeTriggerHistory(value: JSONObject?): WalkTriggerHistory? {
+        if (value == null || value.length() != 2) return null
+        val total = value.integer("total") ?: return null
+        val rows = value.optJSONArray("events") ?: return null
+        if (rows.length() > WalkTriggerHistory.CAPACITY) return null
+        val events = ArrayList<WalkTriggerEvent>(rows.length())
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: return null
+            if (row.length() != 3) return null
+            val bar = row.integer("bar_index") ?: return null
+            val kind = row.integer("kind") ?: return null
+            val flags = row.integer("flags") ?: return null
+            if (kind !in 1L..4L || flags !in 1L..63L) return null
+            events.add(WalkTriggerEvent(bar, kind.toInt(), flags.toInt()))
+        }
+        return WalkTriggerHistory.checked(total, events)
+    }
 
     private fun safeWavUri(uri: String): String? =
         uri.takeIf { it.length <= 96 && mediaAudioItem.matches(it) }

@@ -363,6 +363,36 @@ Java_com_chartune_walk_NativeEngine_nativeSetMasterGain(JNIEnv* env,
     ctune_set_master_gain(engine_from_handle(handle), gain_linear);
 }
 
+/* Bounded trigger history as [total, bar, kind, flags, ...]. */
+JNIEXPORT jlongArray JNICALL
+Java_com_chartune_walk_NativeEngine_nativeGetTriggerHistory(JNIEnv* env,
+                                                            jobject thiz,
+                                                            jlong handle) {
+    (void)thiz;
+    ctune_trigger_event_t events[CTUNE_TRIGGER_HISTORY_CAPACITY];
+    const int64_t total = ctune_get_trigger_history(
+        engine_from_handle(handle), events, CTUNE_TRIGGER_HISTORY_CAPACITY);
+    if (total < 0) return NULL;
+    const int32_t count = (int32_t)(total < CTUNE_TRIGGER_HISTORY_CAPACITY
+        ? total : CTUNE_TRIGGER_HISTORY_CAPACITY);
+    const jsize length = (jsize)(1 + count * 3);
+    jlongArray result = (*env)->NewLongArray(env, length);
+    if (result == NULL) return NULL;
+    jlong values[1 + CTUNE_TRIGGER_HISTORY_CAPACITY * 3];
+    values[0] = (jlong)total;
+    for (int32_t i = 0; i < count; ++i) {
+        values[1 + i * 3] = (jlong)events[i].bar_index;
+        values[2 + i * 3] = (jlong)events[i].kind;
+        values[3 + i * 3] = (jlong)events[i].flags;
+    }
+    (*env)->SetLongArrayRegion(env, result, 0, length, values);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->DeleteLocalRef(env, result);
+        return NULL;
+    }
+    return result;
+}
+
 /* ctune_get_sun_state */
 JNIEXPORT jobject JNICALL
 Java_com_chartune_walk_NativeEngine_nativeGetSunState(JNIEnv* env,

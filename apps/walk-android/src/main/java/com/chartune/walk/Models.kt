@@ -80,6 +80,28 @@ sealed interface WalkBounceEvent {
 
 data class LoggedBounceEvent(val offsetMs: Long, val event: WalkBounceEvent)
 
+data class WalkTriggerEvent(val barIndex: Long, val kind: Int, val flags: Int) {
+    fun isValid(): Boolean = barIndex >= 0L && kind in 1..4 &&
+        flags in 1..63 && (flags and 0x07) != 0
+}
+
+data class WalkTriggerHistory(val total: Long, val events: List<WalkTriggerEvent>) {
+    companion object {
+        const val CAPACITY = 64
+
+        // Engine snapshots and stored rows obey the same prefix and ordering rules.
+        fun checked(total: Long, events: List<WalkTriggerEvent>): WalkTriggerHistory? {
+            if (total < 0 || events.size.toLong() != minOf(total, CAPACITY.toLong())) return null
+            var previousBar = 0L
+            for (event in events) {
+                if (!event.isValid() || event.barIndex < previousBar) return null
+                previousBar = event.barIndex
+            }
+            return WalkTriggerHistory(total, events)
+        }
+    }
+}
+
 /** Mirrors ctune_sun_state_t. Constructed from JNI; keep the
  * constructor signature stable (see proguard-rules.pro). */
 data class SunState(

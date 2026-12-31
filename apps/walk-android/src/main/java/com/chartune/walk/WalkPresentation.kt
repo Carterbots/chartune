@@ -266,6 +266,12 @@ internal fun FinishedScreen(
             }
         }
         FinishedSummary(state)
+        val triggers = state.finishedTriggerHistory
+        if (triggers != null) {
+            WalkPanel { TriggerHistoryDetails("本次音乐触发", triggers, state.finishedWalkId) }
+        } else {
+            Text("本次音乐触发记录不可用", color = TextMuted, fontSize = 14.sp)
+        }
         Text(
             description,
             color = TextMuted,
@@ -393,12 +399,57 @@ private fun FinishedHistory(state: WalkUiState, onDeleteHistory: (String) -> Uni
                 },
                 color = TextMuted, fontSize = 13.sp,
             )
+            entry.triggerHistory?.let { TriggerHistoryDetails("音乐触发", it, entry.id) }
         }
         if (records.size > 3) {
             WalkTextAction(if (expanded) "收起记录" else "查看全部 ${records.size} 条",
                 { expanded = !expanded }, AuroraCyan, enabled = state.deletingHistoryId == null)
         }
     }
+}
+
+@Composable
+private fun TriggerHistoryDetails(title: String, history: WalkTriggerHistory, walkId: String?) {
+    var expanded by rememberSaveable(walkId) { mutableStateOf(false) }
+    val summary = "$title · 共 ${history.total} 次"
+    if (history.events.isEmpty()) {
+        Text(summary, color = TextMuted, fontSize = 14.sp)
+        return
+    }
+    WalkTextAction("$summary · " + if (expanded) "收起" else "展开", { expanded = !expanded }, AuroraCyan)
+    if (history.total > history.events.size.toLong()) {
+        Text("仅保留前 ${history.events.size} 条明细", color = TextMuted, fontSize = 13.sp)
+    }
+    if (!expanded) return
+    Text(
+        "小节不计暂停时间。这里只记录引擎接受的触发动作，不含连续调节。请求切段不代表已经切换。",
+        color = TextMuted, fontSize = 13.sp,
+    )
+    for (event in history.events) {
+        Text(event.description(), color = TextPrimary, fontSize = 14.sp)
+    }
+}
+
+private fun WalkTriggerEvent.description(): String {
+    val reason = when (kind) {
+        1 -> "进区"
+        2 -> "离区"
+        3 -> "路线进度"
+        4 -> "相遇"
+        else -> "音乐触发"
+    }
+    val actions = buildList {
+        if ((flags and 1) != 0) add("调整分轨音量")
+        if ((flags and 2) != 0) add("调整混响")
+        if ((flags and 4) != 0) add("请求切段")
+    }
+    val conditions = buildList {
+        if ((flags and 8) != 0) add("驻足")
+        if ((flags and 16) != 0) add("天气")
+        if ((flags and 32) != 0) add("日照")
+    }
+    val qualifier = if (conditions.isEmpty()) "" else conditions.joinToString("、", "（条件：", "）")
+    return "第 ${barIndex.toULong() + 1uL} 小节 · $reason$qualifier：${actions.joinToString("、")}"
 }
 
 private val WalkHistoryEntry.displayTitle: String get() = sceneTitle.ifBlank { sceneId.ifBlank { "未知作品" } }
