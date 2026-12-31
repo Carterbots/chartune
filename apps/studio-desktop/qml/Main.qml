@@ -657,7 +657,7 @@ ApplicationWindow {
                                        : studio.startSimulation()
                         }
                         Button {
-                            text: "重置行人"
+                            text: "重置预览"
                             enabled: studio.scoreOpen
                             onClicked: studio.resetWalker()
                         }

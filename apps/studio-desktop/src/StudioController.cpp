@@ -369,7 +369,10 @@ void StudioController::activateScore(const QString& path, const QJsonObject& roo
         for (const MapNode& node : map_nodes) map_->addNode(node);
     }
     const QString playback_status = loadPlaybackScene(bytes);
-    resetWalker();
+    // loadPlaybackScene has already reset the engine.
+    walker_distance_m_ = 0.0;
+    pushEnvironment();
+    emit simulationChanged();
     onPollTick();
     refreshLint();
     if (!last_export_path_.isEmpty()) {
@@ -607,7 +610,6 @@ void StudioController::selectRouteChoice(int index) {
         index == route_choice_index_) return;
     route_choice_index_ = index;
     setRoutePath(index);
-    walker_distance_m_ = 0.0;
     if (map_) {
         MapRoute route;
         route.id = score_title_;
@@ -630,9 +632,8 @@ void StudioController::selectRouteChoice(int index) {
             map_->addNode(item);
         }
     }
-    pushEnvironment();
+    resetWalker();
     emit scoreChanged();
-    emit simulationChanged();
 }
 
 void StudioController::setRoutePath(int index) {
@@ -790,9 +791,12 @@ void StudioController::startSimulation() {
         setStatus(QStringLiteral("当前乐谱没有可模拟的有向路线"));
         return;
     }
-    if (walker_distance_m_ >= route_length_m_) resetWalker();
     simulating_ = true;
     simulation_timer_.start();
+    if (walker_distance_m_ >= route_length_m_) {
+        resetWalker();
+        return;
+    }
     pushEnvironment();
     emit simulationChanged();
 }
@@ -804,9 +808,25 @@ void StudioController::pauseSimulation() {
 }
 
 void StudioController::resetWalker() {
+    const bool resume_audio = playing_;
+    if (playing_) {
+        ctune_stop(engine_);
+        playing_ = false;
+    }
     walker_distance_m_ = 0.0;
-    pushEnvironment();
-    emit simulationChanged();
+    simulated_elapsed_ms_ = 0;
+    // A branch change starts a fresh visit. Drop queued fixes, pending
+    // transitions, trigger latches, dwell timers and the old peer together.
+    if (playback_ready_ && ctune_reset_playback(engine_) != CTUNE_OK) {
+        playback_ready_ = false;
+        poll_timer_.stop();
+        setStatus(QStringLiteral("重置引擎失败，请重新打开乐谱。仍可模拟地图行走"));
+        emit scoreChanged();
+    }
+    pushEnvironment(); // Refresh the map without queuing a duplicate initial fix.
+    onPollTick();
+    if (resume_audio && playback_ready_) togglePlayback();
+    else emit simulationChanged();
 }
 
 void StudioController::togglePlayback() {
