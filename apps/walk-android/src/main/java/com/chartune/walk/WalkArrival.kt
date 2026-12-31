@@ -4,6 +4,7 @@ import org.json.JSONObject
 
 /** Finishing is supported only for a single directed path with an unambiguous start and end. */
 internal class ArrivalRoute private constructor(
+    val orderedPoints: List<GeoPoint>,
     val checkpoints: List<GeoPoint>,
     val distanceM: Double,
 ) {
@@ -20,7 +21,10 @@ internal class ArrivalRoute private constructor(
             for (index in 0 until nodes.length()) {
                 val node = nodes.optJSONObject(index) ?: return null
                 val id = (node.opt("id") as? String)?.takeIf { it.isNotBlank() } ?: return null
-                val point = GeoPoint(node.optDouble("lat"), node.optDouble("lng"))
+                val point = GeoPoint(
+                    (node.opt("lat") as? Number)?.toDouble() ?: return null,
+                    (node.opt("lng") as? Number)?.toDouble() ?: return null,
+                )
                 if (!point.isValid() || points.put(id, point) != null) return null
             }
 
@@ -36,7 +40,9 @@ internal class ArrivalRoute private constructor(
                 val b = points[to] ?: return null
                 if (from == to || next.put(from, to) != null || !incoming.add(to)) return null
                 val chordM = a.distanceTo(b)
-                val declaredM = if (edge.has("distance_m")) edge.optDouble("distance_m") else chordM
+                val declaredM = if (edge.has("distance_m")) {
+                    (edge.opt("distance_m") as? Number)?.toDouble() ?: return null
+                } else chordM
                 if (!declaredM.isFinite() || declaredM < 0.0) return null
                 chordSumM += chordM
                 distanceM += maxOf(chordM, declaredM)
@@ -56,7 +62,7 @@ internal class ArrivalRoute private constructor(
                 if (point.distanceTo(checkpoints.last()) >= 20.0) checkpoints.add(point)
             }
             checkpoints.add(points.getValue(ordered.last()))
-            return ArrivalRoute(checkpoints, distanceM)
+            return ArrivalRoute(ordered.map { points.getValue(it) }, checkpoints, distanceM)
         }
     }
 }
@@ -79,6 +85,14 @@ internal class WalkArrival(
     private var seenOutsideEnd = false
     private var arrived = false
 
+    private var awaitingResumeFix = false
+
+    /** Keep the last fix only to check that a short pause ended at the same spot. */
+    fun resetAfterPause() {
+        awaitingResumeFix = true
+        firstEndFixMs = null
+    }
+
     fun onFix(fix: LocationFix, nowElapsedMs: Long): Boolean {
         if (arrived) return true
         val sampledAt = fix.elapsedRealtimeMs ?: return false
@@ -100,8 +114,13 @@ internal class WalkArrival(
             if (gapMs > MAX_GAP_MS || stepM > MAX_WALK_SPEED_MPS * gapMs / 1000 + STEP_MARGIN_M) {
                 // Don't bridge missing fixes or jumps with apparent route progress.
                 resetProgress()
+            } else if (awaitingResumeFix && movementAnchor != null) {
+                // A move while paused cannot carry a walker past a checkpoint.
+                if (stepM > last.accuracyM + sample.accuracyM) resetProgress()
+                else movementAnchor = sample
             }
         }
+        awaitingResumeFix = false
         previous = sample
 
         val distanceToEndM = sample.point.distanceTo(route.endPoint)

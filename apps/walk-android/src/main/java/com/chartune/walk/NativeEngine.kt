@@ -59,6 +59,10 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
     @Synchronized
     fun start(): Int = nativeStart(requireHandle())
 
+    /** Freeze the score and discard pending inputs; [start] resumes it. */
+    @Synchronized
+    fun pause() = nativePause(requireHandle())
+
     /** ctune_stop. */
     @Synchronized
     fun stop() {
@@ -120,6 +124,8 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
         is WalkBounceEvent.Environment -> BOUNCE_ENVIRONMENT_EVENT
         is WalkBounceEvent.Peer -> BOUNCE_PEER_EVENT
         WalkBounceEvent.ClearPeer -> BOUNCE_CLEAR_PEER_EVENT
+        WalkBounceEvent.Pause -> BOUNCE_PAUSE_EVENT
+        WalkBounceEvent.Resume -> BOUNCE_RESUME_EVENT
         is WalkBounceEvent.MasterGain -> BOUNCE_MASTER_GAIN_EVENT
     }
 
@@ -166,6 +172,7 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
     )
     private external fun nativeClearPeer(handle: Long)
     private external fun nativeStart(handle: Long): Int
+    private external fun nativePause(handle: Long)
     private external fun nativeStop(handle: Long)
     private external fun nativeRender(
         handle: Long,
@@ -202,6 +209,8 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
         const val BOUNCE_PEER_EVENT = 2
         const val BOUNCE_MASTER_GAIN_EVENT = 3
         const val BOUNCE_CLEAR_PEER_EVENT = 4
+        const val BOUNCE_PAUSE_EVENT = 5
+        const val BOUNCE_RESUME_EVENT = 6
 
         init {
             System.loadLibrary("ctune_jni")

@@ -97,7 +97,7 @@ class LocationTracker(
                     Looper.getMainLooper(),
                 )
             }
-            // Seed the UI/engine immediately with the freshest cached fix.
+            // A recent cached fix can seed the UI only.
             listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
                 .mapNotNull { provider ->
                     runCatching { locationManager.getLastKnownLocation(provider) }
@@ -113,16 +113,24 @@ class LocationTracker(
     }
 
     fun stop() {
-        listener?.let { locationManager.removeUpdates(it) }
+        val previous = listener
         listener = null
+        if (previous != null) {
+            try {
+                locationManager.removeUpdates(previous)
+            } catch (_: SecurityException) {
+                // Permission was revoked. Ignore any callbacks already queued.
+            }
+        }
         lastEmittedElapsedMs = null
         lastGpsElapsedMs = null
     }
 
     private fun emit(location: Location, onFix: (LocationFix) -> Unit, force: Boolean = false) {
+        if (location.latitude !in -90.0..90.0 || location.longitude !in -180.0..180.0) return
         val sampledAtMs = location.elapsedRealtimeNanos / 1_000_000L
+        if (SystemClock.elapsedRealtime() - sampledAtMs !in 0L..MAX_FIX_AGE_MS) return
         if (!force) {
-            if (SystemClock.elapsedRealtime() - sampledAtMs !in 0L..MAX_FIX_AGE_MS) return
             if (location.provider == LocationManager.GPS_PROVIDER) {
                 if (sampledAtMs > (lastGpsElapsedMs ?: -1L)) lastGpsElapsedMs = sampledAtMs
             } else if (lastGpsElapsedMs?.let { sampledAtMs - it < GPS_PRIORITY_MS } == true) {
@@ -134,6 +142,7 @@ class LocationTracker(
             lastEmittedElapsedMs = sampledAtMs
         }
         val timestampUtcMs = if (location.time > 0) location.time else System.currentTimeMillis()
+        val bearing = location.bearing.takeIf { location.hasBearing() && it in 0f..360f }
         val fix = LocationFix(
             point = GeoPoint(latWgs84 = location.latitude, lngWgs84 = location.longitude),
             timestampUtcMs = timestampUtcMs,
@@ -141,7 +150,8 @@ class LocationTracker(
             speedMps = if (!force && location.hasSpeed() && location.speed.isFinite() &&
                 location.speed >= 0f && location.hasAccuracy() && location.accuracy in 0f..65f
             ) location.speed else -1f,
-            headingDeg = if (location.hasBearing()) location.bearing else 0f,
+            headingDeg = bearing ?: 0f,
+            courseDeg = if (force) -1f else bearing ?: -1f,
             accuracyM = if (location.hasAccuracy()) location.accuracy else Float.MAX_VALUE,
             elapsedRealtimeMs = if (force) null else sampledAtMs,
         )

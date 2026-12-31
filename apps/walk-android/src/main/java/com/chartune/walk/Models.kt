@@ -72,6 +72,8 @@ sealed interface WalkBounceEvent {
     data class Environment(val state: EnvState) : WalkBounceEvent
     data class Peer(val latWgs84: Double, val lngWgs84: Double, val timestampUtcMs: Long) : WalkBounceEvent
     data object ClearPeer : WalkBounceEvent
+    data object Pause : WalkBounceEvent
+    data object Resume : WalkBounceEvent
     data class MasterGain(val gainLinear: Float) : WalkBounceEvent
 }
 
@@ -119,6 +121,8 @@ data class LocationFix(
     val accuracyM: Float,
     /** Monotonic sample time for live fixes; cached/synthetic fixes have no value. */
     val elapsedRealtimeMs: Long? = null,
+    /** Ground course for route matching. Never substitute a default UI heading. */
+    val courseDeg: Float = -1f,
 )
 
 /** peer_state sync message (SPEC 5.2), WGS-84. */
@@ -163,6 +167,6 @@ object GeoMath {
         val h = sin(dLat / 2) * sin(dLat / 2) +
             cos(Math.toRadians(a.latWgs84)) * cos(Math.toRadians(b.latWgs84)) *
             sin(dLng / 2) * sin(dLng / 2)
-        return 2 * EARTH_RADIUS_M * asin(sqrt(h))
+        return 2 * EARTH_RADIUS_M * asin(sqrt(h.coerceIn(0.0, 1.0)))
     }
 }

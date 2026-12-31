@@ -80,7 +80,7 @@ class SceneClient(
             }
             val nodes = score.optJSONObject("route_graph")?.optJSONArray("nodes") ?: JSONArray()
             val nodeIds = HashSet<String>()
-            val route = List(nodes.length()) { index ->
+            val declaredRoute = List(nodes.length()) { index ->
                 val node = nodes.getJSONObject(index)
                 val nodeId = node.optString("id")
                 val lat = node.getDouble("lat")
@@ -92,7 +92,9 @@ class SceneClient(
                     radius.isFinite() && radius > 0.0) { "路线节点坐标或触发半径无效" }
                 GeoPoint(lat, lng)
             }
-            require(route.isNotEmpty()) { "乐谱没有可用路线节点" }
+            require(declaredRoute.isNotEmpty()) { "乐谱没有可用路线节点" }
+            val arrivalRoute = ArrivalRoute.fromScore(score)
+            val route = arrivalRoute?.orderedPoints ?: declaredRoute
             val local = SceneSummary(
                 id = id, title = title,
                 artist = manifest.optString("author").ifBlank { "本地作品" },
@@ -108,7 +110,7 @@ class SceneClient(
             val destination = File(directory.canonicalFile, "$id.local")
             val staged = File(work, "publish")
             Files.createDirectory(staged.toPath())
-            File(staged, "$id.json").writeText(catalogueEntry(local, manifest, score).toString())
+            File(staged, "$id.json").writeText(catalogueEntry(local, manifest, score, arrivalRoute).toString())
             Files.move(packageFile.toPath(), File(staged, "package.ctune").toPath())
             catalogueAccess.withLock {
                 Files.createDirectories(directory.toPath())
@@ -179,7 +181,13 @@ class SceneClient(
                     } catch (_: JSONException) {
                         null
                     }
-                    return PreparedScene(oldScene.copy(downloaded = true), arrivalRoute)
+                    val ordered = arrivalRoute?.orderedPoints
+                    val ready = oldScene.copy(
+                        downloaded = true,
+                        startPoint = ordered?.first() ?: oldScene.startPoint,
+                        routePoints = ordered ?: oldScene.routePoints,
+                    )
+                    return PreparedScene(ready, arrivalRoute)
                 }
                 if (result == NativeEngine.CTUNE_ERR_IO) {
                     throw IOException("离线包读取失败，请检查可用空间")
@@ -195,8 +203,9 @@ class SceneClient(
             downloadAndLoad(scene, engine, incoming, extracted)
             val score = JSONObject(File(extracted, "score.json").readText())
             val manifest = JSONObject(File(extracted, "manifest.json").readText())
-            val summary = catalogueEntry(scene, manifest, score)
-            val prepared = PreparedScene(parseScene(summary).copy(downloaded = true), ArrivalRoute.fromScore(score))
+            val arrivalRoute = ArrivalRoute.fromScore(score)
+            val summary = catalogueEntry(scene, manifest, score, arrivalRoute)
+            val prepared = PreparedScene(parseScene(summary).copy(downloaded = true), arrivalRoute)
             val incomingIndex = File(work, "scene.json").apply { writeText(summary.toString()) }
             catalogueAccess.withLock<Unit> {
                 // Once publication starts, finish both moves or roll back without suspending.
@@ -304,7 +313,20 @@ class SceneClient(
         }
     }
 
-    private fun catalogueEntry(scene: SceneSummary, manifest: JSONObject, score: JSONObject): JSONObject {
+    private fun catalogueEntry(
+        scene: SceneSummary,
+        manifest: JSONObject,
+        score: JSONObject,
+        arrivalRoute: ArrivalRoute?,
+    ): JSONObject {
+        // Store every ordered node, not the thinned verification checkpoints.
+        // These are score coordinates, never the listener's GPS samples.
+        val start = arrivalRoute?.orderedPoints?.first() ?: scene.startPoint
+        val preview = arrivalRoute?.orderedPoints?.let { points ->
+            JSONArray().apply {
+                for (p in points) put(JSONObject().put("lat", p.latWgs84).put("lng", p.lngWgs84))
+            }
+        } ?: score.optJSONObject("route_graph")?.optJSONArray("nodes")
         val meta = score.optJSONObject("meta")
         val players = meta?.optJSONObject("players")
         val playersMin = if (scene.isLocalImport) 1
@@ -317,8 +339,8 @@ class SceneClient(
             .put("creator_id", manifest.optString("author").ifBlank { scene.artist })
             .put("total_distance_m", if (scene.isLocalImport) scene.lengthM
                 else meta?.optDouble("total_distance_m", scene.lengthM) ?: scene.lengthM)
-            .put("lat", scene.startPoint.latWgs84)
-            .put("lng", scene.startPoint.lngWgs84)
+            .put("lat", start.latWgs84)
+            .put("lng", start.lngWgs84)
             .put("package_object_key", scene.packageObjectKey)
             .put("updated_at_ms", scene.updatedAtMs)
             .put("players_min", playersMin)
@@ -326,7 +348,7 @@ class SceneClient(
             .put("weather_tag", meta?.optString("weather_tag", scene.weatherTag) ?: scene.weatherTag)
             .put("mood", meta?.optString("mood", scene.mood) ?: scene.mood)
             .put("accessible", meta?.optBoolean("accessible", scene.accessible) ?: scene.accessible)
-            .put("route", score.optJSONObject("route_graph")?.optJSONArray("nodes"))
+            .put("route", preview)
     }
 
     private fun parseScene(item: JSONObject): SceneSummary {

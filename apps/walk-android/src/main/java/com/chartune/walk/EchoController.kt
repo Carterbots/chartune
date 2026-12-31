@@ -80,6 +80,7 @@ class EchoController(
     private var playedThisWalk: MutableSet<String> = mutableSetOf()
     private var nearbyJob: Job? = null
     private var playbackRequestJob: Job? = null
+    private var walkPaused = false
     private var tracksPlaybackDistance = false
     private var pendingContext: RecordContext? = null
 
@@ -120,12 +121,23 @@ class EchoController(
         if (point != null) refreshNearby(point)
     }
 
+    fun setWalkPaused(paused: Boolean) {
+        walkPaused = paused
+        if (!paused) return
+        stopImmediately() // Cancel any pending download too; don't fade across the pause.
+        if (_uiState.value.recordPhase == RecordPhase.RECORDING) stopRecording()
+        lastPoint = null
+        _uiState.update { it.copy(nearestEchoDistanceM = null) }
+    }
+
     fun endWalk() {
+        walkPaused = false
         // The finished screen still offers the list and new manual playback.
         stopPlayback()
     }
 
     fun reset() {
+        walkPaused = false
         nearbyJob?.cancel()
         nearbyJob = null
         lastPoint = null
@@ -204,7 +216,7 @@ class EchoController(
     }
 
     private fun updateNearestDistance() {
-        val nearest = nearbyByDistance().firstOrNull()?.second
+        val nearest = lastPoint?.let { nearbyByDistance().firstOrNull()?.second }
         _uiState.update { it.copy(nearestEchoDistanceM = nearest) }
     }
 
@@ -255,6 +267,7 @@ class EchoController(
     }
 
     private fun requestPlayback(echo: EchoItem, manual: Boolean) {
+        if (walkPaused) return
         stopImmediately()
         playbackRequestJob = scope.launch {
             try {
@@ -389,7 +402,7 @@ class EchoController(
     }
 
     fun previewDraft() {
-        if (_uiState.value.recordPhase != RecordPhase.REVIEWING) return
+        if (walkPaused || _uiState.value.recordPhase != RecordPhase.REVIEWING) return
         val draft = _uiState.value.draft ?: return
         stopImmediately()
         runCatching { player.playDraft(draft.file) }

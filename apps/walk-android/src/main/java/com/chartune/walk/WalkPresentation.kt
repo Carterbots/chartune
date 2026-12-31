@@ -62,14 +62,20 @@ internal fun WalkingScreen(
     echoState: EchoController.EchoUiState,
     onRecordEcho: () -> Unit,
     onOpenEchoList: () -> Unit,
+    onPauseOrResume: () -> Unit,
     onFinishWalk: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
         ActivePage(Modifier.weight(1f)) {
-            WalkingPulse()
-            WalkingHeading(state.selectedScene?.title ?: "行走中", state.playback)
-            WalkingDetails(state, echoState)
-            if (state.selectedScene?.isLocalImport != true) {
+            if (!state.walkPaused) WalkingPulse()
+            WalkingHeading(state.selectedScene?.title ?: "行走中", state.playback, state.walkPaused)
+            if (!state.walkPaused) WalkingDetails(state, echoState)
+            WalkOutlinedAction(
+                label = if (state.walkPaused) "继续行走" else "暂停行走",
+                onClick = onPauseOrResume,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (!state.walkPaused && state.selectedScene?.isLocalImport != true) {
                 EchoActions(
                     recordLabel = "录回声",
                     listLabel = "附近回声 ${echoState.nearbyEchoes.size}",
@@ -112,7 +118,7 @@ private fun WalkingFooter(arrivalStatus: WalkArrivalStatus, onFinishWalk: () -> 
 }
 
 @Composable
-private fun WalkingHeading(title: String, playback: PlaybackState?) {
+private fun WalkingHeading(title: String, playback: PlaybackState?, paused: Boolean) {
     val segmentLabel = if (playback == null || playback.segmentId.isBlank()) {
         "正在进入第一小节…"
     } else {
@@ -131,12 +137,16 @@ private fun WalkingHeading(title: String, playback: PlaybackState?) {
             textAlign = TextAlign.Center,
         )
         Text(
-            segmentLabel,
+            if (paused) "行走已暂停" else segmentLabel,
             color = MorningAmber,
             fontSize = 15.sp,
             textAlign = TextAlign.Center,
         )
-        Text("请收起手机，把眼睛留给风景", color = TextMuted, fontSize = 13.sp, textAlign = TextAlign.Center)
+        Text(
+            if (paused) "暂停期间照常计时，不计距离。导出的 WAV 将保留这段静音。"
+            else "请收起手机，把眼睛留给风景",
+            color = TextMuted, fontSize = 13.sp, textAlign = TextAlign.Center,
+        )
     }
 }
 

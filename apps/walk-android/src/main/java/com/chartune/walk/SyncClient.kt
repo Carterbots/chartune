@@ -45,6 +45,16 @@ class SyncClient(
     private var retry: Runnable? = null
     private var retryDelayMs = INITIAL_RETRY_MS
     private val expirePeer = Runnable { onPeerState(null) }
+    // Capture one token on the socket thread; null means paused. Replacing it
+    // invalidates even reports that have already been posted to main.
+    private class PeerWindow(val resumedAtUtcMs: Long? = null)
+    @Volatile private var peerWindow: PeerWindow? = PeerWindow()
+
+    @MainThread
+    fun setPeerDeliveryPaused(paused: Boolean) {
+        peerWindow = if (paused) null else PeerWindow(System.currentTimeMillis())
+        main.removeCallbacks(expirePeer)
+    }
 
     @get:MainThread
     var isConnected: Boolean = false
@@ -63,6 +73,7 @@ class SyncClient(
 
     @MainThread
     fun disconnect() {
+        peerWindow = PeerWindow()
         main.removeCallbacks(expirePeer)
         retry?.let { main.removeCallbacks(it) }
         retry = null
@@ -100,9 +111,10 @@ class SyncClient(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
-            val peer = parsePeerState(text) ?: return
+            val window = peerWindow ?: return
+            val peer = parsePeerState(text, window.resumedAtUtcMs) ?: return
             main.post {
-                if (this@SyncClient.webSocket !== webSocket || !isConnected) return@post
+                if (window !== peerWindow || this@SyncClient.webSocket !== webSocket || !isConnected) return@post
                 main.removeCallbacks(expirePeer)
                 main.postDelayed(expirePeer, PEER_EXPIRY_MS)
                 onPeerState(peer)
@@ -142,7 +154,7 @@ class SyncClient(
         onConnectionChanged(connected)
     }
 
-    private fun parsePeerState(text: String): PeerState? {
+    private fun parsePeerState(text: String, resumedAtUtcMs: Long?): PeerState? {
         val json = try {
             JSONObject(text)
         } catch (_: JSONException) {
@@ -152,12 +164,15 @@ class SyncClient(
         val lat = json.optDouble("lat")
         val lng = json.optDouble("lng")
         if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
+        // Check in-flight reports against UTC capture time, never against the replay clock.
+        val timestamp = json.optLong("timestamp_ms", 0L)
+        if (resumedAtUtcMs != null && timestamp <= resumedAtUtcMs) return null
         return PeerState(
             userId = json.optString("user_id"),
             latWgs84 = lat,
             lngWgs84 = lng,
             headingDeg = json.optDouble("heading", 0.0).takeIf { it.isFinite() } ?: 0.0,
-            timestampMs = json.optLong("timestamp_ms", System.currentTimeMillis()),
+            timestampMs = timestamp.takeIf { it > 0L } ?: System.currentTimeMillis(),
         )
     }
 

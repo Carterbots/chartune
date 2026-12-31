@@ -215,6 +215,7 @@ private fun WalkApp(viewModel: WalkViewModel = viewModel()) {
                     echoState = echoState,
                     onRecordEcho = startEchoRecording,
                     onOpenEchoList = { overlay = Overlay.ECHO_LIST },
+                    onPauseOrResume = if (state.walkPaused) viewModel::resumeWalk else viewModel::pauseWalk,
                     onFinishWalk = viewModel::finishWalk,
                 )
                 WalkScreen.FINISHED -> FinishedScreen(

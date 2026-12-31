@@ -173,6 +173,15 @@ Java_com_chartune_walk_NativeEngine_nativeStart(JNIEnv* env, jobject thiz,
     return ctune_start(engine_from_handle(handle));
 }
 
+/* ctune_pause */
+JNIEXPORT void JNICALL
+Java_com_chartune_walk_NativeEngine_nativePause(JNIEnv* env, jobject thiz,
+                                                jlong handle) {
+    (void)env;
+    (void)thiz;
+    ctune_pause(engine_from_handle(handle));
+}
+
 /* ctune_stop */
 JNIEXPORT void JNICALL
 Java_com_chartune_walk_NativeEngine_nativeStop(JNIEnv* env, jobject thiz,
@@ -273,7 +282,9 @@ JNIEXPORT jint JNICALL Java_com_chartune_walk_NativeEngine_nativeBounceToWav(
                 (t[i] != CTUNE_BOUNCE_EVENT_ENVIRONMENT &&
                  t[i] != CTUNE_BOUNCE_EVENT_PEER &&
                  t[i] != CTUNE_BOUNCE_EVENT_MASTER_GAIN &&
-                 t[i] != CTUNE_BOUNCE_EVENT_CLEAR_PEER) ||
+                 t[i] != CTUNE_BOUNCE_EVENT_CLEAR_PEER &&
+                 t[i] != CTUNE_BOUNCE_EVENT_PAUSE &&
+                 t[i] != CTUNE_BOUNCE_EVENT_RESUME) ||
                 (t[i] == CTUNE_BOUNCE_EVENT_ENVIRONMENT &&
                  (!isfinite(la[i]) || !isfinite(lo[i]) || la[i] < -90.0 ||
                   la[i] > 90.0 || lo[i] < -180.0 || lo[i] > 180.0 ||
