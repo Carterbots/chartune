@@ -114,6 +114,18 @@ void ctune_clear_peer(ctune_engine_t* engine) {
     if (engine) engine->scheduler.clearPeer();
 }
 
+int32_t ctune_update_route_guidance(ctune_engine_t* engine, double lat_wgs84, double lng_wgs84,
+                                    int64_t elapsed_ms, float accuracy_m, float speed_mps,
+                                    float course_deg) {
+    if (!engine) return -1;
+    return engine->scheduler.updateRouteGuidance(lat_wgs84, lng_wgs84, elapsed_ms,
+                                                  accuracy_m, speed_mps, course_deg);
+}
+
+void ctune_clear_route_guidance(ctune_engine_t* engine) {
+    if (engine) engine->scheduler.clearRouteGuidance();
+}
+
 int32_t ctune_start(ctune_engine_t* engine) try {
     if (!engine) return CTUNE_ERR_INVALID_ARGUMENT;
     if (engine->running) return CTUNE_OK;
@@ -132,6 +144,7 @@ void ctune_stop(ctune_engine_t* engine) {
     if (!engine || !engine->running) return;
     engine->device->stop();
     engine->running = false;
+    engine->scheduler.clearRouteGuidance();
 }
 
 void ctune_pause(ctune_engine_t* engine) {

@@ -63,6 +63,9 @@ public:
     void updatePeer(double lat_wgs84, double lng_wgs84,
                     int64_t timestamp_utc_ms);
     void clearPeer();
+    int32_t updateRouteGuidance(double lat, double lng, int64_t elapsed_ms,
+                                float accuracy_m, float speed_mps, float course_deg);
+    void clearRouteGuidance();
     void setMasterGain(float gain_linear) {
         master_gain_.store(gain_linear, std::memory_order_relaxed);
     }
@@ -124,6 +127,9 @@ private:
         double lat, lng;
         double east_m, north_m, lng_scale, length_m;
         double start_m, distance_scale;
+        bool self_loop;
+        struct Projection { double t, east_to_route, north_to_route, distance; };
+        Projection project(double lat_wgs84, double lng_wgs84) const;
         // Projection scratch, owned by the render thread. Populated only
         // for candidates in the corridor of the current fix.
         double score = 0.0, along_m = 0.0;
@@ -172,6 +178,25 @@ private:
 
     SpscRingBuffer<EnvMessage, kInputCapacity> env_queue_;
     SpscRingBuffer<PeerMessage, kInputCapacity> peer_queue_;
+
+    // Guidance is a separate control-thread consumer of immutable span geometry.
+    // Only the latest cue (never a location) crosses to the audio callback.
+    struct Guidance {
+        int64_t last_ms = -1, near_since_ms = -1, far_since_ms = -1, cue_ms = -1;
+        double lat = 0, lng = 0;
+        bool engaged = false, departed = false;
+    } guidance_;
+    bool use_route_triggers_ = false;
+    bool can_guide_ = false;
+    enum class Cue : uint32_t { Silent, Center, Left, Right };
+    std::atomic<uint32_t> cue_command_{0};
+    void publishCue(Cue cue);
+    // Render thread only, or stopped during reset.
+    uint32_t rendered_cue_ = 0;
+    int64_t cue_frame_ = 0;
+    float cue_filter_[2]{};
+    void mixCue(float* dst, uint32_t frames, float master);
+
     std::atomic<uint32_t> peer_generation_{0};
     uint32_t rendered_peer_generation_ = 0;
 

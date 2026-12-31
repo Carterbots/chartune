@@ -5,7 +5,7 @@
  * All geographic coordinates are WGS-84. GCJ-02 conversion, when needed
  * for map rendering in mainland China, happens in the client's
  * MapAdapter layer and must never reach this API.
- * All timestamps are UTC Unix milliseconds (int64, suffix _ms).
+ * Absolute timestamps are UTC Unix milliseconds; elapsed times are relative.
  * All distances are meters.
  */
 #ifndef CTUNE_API_H
@@ -137,6 +137,20 @@ void ctune_update_peer(ctune_engine_t* engine, double lat_wgs84,
 
 /* Invalidate the current peer and any queued positions from its connection. */
 void ctune_clear_peer(ctune_engine_t* engine);
+
+/* Optional live-only sonic wayfinding, for a confirmed fixed score route.
+ * Submit each fresh walking fix once on the control thread (not the audio
+ * thread). elapsed_ms is monotonic from walk start. Pass -1 for unknown
+ * speed/course. Returns -1 for insufficient evidence, 0 on the route or 1
+ * for a confirmed departure. A cue is not a turn or road recommendation.
+ * No guidance input is replayed during bounce. Serialize update and clear
+ * with each other and engine lifecycle calls; both may overlap rendering.
+ * Clear on arrival or stale position. Pause and playback reset also clear. */
+int32_t ctune_update_route_guidance(ctune_engine_t* engine,
+                                    double lat_wgs84, double lng_wgs84,
+                                    int64_t elapsed_ms, float accuracy_m,
+                                    float speed_mps, float course_deg);
+void ctune_clear_route_guidance(ctune_engine_t* engine);
 
 /* Start/stop the platform audio device (miniaudio, or Oboe on
  * Android). Returns CTUNE_ERR_NOT_SUPPORTED when the library was

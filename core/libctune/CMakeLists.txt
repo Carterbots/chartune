@@ -15,6 +15,7 @@ add_library(ctune STATIC
     src/scheduler/json.cpp
     src/scheduler/scene.cpp
     src/scheduler/scheduler.cpp
+    src/scheduler/route_guidance.cpp
     src/scheduler/package.cpp
     src/audio/bounce.cpp
 )

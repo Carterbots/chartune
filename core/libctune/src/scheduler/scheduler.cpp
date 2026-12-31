@@ -113,7 +113,23 @@ int32_t Scheduler::loadScene(Scene scene, const std::string& asset_dir,
             return trigger.requires_edge || trigger.has_progress_range ||
                    (!trigger.direction.empty() && trigger.direction != "any");
         });
-    auto route_spans = needs_route ? buildRouteSpans(scene) : std::vector<RouteSpan>{};
+    // Also prepare geometry for walks with zone-only scores. Don't make the
+    // audio thread match every environmental update just to enable guidance.
+    bool can_guide = (scene.mode.empty() || scene.mode == "site_specific") &&
+        scene.nodes.size() <= 2048 && !scene.edges.empty() && scene.edges.size() <= 1024;
+    size_t shape_budget = 8192 * 14;
+    for (const auto& edge : scene.edges) {
+        if (!can_guide) break;
+        if (edge.polyline.size() > shape_budget || edge.polyline_points.size() >
+                (shape_budget - edge.polyline.size()) / 14) {
+            can_guide = false;
+            break;
+        }
+        shape_budget -= edge.polyline.size() + 14 * edge.polyline_points.size();
+    }
+    auto route_spans = needs_route || can_guide ? buildRouteSpans(scene) : std::vector<RouteSpan>{};
+    can_guide_ = can_guide && !route_spans.empty() && route_spans.size() <= 8192;
+    use_route_triggers_ = needs_route;
     scene_ = std::move(scene);
     stems_ = std::move(stems);
     trigger_state_ = std::move(triggers);
@@ -130,6 +146,7 @@ void Scheduler::discardPendingInput() {
     PeerMessage peer_message;
     while (peer_queue_.pop(peer_message)) {
     }
+    clearRouteGuidance();
 }
 
 void Scheduler::pausePlayback() {
@@ -449,7 +466,7 @@ std::vector<Scheduler::RouteSpan> Scheduler::buildRouteSpans(const Scene& scene)
         const auto& edge = scene.edges[i];
         const auto* from = scene.findNode(edge.from);
         const auto* to = scene.findNode(edge.to);
-        if (!from || !to || from == to) continue;
+        if (!from || !to) continue;
         const auto points = route_geometry::buildEdgeGeometry(
             {from->lat_wgs84, from->lng_wgs84}, {to->lat_wgs84, to->lng_wgs84},
             edge.polyline_points, edge.polyline);
@@ -463,7 +480,7 @@ std::vector<Scheduler::RouteSpan> Scheduler::buildRouteSpans(const Scene& scene)
             const double north = (b.lat - a.lat) * kMetersPerDegree;
             const double span_length = std::hypot(east, north);
             if (span_length < 0.01) continue;
-            spans.push_back({i, j - 1, a.lat, a.lng, east, north, scale, span_length, length, 1.0});
+            spans.push_back({i, j - 1, a.lat, a.lng, east, north, scale, span_length, length, 1.0, from == to});
             length += span_length;
         }
         if (length > 0.0 && std::isfinite(edge.distance_m) && edge.distance_m > 0.0) {
@@ -472,6 +489,14 @@ std::vector<Scheduler::RouteSpan> Scheduler::buildRouteSpans(const Scene& scene)
         }
     }
     return spans;
+}
+
+Scheduler::RouteSpan::Projection Scheduler::RouteSpan::project(double lat_wgs84, double lng_wgs84) const {
+    const double east = std::remainder(lng_wgs84 - lng, 360.0) * lng_scale;
+    const double north = (lat_wgs84 - lat) * kMetersPerDegree;
+    const double t = std::clamp((east * east_m + north * north_m) / (length_m * length_m), 0.0, 1.0);
+    const double dx = t * east_m - east, dy = t * north_m - north;
+    return {t, dx, dy, std::hypot(dx, dy)};
 }
 
 void Scheduler::matchRoute(const EnvMessage& message) {
@@ -499,17 +524,17 @@ void Scheduler::matchRoute(const EnvMessage& message) {
     if (valid) {
         for (auto& span : route_spans_) {
             span.score = std::numeric_limits<double>::infinity();
+            // Self-loop shapes are previewable but aren't trigger edges.
+            if (span.self_loop) continue;
             // A simulated walker knows its exact leg, even on coincident
             // forks and self-crossing polylines. Still check the corridor.
             if (message.simulation &&
                 (message.simulation->edge_index != span.edge_index ||
                  message.simulation->span_index != span.span_index)) continue;
             const auto& edge = scene_.edges[span.edge_index];
-            const double east = std::remainder(state.lng_wgs84 - span.lng, 360.0) * span.lng_scale;
-            const double north = (state.lat_wgs84 - span.lat) * kMetersPerDegree;
-            const double t = std::clamp((east * span.east_m + north * span.north_m) /
-                (span.length_m * span.length_m), 0.0, 1.0);
-            const double distance = std::hypot(east - t * span.east_m, north - t * span.north_m);
+            const auto projection = span.project(state.lat_wgs84, state.lng_wgs84);
+            const double distance = projection.distance;
+            const double t = projection.t;
             const double alignment = heading_valid
                 ? (heading_east * span.east_m + heading_north * span.north_m) / span.length_m
                 : 0.0;
@@ -778,7 +803,7 @@ void Scheduler::render(float* interleaved_out, uint32_t frames) {
         for (size_t count = 1; ; ++count) {
             EnvMessage next;
             const bool has_next = count < kInputCapacity && env_queue_.pop(next);
-            if (!route_spans_.empty()) matchRoute(env_message);
+            if (use_route_triggers_ && !route_spans_.empty()) matchRoute(env_message);
             applyEnvironment(env_message.state, !has_next);
             if (!has_next) break;
             env_message = next;
@@ -863,6 +888,7 @@ void Scheduler::render(float* interleaved_out, uint32_t frames) {
             reverb_index_ = (reverb_index_ + 1) % comb_frames;
         }
 
+        mixCue(dst, chunk, master);
         rendered += chunk;
         sample_position_ += chunk;
     }
