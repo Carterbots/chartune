@@ -18,25 +18,30 @@ protocol MapAdapter: AnyObject {
     func displayCoordinate(forWGS84 coordinate: GeoCoordinate) -> GeoCoordinate
     /// Convert a coordinate picked on the map back to WGS-84.
     func wgs84Coordinate(fromDisplay coordinate: GeoCoordinate) -> GeoCoordinate
-    /// Dark glowing-route map for a scene.
-    func mapView(nodes: [SceneNode],
-                 userCoordinate: GeoCoordinate?,
-                 peerCoordinate: GeoCoordinate?) -> AnyView
-    /// Same map with Echo markers (violet) at their WGS-84 spots;
-    /// display conversion stays inside the adapter.
+    /// Map with WGS-84 pins and Echo markers. Only ordered authoring
+    /// traces may ask to connect the pins directly.
     func mapView(nodes: [SceneNode],
                  echoes: [EchoItem],
                  userCoordinate: GeoCoordinate?,
-                 peerCoordinate: GeoCoordinate?) -> AnyView
+                 peerCoordinate: GeoCoordinate?,
+                 connectsNodes: Bool) -> AnyView
 }
 
 extension MapAdapter {
     func mapView(nodes: [SceneNode],
-                 echoes: [EchoItem],
+                 echoes: [EchoItem] = [],
                  userCoordinate: GeoCoordinate?,
                  peerCoordinate: GeoCoordinate?) -> AnyView {
-        mapView(nodes: nodes, userCoordinate: userCoordinate,
-                peerCoordinate: peerCoordinate)
+        mapView(nodes: nodes, echoes: echoes, userCoordinate: userCoordinate,
+                peerCoordinate: peerCoordinate, connectsNodes: false)
+    }
+
+    /// This mode never instantiates a tile renderer or applies a GCJ-02 shift.
+    func offlineRouteView(route: OfflineRoute, userCoordinate: GeoCoordinate?) -> AnyView {
+        let endpoints = route.lines.flatMap { [$0.points.first, $0.points.last].compactMap { $0 } }
+        return AnyView(ProjectedRouteView(
+            lines: route.lines, pins: Array(Set(endpoints)), echoes: [], userCoordinate: userCoordinate,
+            peerCoordinate: nil, fitsMarkers: false))
     }
 }
 
@@ -145,23 +150,17 @@ final class AppleMapAdapter: MapAdapter {
     }
 
     func mapView(nodes: [SceneNode],
-                 userCoordinate: GeoCoordinate?,
-                 peerCoordinate: GeoCoordinate?) -> AnyView {
-        mapView(nodes: nodes, echoes: [],
-                userCoordinate: userCoordinate,
-                peerCoordinate: peerCoordinate)
-    }
-
-    func mapView(nodes: [SceneNode],
                  echoes: [EchoItem],
                  userCoordinate: GeoCoordinate?,
-                 peerCoordinate: GeoCoordinate?) -> AnyView {
+                 peerCoordinate: GeoCoordinate?,
+                 connectsNodes: Bool) -> AnyView {
         AnyView(MapKitRouteView(
             adapter: self,
             nodes: nodes,
             echoes: echoes,
             userCoordinate: userCoordinate,
-            peerCoordinate: peerCoordinate))
+            peerCoordinate: peerCoordinate,
+            connectsNodes: connectsNodes))
     }
 }
 
@@ -193,6 +192,7 @@ private struct MapKitRouteView: UIViewRepresentable {
     let echoes: [EchoItem]
     let userCoordinate: GeoCoordinate?
     let peerCoordinate: GeoCoordinate?
+    let connectsNodes: Bool
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -221,7 +221,7 @@ private struct MapKitRouteView: UIViewRepresentable {
             annotation.title = node.name
             mapView.addAnnotation(annotation)
         }
-        if displayPoints.count >= 2 {
+        if connectsNodes, displayPoints.count >= 2 {
             let polyline = MKPolyline(coordinates: displayPoints,
                                       count: displayPoints.count)
             mapView.addOverlay(polyline, level: .aboveRoads)
@@ -323,63 +323,56 @@ final class MapLibreMapAdapter: MapAdapter {
     }
 
     func mapView(nodes: [SceneNode],
-                 userCoordinate: GeoCoordinate?,
-                 peerCoordinate: GeoCoordinate?) -> AnyView {
-        mapView(nodes: nodes, echoes: [],
-                userCoordinate: userCoordinate,
-                peerCoordinate: peerCoordinate)
-    }
-
-    func mapView(nodes: [SceneNode],
                  echoes: [EchoItem],
                  userCoordinate: GeoCoordinate?,
-                 peerCoordinate: GeoCoordinate?) -> AnyView {
-        AnyView(ProjectedRouteView(nodes: nodes,
-                                   echoes: echoes,
-                                   userCoordinate: userCoordinate,
-                                   peerCoordinate: peerCoordinate))
+                 peerCoordinate: GeoCoordinate?,
+                 connectsNodes: Bool) -> AnyView {
+        let pins = nodes.map(\.coordinate).filter(\.isValidWGS84)
+        let lines: [OfflineRoute.Line] = connectsNodes && pins.count >= 2 ? [.init(points: pins)] : []
+        return AnyView(ProjectedRouteView(lines: lines, pins: pins, echoes: echoes,
+                                          userCoordinate: userCoordinate, peerCoordinate: peerCoordinate,
+                                          fitsMarkers: true))
     }
 }
 
-/// Equirectangular projection of the route onto a dark canvas with a
-/// contour-like grid, amber route line and aurora position markers.
+/// WGS-84 route or pins on a dark, tile-free canvas.
 private struct ProjectedRouteView: View {
-    let nodes: [SceneNode]
+    let lines: [OfflineRoute.Line]
+    let pins: [GeoCoordinate]
     let echoes: [EchoItem]
     let userCoordinate: GeoCoordinate?
     let peerCoordinate: GeoCoordinate?
+    let fitsMarkers: Bool
 
     var body: some View {
         Canvas { context, size in
-            context.fill(Path(CGRect(origin: .zero, size: size)),
-                         with: .color(Color(red: 0.043, green: 0.051,
-                                            blue: 0.071)))
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.abyssBlack))
             drawGrid(context: context, size: size)
-            let points = projectedPoints(size: size)
-            if points.count >= 2 {
-                var route = Path()
-                route.move(to: points[0])
-                for point in points.dropFirst() { route.addLine(to: point) }
-                context.stroke(
-                    route,
-                    with: .color(Color(red: 0.961, green: 0.725,
-                                       blue: 0.443).opacity(0.35)),
-                    style: StrokeStyle(lineWidth: 9, lineCap: .round,
-                                       lineJoin: .round))
-                context.stroke(
-                    route,
-                    with: .color(Color(red: 0.961, green: 0.725, blue: 0.443)),
-                    style: StrokeStyle(lineWidth: 3.5, lineCap: .round,
-                                       lineJoin: .round))
+            let markers = echoes.compactMap(\.coordinate) + [userCoordinate, peerCoordinate].compactMap { $0 }
+            let fittingPins = fitsMarkers ? pins + markers : pins
+            guard let projection = RouteProjection(lines: lines, pins: fittingPins, size: size) else { return }
+            var shaped = Path()
+            var chords = Path()
+            for line in lines {
+                if line.isChord {
+                    projection.append(line.points, to: &chords)
+                } else {
+                    projection.append(line.points, to: &shaped)
+                }
             }
-            for point in points {
+            context.stroke(chords, with: .color(.dawnAmber.opacity(0.8)),
+                           style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [4, 5]))
+            context.stroke(shaped, with: .color(.dawnAmber.opacity(0.35)),
+                           style: StrokeStyle(lineWidth: 9, lineCap: .round, lineJoin: .round))
+            context.stroke(shaped, with: .color(.dawnAmber),
+                           style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
+            for point in pins.compactMap({ projection.visiblePoint($0) }) {
                 let rect = CGRect(x: point.x - 5, y: point.y - 5,
                                   width: 10, height: 10)
                 context.fill(Path(ellipseIn: rect), with: .color(.dawnAmber))
             }
             for echo in echoes {
-                guard let point = project(echo.coordinate, size: size)
-                else { continue }
+                guard let point = projection.visiblePoint(echo.coordinate) else { continue }
                 // 回声紫 #B39DDB ring with a bright core.
                 let ring = CGRect(x: point.x - 8, y: point.y - 8,
                                   width: 16, height: 16)
@@ -395,14 +388,17 @@ private struct ProjectedRouteView: View {
                     with: .color(Color(red: 0.702, green: 0.616,
                                        blue: 0.859)))
             }
-            if let user = project(userCoordinate, size: size) {
+            if let user = projection.visiblePoint(userCoordinate) {
                 let rect = CGRect(x: user.x - 7, y: user.y - 7,
                                   width: 14, height: 14)
                 let marker = Path(ellipseIn: rect)
                 context.fill(marker, with: .color(.auroraTeal))
                 context.stroke(marker, with: .color(.textPrimary), lineWidth: 2)
+            } else if !fitsMarkers, userCoordinate != nil {
+                context.draw(Text("当前位置在图外").font(.caption).foregroundColor(.auroraTeal),
+                             at: CGPoint(x: size.width / 2, y: size.height - 14))
             }
-            if let peer = project(peerCoordinate, size: size) {
+            if let peer = projection.visiblePoint(peerCoordinate) {
                 let rect = CGRect(x: peer.x - 7, y: peer.y - 7,
                                   width: 14, height: 14)
                 context.fill(Path(ellipseIn: rect), with: .color(.auroraTeal))
@@ -428,36 +424,96 @@ private struct ProjectedRouteView: View {
         }
         context.stroke(path, with: .color(gridColor), lineWidth: 0.6)
     }
+}
 
-    private var allCoordinates: [GeoCoordinate] {
-        var coordinates = nodes.map(\.coordinate)
-        coordinates += echoes.compactMap(\.coordinate)
-        if let userCoordinate { coordinates.append(userCoordinate) }
-        if let peerCoordinate { coordinates.append(peerCoordinate) }
-        return coordinates
+/// Fit once per drawing, not once per vertex. Put the longitude seam in
+/// the largest gap between samples so local date-line routes stay small.
+private struct RouteProjection {
+    let size: CGSize
+    let seam: Double
+    let centerLng: Double
+    let centerLat: Double
+    let latitudeScale: Double
+    let pointsPerDegree: CGFloat
+
+    init?(lines: [OfflineRoute.Line], pins: [GeoCoordinate], size: CGSize) {
+        let points = lines.flatMap(\.points) + pins.filter(\.isValidWGS84)
+        guard let minLat = points.map(\.lat).min(), let maxLat = points.map(\.lat).max(),
+              let minLng = points.map(\.lng).min(), let maxLng = points.map(\.lng).max() else { return nil }
+        let seam: Double
+        if maxLng - minLng < 180 {
+            seam = (minLng + maxLng) / 2 - 180
+        } else {
+            let sorted = points.map(\.lng).sorted()
+            var gapStart = maxLng
+            var gap = minLng + 360 - maxLng
+            for (a, b) in zip(sorted, sorted.dropFirst()) where b - a > gap {
+                gap = b - a
+                gapStart = a
+            }
+            seam = gapStart + gap / 2
+        }
+        let longitude = points.map { Self.wrap($0.lng - seam) }
+        guard var west = longitude.min(), var east = longitude.max() else { return nil }
+        // If a line crosses even the best seam (e.g. a world-spanning ring),
+        // keep both sides of the wrap in frame rather than draw a long chord.
+        if lines.contains(where: { line in
+            zip(line.points, line.points.dropFirst()).contains { pair in
+                abs(Self.wrap(pair.0.lng - seam) - Self.wrap(pair.1.lng - seam)) > 180
+            }
+        }) {
+            west = 0
+            east = 360
+        }
+        let latitude = (minLat + maxLat) / 2
+        let longitudeScale = max(0.01, cos(latitude * .pi / 180))
+        self.size = size
+        self.seam = seam
+        centerLng = (west + east) / 2
+        centerLat = latitude
+        latitudeScale = longitudeScale
+        pointsPerDegree = min(max(1, size.width - 56) / CGFloat(max(0.001, (east - west) * longitudeScale)),
+                              max(1, size.height - 56) / CGFloat(max(0.001, maxLat - minLat)))
     }
 
-    private func project(_ coordinate: GeoCoordinate?,
-                         size: CGSize) -> CGPoint? {
-        guard let coordinate else { return nil }
-        let coordinates = allCoordinates
-        guard let minLat = coordinates.map(\.lat).min(),
-              let maxLat = coordinates.map(\.lat).max(),
-              let minLng = coordinates.map(\.lng).min(),
-              let maxLng = coordinates.map(\.lng).max()
-        else { return nil }
-        let padding: CGFloat = 28
-        let latSpan = max(maxLat - minLat, 0.001)
-        let lngSpan = max(maxLng - minLng, 0.001)
-        let x = padding + CGFloat((coordinate.lng - minLng) / lngSpan)
-            * (size.width - padding * 2)
-        let y = size.height - padding
-            - CGFloat((coordinate.lat - minLat) / latSpan)
-            * (size.height - padding * 2)
-        return CGPoint(x: x, y: y)
+    func visiblePoint(_ coordinate: GeoCoordinate?) -> CGPoint? {
+        guard let coordinate, coordinate.isValidWGS84 else { return nil }
+        // Use the nearest copy to center, so fixes close to a seam aren't lost.
+        let lng = centerLng + Self.wrap(coordinate.lng - seam - centerLng + 180) - 180
+        let point = project(lng: lng, lat: coordinate.lat)
+        let bounds = CGRect(origin: .zero, size: size).insetBy(dx: 8, dy: 8)
+        return bounds.contains(point) ? point : nil
     }
 
-    private func projectedPoints(size: CGSize) -> [CGPoint] {
-        nodes.compactMap { project($0.coordinate, size: size) }
+    func append(_ points: [GeoCoordinate], to path: inout Path) {
+        guard let first = points.first else { return }
+        var a = Self.wrap(first.lng - seam)
+        var lat = first.lat
+        path.move(to: project(lng: a, lat: lat))
+        for point in points.dropFirst() {
+            let b = Self.wrap(point.lng - seam)
+            if abs(b - a) > 180 {
+                let eastbound = b < a
+                let boundary = eastbound ? 360.0 : 0.0
+                let shiftedB = b + (eastbound ? 360 : -360)
+                let crossingLat = lat + (point.lat - lat) * (boundary - a) / (shiftedB - a)
+                path.addLine(to: project(lng: boundary, lat: crossingLat))
+                path.move(to: project(lng: 360 - boundary, lat: crossingLat))
+            }
+            path.addLine(to: project(lng: b, lat: point.lat))
+            a = b
+            lat = point.lat
+        }
+    }
+
+    private func project(lng: Double, lat: Double) -> CGPoint {
+        CGPoint(x: size.width / 2 + CGFloat((lng - centerLng) * latitudeScale) * pointsPerDegree,
+                y: size.height / 2 - CGFloat(lat - centerLat) * pointsPerDegree)
+    }
+
+    private static func wrap(_ lng: Double) -> Double {
+        let remainder = lng.truncatingRemainder(dividingBy: 360)
+        let normalized = remainder < 0 ? remainder + 360 : remainder
+        return normalized == 360 ? 0 : normalized
     }
 }

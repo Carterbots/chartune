@@ -14,6 +14,7 @@ actor SceneClient {
         case httpStatus(Int)
         case missingPackage
         case missingLocalPackage
+        case missingCachedPackage
         case invalidLocalFile
         case invalidArchiveSize
         case invalidRoute
@@ -25,6 +26,7 @@ actor SceneClient {
             case .httpStatus(let code): return "作品下载返回 HTTP \(code)"
             case .missingPackage: return "作品没有可下载的离线包"
             case .missingLocalPackage: return "本地离线包已丢失，请从文件重新导入"
+            case .missingCachedPackage: return "本机没有可读取的离线包，请重新下载"
             case .invalidLocalFile: return "请选择一个 .ctune 文件"
             case .invalidArchiveSize: return "离线包为空或超过 1 GiB"
             case .invalidRoute: return "离线包的路线信息无效"
@@ -138,25 +140,37 @@ actor SceneClient {
                 }
             }
 
-            let nodes: [Node]?
+            let nodes: [SceneNode]
+            let preview: OfflineRoutePreview
             // An unsupported topology is not a package load failure.
             let edges: [ArrivalRoute.Edge]?
             private enum CodingKeys: String, CodingKey { case nodes, edges }
 
             init(from decoder: Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
-                nodes = try container.decodeIfPresent([Node].self, forKey: .nodes)
+                nodes = try (container.decodeIfPresent([Node].self, forKey: .nodes) ?? []).map { try $0.summary() }
                 edges = try? container.decode([ArrivalRoute.Edge].self, forKey: .edges)
+                // Branches, loops and disconnected edges can be drawn even when
+                // they cannot establish a walk's start or prove completion.
+                let edgeSource = container.contains(.edges) ? try container.superDecoder(forKey: .edges) : nil
+                preview = OfflineRoute.read(nodes: nodes, edges: edgeSource)
             }
         }
 
         let meta: Meta?
         let routeGraph: RouteGraph?
 
-        func route() throws -> (nodes: [SceneNode], arrival: ArrivalRoute?) {
-            let nodes = try (routeGraph?.nodes ?? []).map { try $0.summary() }
+        func route() -> (nodes: [SceneNode], arrival: ArrivalRoute?) {
+            let nodes = routeGraph?.nodes ?? []
             let arrival = (routeGraph?.edges).flatMap { ArrivalRoute(nodes: nodes, edges: $0) }
             return (arrival?.orderedNodes ?? nodes, arrival)
+        }
+
+        func preview(manifestMode: String?) -> OfflineRoutePreview {
+            if meta?.mode == SceneMode.relocatable.rawValue || manifestMode == SceneMode.relocatable.rawValue {
+                return .unavailable(.needsPlacement)
+            }
+            return routeGraph?.preview ?? .unavailable(.noEdges)
         }
 
         func navigationStart(nodes: [SceneNode], arrival: ArrivalRoute?, manifestMode: String?) -> GeoCoordinate? {
@@ -192,13 +206,15 @@ actor SceneClient {
     static func embeddedArrivalRoute(scoreJSON: String) -> ArrivalRoute? {
         guard let score = try? JSONDecoder().decode(Score.self, from: Data(scoreJSON.utf8))
         else { return nil }
-        return try? score.route().arrival
+        return score.route().arrival
     }
 
-    static func embeddedNavigationStart(scoreJSON: String) -> GeoCoordinate? {
-        guard let score = try? JSONDecoder().decode(Score.self, from: Data(scoreJSON.utf8)),
-              let route = try? score.route() else { return nil }
-        return score.navigationStart(nodes: route.nodes, arrival: route.arrival, manifestMode: nil)
+    static func embeddedPreview(scoreJSON: String) -> (start: GeoCoordinate?, route: OfflineRoutePreview) {
+        guard let score = try? JSONDecoder().decode(Score.self, from: Data(scoreJSON.utf8))
+        else { return (nil, .unavailable(.invalidGraph)) }
+        let route = score.route()
+        let start = score.navigationStart(nodes: route.nodes, arrival: route.arrival, manifestMode: nil)
+        return (start, score.preview(manifestMode: nil))
     }
 
     func nearby(at coordinate: GeoCoordinate) async throws -> [WalkScene] {
@@ -289,7 +305,8 @@ actor SceneClient {
 
     /// A private, stopped bridge is handed over by the caller. Persist a
     /// revision only after libctune has verified and decoded it successfully.
-    func prepare(_ scene: WalkScene, using bridge: EngineBridge) async throws -> PreparedScene {
+    func prepare(_ scene: WalkScene, using bridge: EngineBridge,
+                 cachedOnly: Bool = false) async throws -> PreparedScene {
         try Task.checkCancellation()
         let root = try offlineDirectory()
         let work = try makeWorkDirectory(in: root)
@@ -301,28 +318,25 @@ actor SceneClient {
             guard let id = UUID(uuidString: rawId),
                   let saved = readSavedScene(id: id, in: root, local: true)
             else { throw CatalogueError.missingLocalPackage }
-            try bridge.loadPackage(at: archiveURL(saved.archiveId, in: root), extractingTo: extracted)
-            try Task.checkCancellation()
-            return try enriched(saved.scene, in: extracted)
+            return try loadSaved(saved, id: id, in: root, using: bridge, extractingTo: extracted)
         }
 
         guard let revision = scene.packageRevision, let id = UUID(uuidString: scene.id)
         else { throw CatalogueError.missingPackage }
         if let saved = readSavedScene(id: id, in: root),
            let savedRevision = saved.scene.packageRevision,
-           savedRevision == revision || savedRevision.updatedAtMs > revision.updatedAtMs {
+           cachedOnly || savedRevision == revision || savedRevision.updatedAtMs > revision.updatedAtMs {
             do {
-                try bridge.loadPackage(at: archiveURL(saved.archiveId, in: root), extractingTo: extracted)
-                try Task.checkCancellation()
-                return try enriched(saved.scene, in: extracted)
-            } catch EngineBridge.EngineError.invalidPackage {
+                return try loadSaved(saved, id: id, in: root, using: bridge, extractingTo: extracted)
+            } catch EngineBridge.EngineError.invalidPackage where !cachedOnly {
                 // A damaged archive can be repaired from the CDN.
-            } catch EngineBridge.EngineError.checksumMismatch {
+            } catch EngineBridge.EngineError.checksumMismatch where !cachedOnly {
                 // Preserve the previous index until replacement succeeds.
             }
             guard savedRevision == revision else { throw CatalogueError.missingPackage }
         }
 
+        guard !cachedOnly else { throw CatalogueError.missingCachedPackage }
         let lookup = try endpoint("api/v1/storage/download-url", query: [
             URLQueryItem(name: "object_key", value: revision.objectKey),
         ])
@@ -345,6 +359,22 @@ actor SceneClient {
         let prepared = try enriched(scene, in: extracted)
         try Task.checkCancellation()
         try save(prepared.scene, id: id, from: incoming, in: root)
+        return prepared
+    }
+
+    private func loadSaved(_ saved: SavedScene, id: UUID, in root: URL, using bridge: EngineBridge,
+                           extractingTo directory: URL) throws -> PreparedScene {
+        try bridge.loadPackage(at: archiveURL(saved.archiveId, in: root), extractingTo: directory)
+        try Task.checkCancellation()
+        let prepared = try enriched(saved.scene, in: directory)
+        try Task.checkCancellation()
+        if saved.scene.offlineRoute == nil || saved.scene.checkedNavigationStart != true {
+            // Backfill only the index for this archive. Cache write failure must
+            // not prevent playback of a verified package.
+            let updated = SavedScene(scene: prepared.scene, archiveId: saved.archiveId)
+            let url = indexURL(id, in: root, local: saved.scene.isLocalImport)
+            try? JSONEncoder().encode(updated).write(to: url, options: .atomic)
+        }
         return prepared
     }
 
@@ -444,7 +474,7 @@ actor SceneClient {
         let score = try decoder.decode(Score.self, from: Data(
             contentsOf: directory.appendingPathComponent("score.json")))
         // Preview/cache nodes never establish arrival. Use only this extracted score.
-        let (nodes, arrivalRoute) = try score.route()
+        let (nodes, arrivalRoute) = score.route()
         if nodes.isEmpty {
             if summary.isLocalImport { throw CatalogueError.invalidRoute }
         } else {
@@ -453,6 +483,7 @@ actor SceneClient {
             }
         }
         var result = summary
+        result.offlineRoute = score.preview(manifestMode: manifest.mode)
         result.checkedNavigationStart = true
         result.navigationStart = score.navigationStart(nodes: nodes, arrival: arrivalRoute, manifestMode: manifest.mode)
         if let author = manifest.author, !author.isEmpty { result.subtitle = author }

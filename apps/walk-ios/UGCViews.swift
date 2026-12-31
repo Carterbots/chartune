@@ -287,7 +287,8 @@ struct UGCView: View {
                     nodes: viewModel.draftNodes,
                     echoes: [],
                     userCoordinate: userCoordinate,
-                    peerCoordinate: nil)
+                    peerCoordinate: nil,
+                    connectsNodes: true)
                     .modifier(WalkMapFrame(height: draftMapHeight, cornerRadius: WalkLayout.cardRadius))
             }
             auditionControls(draft: draft)

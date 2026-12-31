@@ -309,6 +309,13 @@ private struct PreparationView: View {
     @Environment(\.openURL) private var openURL
     @State private var roomId: String = ""
     @State private var pendingDirections: GeoCoordinate?
+    @State private var showsOfflineRoute: Bool
+
+    init(viewModel: WalkViewModel, scene: WalkScene) {
+        self.viewModel = viewModel
+        self.scene = scene
+        _showsOfflineRoute = State(initialValue: scene.offlineRoute != nil || scene.isLocalImport)
+    }
 
     var body: some View {
         ScrollView {
@@ -327,12 +334,7 @@ private struct PreparationView: View {
                     Text(scene.subtitle)
                         .foregroundStyle(Color.textMuted)
                 }
-                viewModel.currentMapAdapter().mapView(
-                    nodes: scene.nodes,
-                    echoes: viewModel.echoController.nearbyEchoes,
-                    userCoordinate: viewModel.userCoordinate,
-                    peerCoordinate: nil)
-                    .modifier(WalkMapFrame(height: WalkLayout.preparationMapHeight))
+                preparationMap
                 routeSummary
                 startDirections
                 nodeList
@@ -345,6 +347,90 @@ private struct PreparationView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(WalkLayout.pagePadding)
+        }
+    }
+
+    private var preparationMap: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            WalkChoiceGroup(title: "地图显示", selection: $showsOfflineRoute,
+                            options: [false, true], label: { $0 ? "离线路线图" : "节点地图" })
+            if showsOfflineRoute {
+                offlineMap
+            } else {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    viewModel.currentMapAdapter().mapView(
+                        nodes: scene.nodes,
+                        echoes: viewModel.echoController.nearbyEchoes,
+                        userCoordinate: viewModel.preparationFix?.coordinate,
+                        peerCoordinate: nil)
+                        .modifier(WalkMapFrame(height: WalkLayout.preparationMapHeight))
+                }
+                Text(scene.hasPackage && !viewModel.isDownloaded(scene)
+                     ? "仅显示目录位置，下载后可查看包内路线。" : "仅显示节点位置，不代表行走顺序。")
+                    .font(.caption)
+                    .foregroundStyle(Color.textMuted)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var offlineMap: some View {
+        switch scene.offlineRoute {
+        case .available(let route):
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let fix = viewModel.preparationFix
+                VStack(alignment: .leading, spacing: 8) {
+                    viewModel.currentMapAdapter().offlineRouteView(route: route, userCoordinate: fix?.coordinate)
+                        .modifier(WalkMapFrame(height: WalkLayout.preparationMapHeight))
+                        .accessibilityLabel("离线路线图，共 \(route.lines.count) 条路段")
+                    Text("上北下南 · 仅示意乐谱路线，不含街道底图或导航。")
+                    if route.lines.contains(where: \.isChord) {
+                        Text("虚线表示按两端节点直连的路段，不代表实际道路。")
+                    }
+                    Label(fix == nil ? "暂无新定位，仅显示路线" : "青色圆点表示图内的当前位置",
+                          systemImage: fix == nil ? "location.slash" : "location.fill")
+                        .foregroundStyle(fix == nil ? Color.textMuted : Color.auroraTeal)
+                }
+                .font(.caption)
+                .foregroundStyle(Color.textMuted)
+            }
+        case .unavailable(let reason):
+            Label(offlineMapMessage(reason), systemImage: "map")
+                .font(.subheadline)
+                .foregroundStyle(Color.textMuted)
+                .modifier(WalkPanel())
+        case nil:
+            VStack(alignment: .leading, spacing: 8) {
+                if viewModel.isPreparingPackage {
+                    ProgressView("正在读取乐谱路线…").tint(Color.dawnAmber)
+                } else if viewModel.isDownloaded(scene) {
+                    Text("旧版缓存尚未保存路线，可从本机离线包重新读取。")
+                    Button(action: viewModel.readSelectedPackagePreview) {
+                        WalkActionLabel(title: "读取包内路线", symbol: "map")
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Color.auroraTeal)
+                } else {
+                    Text("下载并校验离线包后，才能查看乐谱路线。")
+                    Button(action: viewModel.downloadSelectedScene) {
+                        WalkActionLabel(title: "下载离线包", symbol: "arrow.down.circle")
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Color.auroraTeal)
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(Color.textMuted)
+            .modifier(WalkPanel())
+        }
+    }
+
+    private func offlineMapMessage(_ reason: OfflineRoutePreview.Unavailable) -> String {
+        switch reason {
+        case .noEdges: return "乐谱中没有可绘制的路段。"
+        case .invalidGraph: return "乐谱的路段或节点引用无效，无法显示完整路线。"
+        case .tooLarge: return "乐谱路线超过离线预览上限，无法显示完整路线。"
+        case .needsPlacement: return "自由锚定作品尚未落位，暂无固定路线图。"
         }
     }
 
@@ -372,7 +458,7 @@ private struct PreparationView: View {
                     .font(.subheadline)
                     .foregroundStyle(Color.textMuted)
                 if downloaded && scene.checkedNavigationStart != true {
-                    Button(action: viewModel.readSelectedPackageStart) {
+                    Button(action: viewModel.readSelectedPackagePreview) {
                         WalkActionLabel(title: "读取包内起点", symbol: "location")
                     }
                     .buttonStyle(.bordered)

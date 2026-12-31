@@ -203,8 +203,10 @@ final class WalkViewModel: ObservableObject {
     private func showPreparation(for scene: WalkScene) {
         var scene = scene
         if !scene.hasPackage {
+            let preview = SceneClient.embeddedPreview(scoreJSON: scene.scoreJSONString)
             scene.checkedNavigationStart = true
-            scene.navigationStart = SceneClient.embeddedNavigationStart(scoreJSON: scene.scoreJSONString)
+            scene.navigationStart = preview.start
+            scene.offlineRoute = preview.route
         }
         selectedScene = scene
         mapAdapter = MapAdapterFactory.make(for: scene.startNode?.coordinate)
@@ -312,9 +314,9 @@ final class WalkViewModel: ObservableObject {
         return latest
     }
 
-    func readSelectedPackageStart() {
-        guard let scene = selectedScene, scene.hasPackage else { return }
-        preparePackage(scene, startsWalk: false, roomId: nil)
+    func readSelectedPackagePreview() {
+        guard let id = selectedScene?.id, let saved = downloadedScenes[id] else { return }
+        preparePackage(saved, startsWalk: false, roomId: nil, cachedOnly: true)
     }
 
     func downloadSelectedScene() {
@@ -350,7 +352,8 @@ final class WalkViewModel: ObservableObject {
         }
     }
 
-    private func preparePackage(_ scene: WalkScene, startsWalk: Bool, roomId: String?) {
+    private func preparePackage(_ scene: WalkScene, startsWalk: Bool, roomId: String?,
+                                cachedOnly: Bool = false) {
         guard phase == .preparing, prepareTask == nil, scene.hasPackage
         else { return }
         isPreparingPackage = true
@@ -364,7 +367,7 @@ final class WalkViewModel: ObservableObject {
             }
             do {
                 let bridge = try EngineBridge()
-                let prepared = try await client.prepare(scene, using: bridge)
+                let prepared = try await client.prepare(scene, using: bridge, cachedOnly: cachedOnly)
                 let ready = prepared.scene
                 try Task.checkCancellation()
                 guard let self, self.phase == .preparing, self.selectedScene?.id == ready.id

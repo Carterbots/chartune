@@ -35,6 +35,7 @@ targets:
       - LocationManager.swift
       - MapAdapter.swift
       - Models.swift
+      - OfflineRoute.swift
       - SceneClient.swift
       - SyncClient.swift
       - UGCModels.swift

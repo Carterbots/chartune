@@ -11,6 +11,10 @@ struct GeoCoordinate: Codable, Equatable, Hashable, Sendable {
     var lat: Double
     var lng: Double
 
+    var isValidWGS84: Bool {
+        (-90...90).contains(lat) && (-180...180).contains(lng)
+    }
+
     /// Great-circle distance in meters.
     func distanceMeters(to other: GeoCoordinate) -> Double {
         let earthRadiusM = 6_371_008.8
@@ -150,6 +154,7 @@ struct WalkScene: Identifiable, Codable, Equatable, Sendable {
     var navigationStart: GeoCoordinate? = nil
     // Nil for online previews and old indexes without a score-derived result.
     var checkedNavigationStart: Bool? = nil
+    var offlineRoute: OfflineRoutePreview? = nil
 
     var isLocalImport: Bool { id.hasPrefix(Self.localImportPrefix) }
     var hasPackage: Bool { isLocalImport || packageRevision != nil }
