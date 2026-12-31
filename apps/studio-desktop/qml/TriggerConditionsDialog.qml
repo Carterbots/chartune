@@ -10,8 +10,18 @@ Dialog {
     height: Math.min(640, parent.height - 24)
     modal: true
     closePolicy: Popup.NoAutoClose
-    signal applied(string json)
+    signal draftUpdated(string json)
 
+    property string initialForm: ""
+    readonly property bool modified: formSnapshot() !== initialForm
+
+    function formSnapshot() {
+        return JSON.stringify([
+            edgePicker.currentIndex, directionPicker.currentIndex,
+            progressStart.text, progressEnd.text, speedMin.text, speedMax.text,
+            weatherField.text, sunField.text, dwellField.text, dwellSpeed.text
+        ])
+    }
     property var triggerDraft: []
     property var edges: []
     readonly property var directions: ["", "any", "forward", "reverse"]
@@ -99,6 +109,7 @@ Dialog {
         sunField.text = listText(conditions.sun_phase)
         dwellField.text = numberOrEmpty(conditions.stationary_ms)
         dwellSpeed.text = numberOrEmpty(conditions.stationary_speed_mps)
+        initialForm = formSnapshot()
         errorLabel.text = value === undefined || value === null || objectValue(value)
             ? "" : "此触发器的 conditions 不是对象，请先在 JSON 中修正。"
     }
@@ -130,7 +141,7 @@ Dialog {
         return result
     }
 
-    function apply() {
+    function applyToDraft() {
         const trigger = triggerDraft[triggerPicker.currentIndex]
         if (!trigger) return
         try {
@@ -174,7 +185,7 @@ Dialog {
             }
             if (Object.keys(conditions).length) trigger.conditions = conditions
             else delete trigger.conditions
-            applied(JSON.stringify(triggerDraft, null, 2))
+            editor.draftUpdated(JSON.stringify(triggerDraft, null, 2))
             close()
         } catch (error) {
             errorLabel.text = error.message
@@ -182,12 +193,26 @@ Dialog {
     }
 
     contentItem: ColumnLayout {
-        Label { text: "选择要编辑的触发器" }
-        ComboBox {
-            id: triggerPicker
+        Label {
+            text: editor.modified ? "应用或还原当前修改后，可切换触发器。" : "选择要编辑的触发器"
             Layout.fillWidth: true
-            Accessible.name: "触发器"
-            onActivated: editor.loadSelected()
+            wrapMode: Text.Wrap
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            ComboBox {
+                id: triggerPicker
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                Accessible.name: "触发器"
+                enabled: !editor.modified
+                onActivated: editor.loadSelected()
+            }
+            Button {
+                text: "还原条件"
+                enabled: editor.modified
+                onClicked: editor.loadSelected()
+            }
         }
         ScrollView {
             id: formScroll
@@ -238,6 +263,6 @@ Dialog {
     }
     footer: DialogButtonBox {
         Button { text: "取消"; DialogButtonBox.buttonRole: DialogButtonBox.ActionRole; onClicked: editor.close() }
-        Button { text: "应用到草稿"; DialogButtonBox.buttonRole: DialogButtonBox.ActionRole; onClicked: editor.apply() }
+        Button { text: "应用到草稿"; enabled: editor.modified; DialogButtonBox.buttonRole: DialogButtonBox.ActionRole; onClicked: editor.applyToDraft() }
     }
 }

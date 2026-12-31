@@ -245,7 +245,7 @@ ApplicationWindow {
     TriggerConditionsDialog {
         id: triggerConditions
         parent: Overlay.overlay
-        onApplied: function(json) {
+        onDraftUpdated: function(json) {
             scoreEditor.drafts.triggers = json
             sectionText.text = json
         }
