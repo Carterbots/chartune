@@ -58,12 +58,16 @@ data class WalkUiState(
     val walkedDistanceM: Double = 0.0,
     val arrivalStatus: WalkArrivalStatus = WalkArrivalStatus.UNKNOWN_ENDPOINT,
     val finishResult: WalkFinishResult? = null,
+    val finishedWalkId: String? = null,
     val exportingWav: Boolean = false,
     val exportedWavUri: android.net.Uri? = null,
     val wavExportUnavailableReason: String? = null,
     val walkHistory: List<WalkHistoryEntry> = emptyList(),
     val walkHistoryLoading: Boolean = true,
+    val walkHistoryPartial: Boolean = false,
     val walkHistoryError: String? = null,
+    val deletingHistoryId: String? = null,
+    val failedHistoryDeleteId: String? = null,
     val errorMessage: String? = null,
 )
 
@@ -80,7 +84,6 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     private val weatherClient = WeatherClient()
     private val walkHistory = WalkHistory(File(appContext.noBackupFilesDir, "walk-history.json"))
     private val historyMutex = Mutex()
-    private var finishedWalk: WalkHistoryEntry? = null
     private val sceneClient = SceneClient(File(appContext.noBackupFilesDir, "packages"))
     private var nearby = emptyList<SceneSummary>()
     private val downloaded = mutableMapOf<String, SceneSummary>()
@@ -142,8 +145,10 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             historyMutex.withLock {
                 try {
-                    val records = withContext(Dispatchers.IO) { walkHistory.read() }
-                    _uiState.update { it.copy(walkHistory = records) }
+                    val snapshot = withContext(Dispatchers.IO) { walkHistory.read() }
+                    _uiState.update {
+                        it.copy(walkHistory = snapshot.records, walkHistoryPartial = !snapshot.complete)
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -279,10 +284,10 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun backToDiscover() {
-        if (_uiState.value.exportingWav) return
-        if (_uiState.value.screen == WalkScreen.FINISHED) {
+        val state = _uiState.value
+        if (state.exportingWav || state.deletingHistoryId != null) return
+        if (state.screen == WalkScreen.FINISHED) {
             stopPlayback()
-            finishedWalk = null
             walkEvents.clear()
         }
         preparationJob?.cancel()
@@ -290,7 +295,8 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         leaveRoom()
         echoController.reset()
         _uiState.update {
-            it.copy(screen = WalkScreen.DISCOVER, selectedScene = null,
+            it.copy(screen = WalkScreen.DISCOVER, selectedScene = null, finishedWalkId = null,
+                failedHistoryDeleteId = null,
                 arrivalStatus = WalkArrivalStatus.UNKNOWN_ENDPOINT, finishResult = null,
                 preparing = false, updateAvailable = false, errorMessage = null)
         }
@@ -432,21 +438,20 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             replayEventCount = replayEventCount,
         )
         val unavailableReason = wavExportUnavailableReason(durationMs)
-        finishedWalk = summary
         _uiState.update {
-            it.copy(screen = WalkScreen.FINISHED, finishResult = result,
+            it.copy(screen = WalkScreen.FINISHED, finishResult = result, finishedWalkId = summary.id,
                 walkFinishedAtUtcMs = summary.finishedAtUtcMs, walkDurationMs = durationMs,
                 walkedDistanceM = summary.distanceM, wavExportUnavailableReason = unavailableReason)
         }
-        persistWalkSummary(summary)
+        updateHistory(HistoryChange.SAVE, summary.id) { walkHistory.save(summary) }
     }
 
     fun exportWalkWav() {
         val state = _uiState.value
         val player = engine ?: return
-        val summary = finishedWalk ?: return
+        val walkId = state.finishedWalkId ?: return
         if (state.screen != WalkScreen.FINISHED || state.exportingWav || state.wavExportUnavailableReason != null) return
-        val duration = wavRenderDurationMs(summary.durationMs ?: return)
+        val duration = wavRenderDurationMs(state.walkDurationMs)
         val events = walkEvents.toList()
         _uiState.update { it.copy(exportingWav = true, errorMessage = null) }
         viewModelScope.launch {
@@ -485,7 +490,9 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 _uiState.update { it.copy(exportedWavUri = uri) }
-                persistWalkSummary(summary.copy(exportedWavUri = uri.toString()), afterExport = true)
+                updateHistory(HistoryChange.EXPORT, walkId) {
+                    walkHistory.markExported(walkId, uri.toString())
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -551,18 +558,50 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun wavFrameAt(offsetMs: Long): Long = offsetMs * walkSampleRate / 1_000L
 
-    private fun persistWalkSummary(summary: WalkHistoryEntry, afterExport: Boolean = false) {
+    fun deleteHistoryEntry(id: String) {
+        val state = _uiState.value
+        if (state.screen != WalkScreen.FINISHED || state.deletingHistoryId != null ||
+            state.walkHistoryPartial || state.walkHistory.none { it.id == id }) return
+
+        // Keep the finished session, replay events and share URI independent of its history row.
+        _uiState.update { it.copy(deletingHistoryId = id, failedHistoryDeleteId = null) }
+        updateHistory(HistoryChange.DELETE, id) { walkHistory.delete(id) }
+    }
+
+    private enum class HistoryChange { SAVE, EXPORT, DELETE }
+
+    private fun updateHistory(
+        change: HistoryChange,
+        id: String,
+        write: () -> List<WalkHistoryEntry>,
+    ) {
         viewModelScope.launch {
             historyMutex.withLock {
                 try {
-                    val records = withContext(Dispatchers.IO + NonCancellable) { walkHistory.save(summary) }
-                    _uiState.update { it.copy(walkHistory = records, walkHistoryError = null) }
+                    val records = withContext(Dispatchers.IO + NonCancellable) { write() }
+                    _uiState.update { state ->
+                        // Deleting another row or skipping a missing export target
+                        // must not hide a failure to save the current walk.
+                        val clearError = when (change) {
+                            HistoryChange.SAVE -> true
+                            HistoryChange.EXPORT -> records.any { it.id == id }
+                            HistoryChange.DELETE -> id == state.finishedWalkId
+                        }
+                        state.copy(walkHistory = records, walkHistoryPartial = false,
+                            walkHistoryError = if (clearError) null else state.walkHistoryError)
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    val message = if (afterExport) "WAV 已导出，但未能更新本机行走记录"
-                        else "未能保存本次行走记录"
-                    _uiState.update { it.copy(walkHistoryError = message) }
+                    _uiState.update { state ->
+                        when (change) {
+                            HistoryChange.SAVE -> state.copy(walkHistoryError = "未能保存本次行走记录")
+                            HistoryChange.EXPORT -> state.copy(walkHistoryError = "WAV 已导出，但未能更新本机行走记录")
+                            HistoryChange.DELETE -> state.copy(failedHistoryDeleteId = id)
+                        }
+                    }
+                } finally {
+                    if (change == HistoryChange.DELETE) _uiState.update { it.copy(deletingHistoryId = null) }
                 }
             }
         }

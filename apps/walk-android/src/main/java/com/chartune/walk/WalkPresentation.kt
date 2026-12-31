@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +43,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.time.Instant
@@ -223,6 +225,7 @@ internal fun FinishedScreen(
     onBackToDiscover: () -> Unit,
     onExportWav: () -> Unit,
     onShareWav: (android.net.Uri) -> Unit,
+    onDeleteHistory: (String) -> Unit,
 ) {
     val (title, description) = when (state.finishResult) {
         WalkFinishResult.COMPLETED -> "完走" to "已确认到达终点。再走一遍，会听见不一样的声部。"
@@ -273,15 +276,47 @@ internal fun FinishedScreen(
                 onOpenEchoList = onOpenEchoList,
             )
         }
-        WalkPrimaryButton("回到发现", onClick = onBackToDiscover, enabled = !state.exportingWav)
-        FinishedHistory(state)
+        WalkPrimaryButton("回到发现", onClick = onBackToDiscover,
+            enabled = !state.exportingWav && state.deletingHistoryId == null)
+        FinishedHistory(state, onDeleteHistory)
     }
 }
 
 @Composable
-private fun FinishedHistory(state: WalkUiState) {
+private fun FinishedHistory(state: WalkUiState, onDeleteHistory: (String) -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
+    var pendingId by rememberSaveable { mutableStateOf<String?>(null) }
     val records = state.walkHistory
+    val pending = records.firstOrNull { it.id == pendingId }
+    if (pending != null) {
+        AlertDialog(
+            onDismissRequest = { pendingId = null },
+            containerColor = SlatePanel,
+            title = { Text("删除这条本机行走记录？", color = TextPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(pending.displayTitle, color = TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(pending.displayStart, color = TextMuted)
+                    Text("仅删除本机摘要，无法撤销。系统媒体库中的 WAV 会保留。", color = TextPrimary)
+                    if (pending.id == state.finishedWalkId && state.wavExportUnavailableReason == null) {
+                        val message = when {
+                            state.exportingWav -> "本次 WAV 将继续生成，完成后仍可分享。"
+                            state.exportedWavUri != null -> "仍可在本页分享本次 WAV。"
+                            else -> "仍可在本页生成并分享本次 WAV。"
+                        }
+                        Text(message, color = TextMuted)
+                    }
+                }
+            },
+            confirmButton = {
+                WalkTextAction("删除", {
+                    pendingId = null
+                    onDeleteHistory(pending.id)
+                }, WalkError, enabled = state.deletingHistoryId == null)
+            },
+            dismissButton = { WalkTextAction("取消", { pendingId = null }, AuroraCyan) },
+        )
+    }
     WalkPanel {
         Text(
             "本机行走记录",
@@ -290,6 +325,10 @@ private fun FinishedHistory(state: WalkUiState) {
             fontSize = 17.sp,
             fontWeight = FontWeight.SemiBold,
         )
+        if (state.walkHistoryPartial) {
+            Text("部分本机记录无法读取；为保留原文件，历史暂不可写入或删除。",
+                color = WalkError, fontSize = 14.sp)
+        }
         state.walkHistoryError?.let { Text(it, color = WalkError, fontSize = 14.sp) }
         if (records.isEmpty()) {
             if (state.walkHistoryError == null) {
@@ -305,24 +344,44 @@ private fun FinishedHistory(state: WalkUiState) {
                 WalkFinishResult.ENDED_EARLY -> "提前结束"
                 WalkFinishResult.UNVERIFIED -> "未验证"
             }
-            Text(entry.sceneTitle.ifBlank { entry.sceneId.ifBlank { "未知作品" } }, color = TextPrimary, fontSize = 15.sp)
-            Text(
-                "${historyTimeFormatter.format(Instant.ofEpochMilli(entry.startedAtUtcMs))} UTC",
-                color = TextMuted, fontSize = 13.sp,
-            )
+            val current = entry.id == state.finishedWalkId
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(entry.displayTitle, color = TextPrimary, fontSize = 15.sp)
+                    Text(if (current) "本次 · ${entry.displayStart}" else entry.displayStart,
+                        color = TextMuted, fontSize = 13.sp)
+                }
+                WalkTextAction(
+                    label = if (state.deletingHistoryId == entry.id) "删除中…" else "删除",
+                    onClick = { pendingId = entry.id },
+                    color = WalkError,
+                    enabled = state.deletingHistoryId == null && !state.walkHistoryPartial,
+                )
+            }
+            if (state.failedHistoryDeleteId == entry.id) {
+                Text("删除失败，记录已保留。请重试。", color = WalkError, fontSize = 14.sp)
+            }
             val eventDetails = entry.replayEventCount?.let { "$it 条重放事件" }
                 ?: "${entry.eventCount} 条环境事件（旧记录计数）"
             val details = "$result · ${formatDistance(entry.distanceM)} · ${formatDuration(entry.displayDurationMs)} · $eventDetails"
             Text(
-                if (entry.exportedWavUri != null) "$details · 已导出 WAV" else details,
+                when {
+                    current && state.exportingWav -> "$details · 正在生成 WAV…"
+                    entry.exportedWavUri != null -> "$details · 已导出 WAV"
+                    else -> details
+                },
                 color = TextMuted, fontSize = 13.sp,
             )
         }
         if (records.size > 3) {
-            WalkTextAction(if (expanded) "收起记录" else "查看全部 ${records.size} 条", { expanded = !expanded }, AuroraCyan)
+            WalkTextAction(if (expanded) "收起记录" else "查看全部 ${records.size} 条",
+                { expanded = !expanded }, AuroraCyan, enabled = state.deletingHistoryId == null)
         }
     }
 }
+
+private val WalkHistoryEntry.displayTitle: String get() = sceneTitle.ifBlank { sceneId.ifBlank { "未知作品" } }
+private val WalkHistoryEntry.displayStart: String get() = "${historyTimeFormatter.format(Instant.ofEpochMilli(startedAtUtcMs))} UTC"
 
 private val historyTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm", Locale.ROOT)
     .withZone(ZoneOffset.UTC)

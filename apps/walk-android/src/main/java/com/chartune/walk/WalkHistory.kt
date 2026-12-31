@@ -1,7 +1,10 @@
 package com.chartune.walk
 
+import android.util.JsonReader
+import android.util.JsonToken
 import java.io.File
 import java.io.IOException
+import java.io.StringReader
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
@@ -30,10 +33,18 @@ data class WalkHistoryEntry(
 
 /** All I/O is called off the main thread. The lock also covers overlapping ViewModels. */
 internal class WalkHistory(private val file: File) {
-    fun read(): List<WalkHistoryEntry> = synchronized(fileLock) { readFile() }
+    data class Snapshot(val records: List<WalkHistoryEntry>, val complete: Boolean)
+
+    fun read(): Snapshot = synchronized(fileLock) { readFile() }
+
+    private fun readForWrite(): List<WalkHistoryEntry> {
+        val snapshot = readFile()
+        if (!snapshot.complete) throw IOException("Walk history contains unreadable, duplicate or excess records")
+        return snapshot.records
+    }
 
     fun save(entry: WalkHistoryEntry): List<WalkHistoryEntry> = synchronized(fileLock) {
-        val records = readFile()
+        val records = readForWrite()
         val normalized = entry.copy(
             sceneTitle = entry.sceneTitle.take(MAX_TEXT_LENGTH),
             sceneId = entry.sceneId.take(MAX_TEXT_LENGTH),
@@ -47,19 +58,50 @@ internal class WalkHistory(private val file: File) {
         writeFile(updated)
     }
 
-    private fun readFile(): List<WalkHistoryEntry> {
-        if (!file.exists()) return emptyList()
+    fun delete(id: String): List<WalkHistoryEntry> = synchronized(fileLock) {
+        val records = readForWrite()
+        val remaining = records.filterNot { it.id == id }
+        if (remaining.size == records.size) records else writeFile(remaining)
+    }
+
+    // A bounce may finish after deletion or eviction, even in another ViewModel.
+    // Only patch the existing row under the same lock as the disk read.
+    fun markExported(id: String, uri: String): List<WalkHistoryEntry> = synchronized(fileLock) {
+        val records = readForWrite()
+        val index = records.indexOfFirst { it.id == id }
+        if (index < 0) return@synchronized records
+        val safeUri = safeWavUri(uri) ?: throw IOException("Invalid MediaStore audio URI")
+        val updated = records.toMutableList()
+        updated[index] = records[index].copy(exportedWavUri = safeUri)
+        writeFile(updated)
+    }
+
+    private fun readFile(): Snapshot {
+        if (Files.notExists(file.toPath())) return Snapshot(emptyList(), complete = true)
         if (file.length() > MAX_FILE_BYTES) throw IOException("Walk history exceeds size limit")
         val root = try {
-            JSONObject(file.readText(Charsets.UTF_8))
+            val text = file.readBytes().decodeToString(throwOnInvalidSequence = true)
+            // Android's JSONObject accepts lenient syntax, repeated version/records
+            // keys and trailing data. Don't mistake such input for a writable snapshot.
+            JsonReader(StringReader(text)).use { input ->
+                input.beginObject()
+                val keys = mutableSetOf<String>()
+                while (input.hasNext()) {
+                    if (!keys.add(input.nextName())) throw IOException("Duplicate walk history key")
+                    input.skipValue()
+                }
+                input.endObject()
+                if (input.peek() != JsonToken.END_DOCUMENT) throw IOException("Trailing data in walk history")
+            }
+            JSONObject(text)
         } catch (error: JSONException) {
             // Preserve corrupt bytes: returning an empty snapshot here would let
             // the next save silently replace the user's only history copy.
             throw IOException("Walk history JSON is corrupt", error)
         }
         // Accept unversioned legacy data; do not overwrite a file from a newer app.
-        val version = if (root.isNull("version")) null else root.opt("version")?.toString()
-        if (version != null && version != "0" && version != VERSION.toString()) {
+        val version = root.opt("version")?.toString()
+        if (root.has("version") && version != "0" && version != VERSION.toString()) {
             throw IOException("Unsupported walk history version")
         }
         val rows = root.optJSONArray("records")
@@ -75,7 +117,7 @@ internal class WalkHistory(private val file: File) {
         if (rows.length() > 0 && decoded.isEmpty()) {
             throw IOException("Walk history contains no readable records")
         }
-        return decoded
+        return Snapshot(decoded, complete = decoded.size == rows.length())
     }
 
     private fun writeFile(records: List<WalkHistoryEntry>): List<WalkHistoryEntry> {

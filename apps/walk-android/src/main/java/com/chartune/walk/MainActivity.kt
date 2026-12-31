@@ -223,6 +223,7 @@ private fun WalkApp(viewModel: WalkViewModel = viewModel()) {
                     onOpenEchoList = { overlay = Overlay.ECHO_LIST },
                     onBackToDiscover = viewModel::backToDiscover,
                     onExportWav = viewModel::exportWalkWav,
+                    onDeleteHistory = viewModel::deleteHistoryEntry,
                     onShareWav = { uri ->
                         val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
                             type = "audio/wav"
