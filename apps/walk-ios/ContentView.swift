@@ -528,7 +528,9 @@ private struct WalkingView: View {
                             listTitle: "附近回声 \(viewModel.echoController.nearbyEchoes.count)",
                             onRecord: {
                                 showsEchoRecord = viewModel.beginEchoRecording()
-                            }, onList: { showsEchoList = true })
+                            }, onList: { showsEchoList = true },
+                            recordEnabled: viewModel.phase == .walking &&
+                                viewModel.userCoordinate != nil)
         }
         .multilineTextAlignment(.center)
     }
@@ -694,7 +696,8 @@ private struct FinishedView: View {
                 WalkEchoActions(recordTitle: "在此留一段回声", listTitle: "我的回声",
                                 onRecord: {
                                     showsEchoRecord = viewModel.beginEchoRecording()
-                                }, onList: { showsEchoList = true })
+                                }, onList: { showsEchoList = true },
+                                recordEnabled: viewModel.userCoordinate != nil)
             }
             bounceExportControls
             ShareLink(item: shareText) {

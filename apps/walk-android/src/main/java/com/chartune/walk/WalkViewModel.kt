@@ -41,6 +41,8 @@ data class WalkUiState(
     val updateAvailable: Boolean = false,
     val selectedScene: SceneSummary? = null,
     val location: GeoPoint? = null,
+    /** Last accepted walk coordinate, retained only for the finished-page Echo action. */
+    val finishedLocation: GeoPoint? = null,
     val speedMps: Float = 0f,
     val headingDeg: Float = 0f,
     val weather: WeatherSnapshot? = null,
@@ -211,8 +213,9 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     fun beginEchoRecording() {
         val state = _uiState.value
         if (state.walkPaused) return
+        if (state.screen != WalkScreen.WALKING && state.screen != WalkScreen.FINISHED) return
         val scene = state.selectedScene
-        val point = state.location
+        val point = if (state.screen == WalkScreen.FINISHED) state.finishedLocation else state.location
         if (scene?.isLocalImport == true) {
             setError("本地导入作品不支持 Echo 回声")
             return
@@ -305,6 +308,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         echoController.reset()
         _uiState.update {
             it.copy(screen = WalkScreen.DISCOVER, selectedScene = null, finishedWalkId = null,
+                finishedLocation = null,
                 failedHistoryDeleteId = null,
                 arrivalStatus = WalkArrivalStatus.UNKNOWN_ENDPOINT, finishResult = null,
                 preparing = false, updateAvailable = false, errorMessage = null)
@@ -394,7 +398,8 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                     lastFix = lastFix?.takeIf { it.isFreshAt(startedElapsedMs) }
                     _uiState.update {
                         it.copy(screen = WalkScreen.WALKING, selectedScene = ready, playback = null,
-                            location = lastFix?.point, headingDeg = lastFix?.headingDeg ?: 0f,
+                            location = lastFix?.point, finishedLocation = null,
+                            headingDeg = lastFix?.headingDeg ?: 0f,
                             speedMps = lastFix?.speedMps ?: -1f,
                             walkStartedAtUtcMs = startedUtcMs,
                             walkFinishedAtUtcMs = 0L, walkDurationMs = 0L, walkedDistanceM = 0.0,
@@ -476,6 +481,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         // History and bounce share a single elapsed timeline, including paused silence.
         val durationMs = SystemClock.elapsedRealtime() - startedElapsedMs
         val finishedUtcMs = System.currentTimeMillis()
+        val finalLocation = state.location ?: lastFix?.point
         // Disconnect while logging is still active; then freeze before
         // returning to the main loop, where Echo's fade can finish later.
         echoController.endWalk()
@@ -503,6 +509,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         val unavailableReason = wavExportUnavailableReason(durationMs)
         _uiState.update {
             it.copy(screen = WalkScreen.FINISHED, walkPaused = false, location = null,
+                finishedLocation = finalLocation,
                 finishResult = result, finishedWalkId = summary.id,
                 walkFinishedAtUtcMs = summary.finishedAtUtcMs, walkDurationMs = durationMs,
                 walkedDistanceM = summary.distanceM, wavExportUnavailableReason = unavailableReason)

@@ -284,6 +284,7 @@ internal fun FinishedScreen(
                 listLabel = "我的回声",
                 onRecordEcho = onRecordEcho,
                 onOpenEchoList = onOpenEchoList,
+                recordEnabled = state.finishedLocation != null,
             )
         }
         WalkPrimaryButton("回到发现", onClick = onBackToDiscover,
@@ -449,6 +450,7 @@ private fun EchoActions(
     listLabel: String,
     onRecordEcho: () -> Unit,
     onOpenEchoList: () -> Unit,
+    recordEnabled: Boolean = true,
 ) {
     val labelStyle = MaterialTheme.typography.labelLarge
     val textMeasurer = rememberTextMeasurer()
@@ -461,12 +463,14 @@ private fun EchoActions(
         }
         if (longestLabel <= labelWidth) {
             Row(horizontalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING)) {
-                WalkOutlinedAction(recordLabel, onRecordEcho, Modifier.weight(1f), accent = EchoViolet)
+                WalkOutlinedAction(recordLabel, onRecordEcho, Modifier.weight(1f), accent = EchoViolet,
+                    enabled = recordEnabled)
                 WalkOutlinedAction(listLabel, onOpenEchoList, Modifier.weight(1f), accent = EchoViolet)
             }
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING)) {
-                WalkOutlinedAction(recordLabel, onRecordEcho, Modifier.fillMaxWidth(), accent = EchoViolet)
+                WalkOutlinedAction(recordLabel, onRecordEcho, Modifier.fillMaxWidth(), accent = EchoViolet,
+                    enabled = recordEnabled)
                 WalkOutlinedAction(listLabel, onOpenEchoList, Modifier.fillMaxWidth(), accent = EchoViolet)
             }
         }

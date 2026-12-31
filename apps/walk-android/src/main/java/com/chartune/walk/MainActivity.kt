@@ -145,7 +145,8 @@ private fun WalkApp(viewModel: WalkViewModel = viewModel()) {
         }
     }
     val startEchoRecording: () -> Unit = {
-        if (state.selectedScene == null || state.location == null) {
+        val echoLocation = state.location ?: state.finishedLocation
+        if (state.selectedScene == null || echoLocation == null) {
             viewModel.beginEchoRecording()
         } else {
             overlay = Overlay.ECHO_RECORD

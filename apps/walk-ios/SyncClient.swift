@@ -31,6 +31,9 @@ final class SyncClient: ObservableObject {
     private var pongTimeoutTask: Task<Void, Never>?
     private var peerExpiryTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
+    private var peerDeliveryPaused = false
+    private var peerDeliveryGeneration = UUID()
+    private var peerResumeUtcMs: Int64?
     private var roomId: String?
     private var token: String?
     private var reconnectAttempt = 0
@@ -52,7 +55,27 @@ final class SyncClient: ObservableObject {
         openConnection()
     }
 
+    func pausePeerDelivery() {
+        peerDeliveryPaused = true
+        peerDeliveryGeneration = UUID()
+        peerResumeUtcMs = nil
+        peerExpiryTask?.cancel()
+        peerExpiryTask = nil
+        onPeerState?(nil)
+    }
+
+    func resumePeerDelivery() {
+        peerDeliveryPaused = false
+        peerDeliveryGeneration = UUID()
+        peerResumeUtcMs = Int64(Date().timeIntervalSince1970 * 1_000)
+        peerExpiryTask?.cancel()
+        peerExpiryTask = nil
+    }
+
     func disconnect() {
+        peerDeliveryPaused = false
+        peerDeliveryGeneration = UUID()
+        peerResumeUtcMs = nil
         roomId = nil
         token = nil
         teardown()
@@ -62,7 +85,7 @@ final class SyncClient: ObservableObject {
     /// Broadcast the local walker's WGS-84 position to the room.
     func send(coordinate: GeoCoordinate, headingDeg: Double,
               timestampUtcMs: Int64) {
-        guard let task, state == .connected else { return }
+        guard !peerDeliveryPaused, let task, state == .connected else { return }
         let peerState = PeerState(
             userId: userId,
             lat: coordinate.lat,
@@ -176,14 +199,18 @@ final class SyncClient: ObservableObject {
         @unknown default:
             data = nil
         }
-        guard let data,
+        guard !peerDeliveryPaused,
+              let data,
               let peerState = try? JSONDecoder().decode(
                   PeerState.self, from: data),
               peerState.type == "peer_state",
-              peerState.userId != userId
+              peerState.userId != userId,
+              peerState.timestampMs > 0,
+              peerResumeUtcMs.map({ peerState.timestampMs > $0 }) ?? true
         else { return }
-        // Use local elapsed time so differences between device clocks
-        // do not determine the lifetime of a fix.
+        let deliveryGeneration = peerDeliveryGeneration
+        // Use local elapsed time for expiry; UTC is only a conservative
+        // boundary that rejects frames captured before resume.
         peerExpiryTask?.cancel()
         peerExpiryTask = Task { @MainActor [weak self] in
             do {
@@ -191,10 +218,12 @@ final class SyncClient: ObservableObject {
             } catch {
                 return
             }
-            guard !Task.isCancelled, let self, self.task === task else { return }
+            guard !Task.isCancelled, let self, self.task === task,
+                  !self.peerDeliveryPaused else { return }
             self.peerExpiryTask = nil
             self.onPeerState?(nil)
         }
+        guard deliveryGeneration == peerDeliveryGeneration, !peerDeliveryPaused else { return }
         onPeerState?(peerState)
     }
 

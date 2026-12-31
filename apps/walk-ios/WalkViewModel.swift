@@ -139,6 +139,10 @@ final class WalkViewModel: ObservableObject {
     /// nearest score node.
     func beginEchoRecording() -> Bool {
         if echoController.recordPhase != .idle { return true }
+        guard phase != .paused else {
+            errorMessage = "暂停行走期间不能在旧位置录制回声，请先继续并获得新定位"
+            return false
+        }
         guard let scene = selectedScene,
               let coordinate = userCoordinate
                   ?? locationManager.lastSample?.coordinate
@@ -221,6 +225,7 @@ final class WalkViewModel: ObservableObject {
         discardBounceExport()
         stopWalk(releaseEngine: true)
         echoController.reset()
+        syncClient.resumePeerDelivery()
         selectedScene = nil
         phase = .discovering
         userCoordinate = nil
@@ -423,10 +428,12 @@ final class WalkViewModel: ObservableObject {
         appendControlEvent(CTUNE_BOUNCE_EVENT_PAUSE)
         phase = .paused
         locationManager.stop()
+        userCoordinate = nil
         lastWalkCoordinate = nil
         peerHasEngineState = false // ctune_pause already invalidated the peer.
         peerCoordinate = nil
         echoController.pauseForWalk()
+        syncClient.pausePeerDelivery()
     }
 
     func resumeWalk() {
@@ -438,6 +445,7 @@ final class WalkViewModel: ObservableObject {
             resumedAt = now
             arrival?.resume(at: now)
             echoController.resumeForWalk()
+            syncClient.resumePeerDelivery()
             phase = .walking
             locationManager.start(.walking)
         } catch {

@@ -190,12 +190,14 @@ struct WalkEchoActions: View {
     let listTitle: String
     let onRecord: () -> Void
     let onList: () -> Void
+    var recordEnabled: Bool = true
 
     var body: some View {
         WalkActionPair {
             Button(action: onRecord) {
                 WalkActionLabel(title: recordTitle, symbol: "mic.circle.fill")
             }
+            .disabled(!recordEnabled)
             Button(action: onList) {
                 WalkActionLabel(title: listTitle, symbol: "waveform.circle")
             }
