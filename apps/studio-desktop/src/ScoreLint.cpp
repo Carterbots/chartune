@@ -12,6 +12,7 @@
 #include <QtMath>
 
 #include <algorithm>
+#include <utility>
 
 namespace {
 
@@ -47,7 +48,7 @@ double haversineMeters(double lat_a, double lng_a, double lat_b,
                      std::cos(qDegreesToRadians(lat_a)) *
                          std::cos(qDegreesToRadians(lat_b)) *
                          std::sin(d_lng / 2.0) * std::sin(d_lng / 2.0);
-    return 2.0 * kEarthRadiusM * std::asin(std::sqrt(h));
+    return 2.0 * kEarthRadiusM * std::asin(std::sqrt(std::clamp(h, 0.0, 1.0)));
 }
 
 bool isWgs84(const QString& value) {
@@ -248,7 +249,7 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
         info.lat_wgs84 = node.value("lat").toDouble();
         info.lng_wgs84 = node.value("lng").toDouble();
         info.radius_m = node.value("radius_m").toDouble(25.0);
-        if (info.id.isEmpty()) {
+        if (info.id.trimmed().isEmpty()) {
             addError(report, QStringLiteral("route.node_missing_id"),
                      QStringLiteral("route_graph"),
                      QStringLiteral("存在 id 为空的路线节点"));
@@ -259,7 +260,11 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
                      QStringLiteral("路线节点 id 重复：%1").arg(info.id));
             continue;
         }
-        if (info.lat_wgs84 < -90.0 || info.lat_wgs84 > 90.0 ||
+        if (!node.value("lat").isDouble() || !node.value("lng").isDouble()) {
+            addError(report, QStringLiteral("route.node_coord_type"), info.id,
+                     QStringLiteral("节点 %1 必须提供数值型 lat 和 lng，不能留空或写成字符串")
+                         .arg(info.id));
+        } else if (info.lat_wgs84 < -90.0 || info.lat_wgs84 > 90.0 ||
             info.lng_wgs84 < -180.0 || info.lng_wgs84 > 180.0) {
             addError(report, QStringLiteral("route.node_coord_range"),
                      info.id,
@@ -269,7 +274,10 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
                          .arg(info.lat_wgs84)
                          .arg(info.lng_wgs84));
         }
-        if (info.radius_m <= 0.0) {
+        if (node.contains("radius_m") && !node.value("radius_m").isDouble()) {
+            addError(report, QStringLiteral("route.node_radius_type"), info.id,
+                     QStringLiteral("节点 %1 的 radius_m 必须是数值").arg(info.id));
+        } else if (info.radius_m <= 0.0) {
             addError(report, QStringLiteral("route.node_radius"), info.id,
                      QStringLiteral("节点 %1 触发半径必须为正数，当前 %2 m")
                          .arg(info.id)
@@ -301,7 +309,11 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
         indegree[id] = 0;
         outdegree[id] = 0;
     }
-    QSet<QString> seen_edges;
+    // IDs may contain the arrow used in labels. Match exact endpoint pairs.
+    using EdgeKey = std::pair<QString, QString>;
+    QHash<EdgeKey, double> edge_lengths;
+    double chord_sum_m = 0.0;
+    bool repeated_edge = false;
     for (const QJsonValue& value : route_graph.value("edges").toArray()) {
         const QJsonObject edge = value.toObject();
         const QString from = edge.value("from").toString();
@@ -319,16 +331,16 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
                          .arg(subject));
             continue;
         }
-        if (seen_edges.contains(subject)) {
-            addWarning(report, QStringLiteral("route.edge_duplicate"),
-                       subject,
-                       QStringLiteral("路线边 %1 重复定义").arg(subject));
-            continue;
+        const EdgeKey key{from, to};
+        if (edge_lengths.contains(key)) {
+            repeated_edge = true;
+            addWarning(report, QStringLiteral("route.edge_duplicate"), subject,
+                       QStringLiteral("路线边 %1 重复定义，触发条件无法区分同起终点的边").arg(subject));
+        } else {
+            outgoing[from].push_back(to);
+            indegree[to] += 1;
+            outdegree[from] += 1;
         }
-        seen_edges.insert(subject);
-        outgoing[from].push_back(to);
-        indegree[to] += 1;
-        outdegree[from] += 1;
         const NodeInfo& a = nodes[from];
         const NodeInfo& b = nodes[to];
         const double straight_m =
@@ -342,8 +354,20 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
             geometry_m += haversineMeters(points[i - 1].lat, points[i - 1].lng,
                                           points[i].lat, points[i].lng);
         }
+        chord_sum_m += straight_m;
         const double declared_m = edge.value("distance_m").toDouble(0.0);
-        route_length_m += declared_m > 0.0 ? declared_m : geometry_m;
+        if (edge.contains("distance_m") &&
+            (!edge.value("distance_m").isDouble() || declared_m < 0.0)) {
+            addError(report, QStringLiteral("route.edge_length_type"), subject,
+                     QStringLiteral("边 %1 的 distance_m 必须是非负数；省略时按折线长度匹配").arg(subject));
+        }
+        if (geometry_m < 0.01) {
+            addWarning(report, QStringLiteral("route.edge_degenerate"), subject,
+                       QStringLiteral("边 %1 没有可匹配的折线段，无法触发路线进度").arg(subject));
+        }
+        const double length_m = declared_m > 0.0 ? declared_m : geometry_m;
+        route_length_m += length_m;
+        edge_lengths.insert(key, std::max(edge_lengths.value(key), length_m));
         if (declared_m > 0.0 && geometry_m > 0.0 &&
             qAbs(declared_m - geometry_m) / geometry_m > 0.35) {
             addWarning(report, QStringLiteral("route.edge_distance"),
@@ -363,7 +387,7 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
                            .arg(straight_m, 0, 'f', 0));
         }
     }
-    if (nodes.size() > 1 && seen_edges.isEmpty()) {
+    if (nodes.size() > 1 && edge_lengths.isEmpty()) {
         addError(report, QStringLiteral("route.no_edges"),
                  QStringLiteral("route_graph"),
                  QStringLiteral("有 %1 个节点却没有任何路线边，"
@@ -432,6 +456,27 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
                              .arg(id));
             }
         }
+    }
+    // Mobile completion requires one directed chain, not merely a single
+    // entry and exit. A detached cycle can also have zero entries/exits.
+    bool linear = entries.size() == 1 && exits.size() == 1 && !repeated_edge &&
+                  edge_lengths.size() == nodes.size() - 1;
+    if (linear) {
+        QString current = entries.first();
+        for (qsizetype step = 0; step < edge_lengths.size(); ++step) {
+            const auto next = outgoing.constFind(current);
+            if (next == outgoing.cend() || next.value().size() != 1) {
+                linear = false;
+                break;
+            }
+            current = next.value().first();
+        }
+        linear = linear && current == exits.first();
+    }
+    if (!linear || chord_sum_m < 30.0) {
+        addWarning(report, QStringLiteral("route.walk_unverified"), QStringLiteral("route_graph"),
+                   !linear ? QStringLiteral("Walk 只能验证一条连通的单向链。此路线在结束时无法验证完走。")
+                           : QStringLiteral("相邻节点直线距离之和不足 30 米，Walk 无法验证完走。请增加沿途节点或延长路线。"));
     }
     if (declared_distance_m > 0.0 && route_length_m > 0.0 &&
         qAbs(declared_distance_m - route_length_m) / route_length_m > 0.2) {
@@ -646,12 +691,17 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
                              .arg(id));
             } else if (edge.isObject()) {
                 const auto edge_object = edge.toObject();
-                const QString edge_key = edge_object.value("from").toString() +
-                    QStringLiteral(" -> ") + edge_object.value("to").toString();
-                if (!seen_edges.contains(edge_key)) {
+                const EdgeKey key{edge_object.value("from").toString(), edge_object.value("to").toString()};
+                const QString label = key.first + QStringLiteral(" -> ") + key.second;
+                const auto length = edge_lengths.constFind(key);
+                if (length == edge_lengths.cend()) {
                     addError(report, QStringLiteral("trigger.edge_unknown"), id,
-                             QStringLiteral("触发器 %1 条件引用不存在的路线边 %2")
-                                 .arg(id, edge_key));
+                             QStringLiteral("触发器 %1 条件引用不存在的路线边 %2").arg(id, label));
+                } else if (progress.toArray().size() == 2 &&
+                           progress.toArray().first().toDouble(-1.0) > length.value() + 0.01) {
+                    addWarning(report, QStringLiteral("trigger.progress_unreachable"), id,
+                               QStringLiteral("触发器 %1 的进度起点超出边 %2 的长度（%3 m），行走时无法触发")
+                                   .arg(id, label).arg(length.value(), 0, 'f', 2));
                 }
             }
             const QJsonValue speed = predicates.value("speed_mps");
