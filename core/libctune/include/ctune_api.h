@@ -214,12 +214,17 @@ int32_t ctune_load_package(ctune_engine_t* engine,
  * the bounce is deterministic for a given scene and event log; the
  * engine is left at the end of the bounce afterwards. Playback must
  * be stopped and a scene must be loaded. Events must be sorted by
- * non-decreasing offset_ms. */
+ * non-decreasing offset_ms. Same-frame events are submitted in array
+ * order before rendering; only the latest valid peer position is used.
+ * A frame accepts up to 64 environment and 64 peer positions separately.
+ * CLEAR_PEER invalidates prior positions without consuming a queue slot.
+ * The end is exclusive: events at duration_ms produce no audio. */
 
 typedef enum {
     CTUNE_BOUNCE_EVENT_ENVIRONMENT = 1, /* env field is used */
     CTUNE_BOUNCE_EVENT_PEER = 2,        /* peer_* fields are used */
-    CTUNE_BOUNCE_EVENT_MASTER_GAIN = 3  /* master_gain field is used */
+    CTUNE_BOUNCE_EVENT_MASTER_GAIN = 3, /* master_gain field is used */
+    CTUNE_BOUNCE_EVENT_CLEAR_PEER = 4   /* clear/invalidate peer state */
 } ctune_bounce_event_type_t;
 
 typedef struct {

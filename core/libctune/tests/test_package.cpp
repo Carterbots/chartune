@@ -455,7 +455,7 @@ void run_package_tests() {
         CHECK(probed.scene.bpm == 108.0);
     }
 
-    ctune_bounce_event_t events[2]{};
+    ctune_bounce_event_t events[4]{};
     events[0].offset_ms = 0;
     events[0].type = CTUNE_BOUNCE_EVENT_ENVIRONMENT;
     events[0].env.lat_wgs84 = 30.2431;
@@ -467,6 +467,11 @@ void run_package_tests() {
     events[1].peer_lat_wgs84 = 30.2432;
     events[1].peer_lng_wgs84 = 120.1413;
     events[1].peer_timestamp_utc_ms = 1710000000100LL;
+    events[2].offset_ms = 125;
+    events[2].type = CTUNE_BOUNCE_EVENT_MASTER_GAIN;
+    events[2].master_gain = 0.35f;
+    events[3].offset_ms = 150;
+    events[3].type = CTUNE_BOUNCE_EVENT_CLEAR_PEER;
 
     const std::string wav_path = (dir / "bounce.wav").string();
     int progress_calls = 0;
@@ -477,12 +482,15 @@ void run_package_tests() {
     options.master_gain = -1.0f;
     options.fade_out_ms = 10;
     options.events = events;
-    options.event_count = 2;
+    options.event_count = 4;
     options.progress = countingProgress;
     options.progress_user_data = &progress_calls;
     ctune_bounce_result_t result{};
     CHECK(ctune_bounce_to_wav(engine, &options, &result) == CTUNE_OK);
     CHECK(result.frames_written == 9600);
+    ctune_playback_state_t final_state{};
+    ctune_get_playback_state(engine, &final_state);
+    CHECK(final_state.peer_distance_m == -1.0);
     CHECK(result.peak_linear == 0.0f); /* segment carries no stems */
     CHECK(progress_calls >= 1);
     CHECK(std::filesystem::file_size(wav_path) ==
@@ -493,6 +501,15 @@ void run_package_tests() {
         wav.read(riff, 4);
         CHECK(std::string(riff, 4) == "RIFF");
     }
+
+    // A full frame must fail before opening the existing output for writing.
+    std::vector<ctune_bounce_event_t> crowded(65, events[1]);
+    options.events = crowded.data();
+    options.event_count = 65;
+    CHECK(ctune_bounce_to_wav(engine, &options, &result) == CTUNE_ERR_INVALID_ARGUMENT);
+    CHECK(std::filesystem::file_size(wav_path) == 44 + 9600 * 2 * 2);
+    options.events = events;
+    options.event_count = 4;
 
     /* Cancelling through the progress callback deletes the partial. */
     const std::string cancelled_path = (dir / "cancelled.wav").string();

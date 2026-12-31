@@ -99,7 +99,7 @@ int32_t bounceToWav(Scheduler& scheduler,
         options.duration_ms > kMaxDurationMs ||
         (options.bits_per_sample != 16 && options.bits_per_sample != 24 &&
          options.bits_per_sample != 32) ||
-        options.fade_out_ms < 0 ||
+        !std::isfinite(options.master_gain) || options.fade_out_ms < 0 ||
         options.fade_out_ms > options.duration_ms ||
         options.event_count < 0 ||
         (options.event_count > 0 && options.events == nullptr)) {
@@ -120,20 +120,57 @@ int32_t bounceToWav(Scheduler& scheduler,
     }
     const uint32_t block_align =
         static_cast<uint32_t>(channels * (options.bits_per_sample / 8));
-    if (total_frames > static_cast<int64_t>(0xFFFFFFFFu / block_align)) {
+    const uint32_t riff_overhead = options.bits_per_sample == 32 ? 48u : 36u;
+    if (total_frames > static_cast<int64_t>((0xFFFFFFFFu - riff_overhead) / block_align)) {
         error = "bounce would exceed the 4 GiB WAV limit";
         return CTUNE_ERR_INVALID_ARGUMENT;
     }
     int64_t previous_offset_ms = 0;
+    int64_t previous_frame = -1;
+    size_t environment_count = 0, peer_count = 0;
     for (int32_t i = 0; i < options.event_count; ++i) {
         const ctune_bounce_event_t& event = options.events[i];
         if (event.offset_ms < 0 || event.offset_ms < previous_offset_ms ||
             event.offset_ms > options.duration_ms ||
             (event.type != CTUNE_BOUNCE_EVENT_ENVIRONMENT &&
              event.type != CTUNE_BOUNCE_EVENT_PEER &&
-             event.type != CTUNE_BOUNCE_EVENT_MASTER_GAIN)) {
+             event.type != CTUNE_BOUNCE_EVENT_MASTER_GAIN &&
+             event.type != CTUNE_BOUNCE_EVENT_CLEAR_PEER)) {
             error = "bounce events must be sorted by offset_ms within "
                     "the bounce duration";
+            return CTUNE_ERR_INVALID_ARGUMENT;
+        }
+        // Equal-frame inputs queue before the next render. Reject overflow
+        // before truncating the output or resetting the stopped scheduler.
+        const int64_t frame = event.offset_ms * sample_rate / 1000;
+        if (frame != previous_frame) {
+            previous_frame = frame;
+            environment_count = peer_count = 0;
+        }
+        if (event.type == CTUNE_BOUNCE_EVENT_ENVIRONMENT) ++environment_count;
+        if (event.type == CTUNE_BOUNCE_EVENT_PEER) ++peer_count;
+        if (environment_count > Scheduler::kInputCapacity || peer_count > Scheduler::kInputCapacity) {
+            error = "too many environment or peer positions in one bounce frame";
+            return CTUNE_ERR_INVALID_ARGUMENT;
+        }
+        const auto& env = event.env;
+        if (event.type == CTUNE_BOUNCE_EVENT_ENVIRONMENT &&
+            (!std::isfinite(env.lat_wgs84) || !std::isfinite(env.lng_wgs84) ||
+             std::abs(env.lat_wgs84) > 90.0 || std::abs(env.lng_wgs84) > 180.0 ||
+             !std::isfinite(env.temperature_c) || !std::isfinite(env.wind_speed_mps) ||
+             !std::isfinite(env.speed_mps) || !std::isfinite(env.heading_deg))) {
+            error = "invalid environment in bounce";
+            return CTUNE_ERR_INVALID_ARGUMENT;
+        }
+        if (event.type == CTUNE_BOUNCE_EVENT_PEER &&
+            (!std::isfinite(event.peer_lat_wgs84) || !std::isfinite(event.peer_lng_wgs84) ||
+             std::abs(event.peer_lat_wgs84) > 90.0 || std::abs(event.peer_lng_wgs84) > 180.0)) {
+            error = "invalid WGS-84 peer position in bounce";
+            return CTUNE_ERR_INVALID_ARGUMENT;
+        }
+        if (event.type == CTUNE_BOUNCE_EVENT_MASTER_GAIN &&
+            (!std::isfinite(event.master_gain) || event.master_gain < 0.0f)) {
+            error = "invalid master gain in bounce";
             return CTUNE_ERR_INVALID_ARGUMENT;
         }
         previous_offset_ms = event.offset_ms;
@@ -194,6 +231,9 @@ int32_t bounceToWav(Scheduler& scheduler,
                 break;
             case CTUNE_BOUNCE_EVENT_MASTER_GAIN:
                 scheduler.setMasterGain(event.master_gain);
+                break;
+            case CTUNE_BOUNCE_EVENT_CLEAR_PEER:
+                scheduler.clearPeer();
                 break;
             default:
                 break;
