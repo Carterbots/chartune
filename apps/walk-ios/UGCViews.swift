@@ -46,10 +46,11 @@ struct UGCView: View {
             Text(viewModel.errorMessage ?? "")
                 .foregroundColor(.chartuneErrorRed)
         }
+        .onAppear { viewModel.beginAuthoring() }
         .onDisappear {
             viewModel.cancelVoiceMark()
             viewModel.stopAudition()
-            viewModel.stopTrackRecording()
+            viewModel.endAuthoring()
         }
     }
 
@@ -108,6 +109,7 @@ struct UGCView: View {
             stepTitle(2, "选一段路")
             WalkChoiceGroup(title: "路线方式", selection: $viewModel.routeMode,
                             options: UGCViewModel.RouteMode.allCases, label: \.displayName)
+                .disabled(viewModel.isRecordingTrack)
             if viewModel.routeMode == .track {
                 trackControls
             } else {

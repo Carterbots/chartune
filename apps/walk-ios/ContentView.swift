@@ -205,7 +205,7 @@ private struct DiscoveryView: View {
             Text("需要定位权限")
                 .font(.headline)
                 .foregroundStyle(Color.textPrimary)
-            Text("chartune 按你的实时位置演奏音乐，锁屏后也会继续。位置只在行走时使用。")
+            Text("定位用于发现附近作品、按路线播放音乐和制作路线。行走或录轨时，锁屏后也会继续定位。")
                 .font(.subheadline)
                 .foregroundStyle(Color.textMuted)
             switch viewModel.locationManager.authorizationStatus {

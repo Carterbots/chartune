@@ -171,7 +171,7 @@ final class WalkViewModel: ObservableObject {
     func startDiscovery() {
         guard !hasStartedDiscovery else { return }
         hasStartedDiscovery = true
-        locationManager.start()
+        locationManager.start(.discovery)
         let client = sceneClient
         Task { [weak self] in
             guard let saved = try? await client.downloadedScenes(), let self else { return }
@@ -191,6 +191,7 @@ final class WalkViewModel: ObservableObject {
         selectedScene = scene
         mapAdapter = MapAdapterFactory.make(for: scene.startNode?.coordinate)
         phase = .preparing
+        locationManager.start(.preparation)
     }
 
     func importPackage(at url: URL) {
@@ -222,13 +223,14 @@ final class WalkViewModel: ObservableObject {
         echoController.reset()
         selectedScene = nil
         phase = .discovering
-        locationManager.start()
+        userCoordinate = nil
+        locationManager.start(.discovery)
         publishCatalogue()
-        if let userCoordinate { refreshCatalogueIfNeeded(at: userCoordinate) }
     }
 
     func refreshCatalogue() {
-        guard let userCoordinate else {
+        guard locationManager.purpose == .discovery,
+              let userCoordinate = locationManager.lastSample?.coordinate else {
             discoveryMessage = "等待定位后即可刷新附近作品"
             return
         }
@@ -398,6 +400,7 @@ final class WalkViewModel: ObservableObject {
                 weather: weather, speedMps: -1, headingDeg: -1), atStart: true)
         }
         phase = .walking
+        locationManager.start(.walking)
         if !scene.isLocalImport {
             if let roomId, !roomId.isEmpty {
                 syncClient.connect(roomId: roomId, token: config.authToken)
@@ -419,6 +422,7 @@ final class WalkViewModel: ObservableObject {
         guard phase == .walking else { return }
         appendControlEvent(CTUNE_BOUNCE_EVENT_PAUSE)
         phase = .paused
+        locationManager.stop()
         lastWalkCoordinate = nil
         peerHasEngineState = false // ctune_pause already invalidated the peer.
         peerCoordinate = nil
@@ -435,6 +439,7 @@ final class WalkViewModel: ObservableObject {
             arrival?.resume(at: now)
             echoController.resumeForWalk()
             phase = .walking
+            locationManager.start(.walking)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -494,9 +499,8 @@ final class WalkViewModel: ObservableObject {
 
     private func wireLocation() {
         locationManager.onSample = { [weak self] sample in
-            Task { @MainActor in
-                self?.handleLocation(sample)
-            }
+            // Do not queue fixes across a purpose change or a pause.
+            MainActor.assumeIsolated { self?.handleLocation(sample) }
         }
         locationManager.onError = { [weak self] _ in
             Task { @MainActor in
@@ -509,8 +513,10 @@ final class WalkViewModel: ObservableObject {
     }
 
     private func handleLocation(_ sample: LocationSample) {
+        let firstFix = userCoordinate == nil
         userCoordinate = sample.coordinate
-        if phase == .discovering {
+        if phase == .discovering, locationManager.purpose == .discovery {
+            if firstFix { publishCatalogue() }
             refreshCatalogueIfNeeded(at: sample.coordinate)
         }
         guard phase == .walking, isCurrentFix(sample) else { return }

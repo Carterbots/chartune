@@ -72,7 +72,9 @@ final class UGCViewModel: ObservableObject {
     }
 
     var currentCoordinate: GeoCoordinate? {
-        locationManager.lastSample?.coordinate
+        guard let sample = locationManager.lastSample, let capturedAt = sample.fixInstant,
+              capturedAt.duration(to: ContinuousClock().now) <= .seconds(15) else { return nil }
+        return sample.coordinate
     }
 
     /// The route that generation will use, per the chosen mode.
@@ -97,31 +99,41 @@ final class UGCViewModel: ObservableObject {
 
     // MARK: - Route recording
 
+    func beginAuthoring() {
+        if locationManager.purpose == .discovery { locationManager.start(.authoring) }
+    }
+
+    func endAuthoring() {
+        stopTrackRecording()
+        if locationManager.purpose == .authoring { locationManager.start(.discovery) }
+    }
+
     func startTrackRecording() {
-        guard !isRecordingTrack else { return }
+        guard !isRecordingTrack, locationManager.purpose == .authoring else { return }
+        guard locationManager.isAuthorized else {
+            locationManager.requestAuthorization()
+            errorMessage = "请先授权定位，再开始录轨"
+            return
+        }
         track = []
         marks = []
         trackDistanceM = 0
         draft = nil
         draftNodes = []
         isRecordingTrack = true
-        locationManager.start()
+        locationManager.start(.recording)
         locationCancellable = locationManager.$lastSample
             .compactMap { $0 }
             .sink { [weak self] sample in
-                Task { @MainActor in
-                    self?.appendTrackPoint(sample)
-                }
+                MainActor.assumeIsolated { self?.appendTrackPoint(sample) }
             }
-        if let sample = locationManager.lastSample {
-            appendTrackPoint(sample)
-        }
     }
 
     func stopTrackRecording() {
         isRecordingTrack = false
         locationCancellable?.cancel()
         locationCancellable = nil
+        if locationManager.purpose == .recording { locationManager.start(.authoring) }
     }
 
     private func appendTrackPoint(_ sample: LocationSample) {

@@ -19,12 +19,19 @@ struct LocationSample: Equatable {
 
 /// Background-capable location pipeline.
 ///
-/// Raw CoreLocation callbacks are throttled to one emission every
+/// Outside discovery, callbacks are throttled to one emission every
 /// 250 ms (inside the 100-500 ms window the engine expects), always
 /// carrying the freshest fix. Background updates require the
 /// `location` UIBackgroundModes entry and the always-authorization
 /// usage strings documented in README.md.
 final class LocationManager: NSObject, ObservableObject {
+    enum Purpose {
+        case discovery, preparation, authoring, walking, recording
+
+        var background: Bool { self == .walking || self == .recording }
+        var maximumErrorM: Double { self == .discovery ? 500 : 65 }
+    }
+
     @Published private(set) var authorizationStatus: CLAuthorizationStatus
     @Published private(set) var lastSample: LocationSample?
 
@@ -33,7 +40,8 @@ final class LocationManager: NSObject, ObservableObject {
     var onError: ((Error) -> Void)?
 
     private let manager = CLLocationManager()
-    private var isTracking = false
+    private(set) var purpose: Purpose?
+    private var activeSince: ContinuousClock.Instant?
     private var lastEmission = -Double.infinity
     private var latestFixTimestamp: Date?
     private var pendingSample: LocationSample?
@@ -44,13 +52,7 @@ final class LocationManager: NSObject, ObservableObject {
         authorizationStatus = manager.authorizationStatus
         super.init()
         manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyBest
-        // Request new measurements even when a walker is standing still.
-        manager.distanceFilter = kCLDistanceFilterNone
-        manager.activityType = .fitness
-        manager.pausesLocationUpdatesAutomatically = false
-        manager.allowsBackgroundLocationUpdates = true
-        manager.showsBackgroundLocationIndicator = true
+        manager.allowsBackgroundLocationUpdates = false
     }
 
     deinit {
@@ -66,7 +68,7 @@ final class LocationManager: NSObject, ObservableObject {
         switch authorizationStatus {
         case .notDetermined:
             manager.requestWhenInUseAuthorization()
-        case .authorizedWhenInUse:
+        case .authorizedWhenInUse where purpose?.background == true:
             // Walking playback continues on the lock screen, so ask to
             // upgrade once the user has seen the value of the feature.
             manager.requestAlwaysAuthorization()
@@ -75,24 +77,43 @@ final class LocationManager: NSObject, ObservableObject {
         }
     }
 
-    func start() {
-        guard !isTracking else { return }
-        isTracking = true
+    func start(_ purpose: Purpose) {
+        guard self.purpose != purpose else { return }
+        stop()
+        self.purpose = purpose
+        activeSince = ContinuousClock().now
         lastEmission = -Double.infinity
         latestFixTimestamp = nil
+        let browsing = purpose == .discovery
+        manager.desiredAccuracy = browsing ? kCLLocationAccuracyHundredMeters : kCLLocationAccuracyBest
+        // Walking needs new measurements even when stationary for dwell triggers.
+        manager.distanceFilter = browsing ? 50 : kCLDistanceFilterNone
+        manager.activityType = purpose.background ? .fitness : .other
+        manager.pausesLocationUpdatesAutomatically = browsing
+        manager.allowsBackgroundLocationUpdates = purpose.background
+        manager.showsBackgroundLocationIndicator = purpose.background
         requestAuthorization()
+        startAuthorizedUpdates()
+    }
+
+    private func startAuthorizedUpdates() {
+        guard let purpose, isAuthorized else { return }
         manager.startUpdatingLocation()
-        manager.startUpdatingHeading()
-        startThrottleTimer()
+        if purpose == .walking { manager.startUpdatingHeading() }
+        if purpose != .discovery && throttleTimer == nil { startThrottleTimer() }
     }
 
     func stop() {
-        isTracking = false
+        purpose = nil
+        activeSince = nil
         manager.stopUpdatingLocation()
         manager.stopUpdatingHeading()
+        manager.allowsBackgroundLocationUpdates = false
+        manager.showsBackgroundLocationIndicator = false
         throttleTimer?.invalidate()
         throttleTimer = nil
         pendingSample = nil
+        lastSample = nil
     }
 
     // MARK: - Throttling
@@ -109,7 +130,7 @@ final class LocationManager: NSObject, ObservableObject {
     private func emitPendingIfDue() {
         guard let sample = pendingSample else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        guard now - lastEmission >= throttleInterval
+        guard purpose == .discovery || now - lastEmission >= throttleInterval
         else { return }
         pendingSample = nil
         lastEmission = now
@@ -121,23 +142,33 @@ final class LocationManager: NSObject, ObservableObject {
 extension LocationManager: CLLocationManagerDelegate {
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         authorizationStatus = manager.authorizationStatus
-        if isTracking && isAuthorized {
-            manager.startUpdatingLocation()
-            manager.startUpdatingHeading()
+        if isAuthorized {
+            startAuthorizedUpdates()
+        } else {
+            manager.stopUpdatingLocation()
+            manager.stopUpdatingHeading()
+            throttleTimer?.invalidate()
+            throttleTimer = nil
+            pendingSample = nil
+            lastSample = nil
         }
     }
 
     func locationManager(_ manager: CLLocationManager,
                          didUpdateLocations locations: [CLLocation]) {
-        guard isTracking, let location = locations.last,
+        guard let purpose, isAuthorized, let location = locations.last,
               CLLocationCoordinate2DIsValid(location.coordinate),
               location.horizontalAccuracy >= 0,
-              location.horizontalAccuracy <= 65
+              location.horizontalAccuracy <= purpose.maximumErrorM
         else { return }
         let receivedAt = ContinuousClock().now
         let age = Date().timeIntervalSince(location.timestamp)
-        guard age >= -1, age <= 15 else { return }
-        if let latestFixTimestamp, location.timestamp == latestFixTimestamp { return }
+        guard age >= 0, age <= 15 else { return }
+        let capturedAt = receivedAt.advanced(by: .seconds(-age))
+        // CoreLocation may replay a cached fix after changing accuracy.
+        guard let activeSince, capturedAt > activeSince else { return }
+        if let latestFixTimestamp, location.timestamp <= latestFixTimestamp,
+           location.timestamp.timeIntervalSince(latestFixTimestamp) > -15 { return }
         latestFixTimestamp = location.timestamp
         let heading: Double
         let hasCourse = (0...360).contains(location.course)
@@ -158,7 +189,7 @@ extension LocationManager: CLLocationManagerDelegate {
             headingDeg: Float(heading),
             courseDeg: hasCourse ? Float(location.course) : -1,
             horizontalAccuracyM: location.horizontalAccuracy,
-            fixInstant: age >= 0 ? receivedAt.advanced(by: .seconds(-age)) : nil)
+            fixInstant: capturedAt)
         emitPendingIfDue()
     }
 
