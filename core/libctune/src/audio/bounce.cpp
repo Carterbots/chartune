@@ -297,7 +297,7 @@ int32_t bounceToWav(Scheduler& scheduler,
         if (paused) {
             std::fill_n(block.data(), static_cast<size_t>(chunk) * channels, 0.0f);
         } else {
-            scheduler.render(block.data(), static_cast<uint32_t>(chunk));
+            scheduler.render(block.data(), static_cast<uint32_t>(chunk), /*offline=*/true);
         }
         for (int64_t frame = 0; frame < chunk; ++frame) {
             float fade = 1.0f;

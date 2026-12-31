@@ -70,7 +70,7 @@ public:
         master_gain_.store(gain_linear, std::memory_order_relaxed);
     }
 
-    void render(float* interleaved_out, uint32_t frames);
+    void render(float* interleaved_out, uint32_t frames, bool offline = false);
 
     /* Offline bounce support (main thread, playback stopped). */
     int32_t sampleRate() const { return sample_rate_; }
@@ -89,6 +89,7 @@ public:
 
     astro::SunState sunState() const;
     void playbackState(ctune_playback_state_t& out) const;
+    int64_t triggerHistory(ctune_trigger_event_t* out, int32_t capacity) const;
 
 private:
     struct StemChannel {
@@ -150,8 +151,8 @@ private:
     static std::vector<RouteSpan> buildRouteSpans(const Scene& scene);
     void matchRoute(const EnvMessage& message);
     bool matchesConditions(const SceneTrigger& trigger) const;
-    void runActions(const std::vector<TriggerAction>& actions);
-    void requestSegment(const std::string& segment_id);
+    void runActions(const SceneTrigger& trigger, ctune_trigger_kind_t kind);
+    bool requestSegment(const std::string& segment_id);
     void scheduleSwitch(const SceneSegment& target, const SceneTransition* transition,
                         bool at_body_end = false);
     void applyScheduledSwitch();
@@ -161,7 +162,7 @@ private:
                        double downbeat, bool repeat_cycle = false);
     int64_t pickupFrames(const SceneSegment& segment) const;
     size_t chooseVariation(const SceneSegment& segment, bool repeat_cycle);
-    void setStemGainDb(const std::string& stem, double db, int32_t ramp_ms);
+    bool setStemGainDb(const std::string& stem, double db, int32_t ramp_ms);
     void setStemGainLinear(StemChannel& channel, float linear,
                            int32_t ramp_ms);
     float rampCoeff(int32_t ramp_ms) const;
@@ -228,6 +229,10 @@ private:
     size_t pool_index_ = 0;
     uint64_t variation_state_ = 0;
     std::vector<TriggerState> trigger_state_;
+    // Single render-thread writer. Read only after the audio callback stops.
+    std::array<ctune_trigger_event_t, CTUNE_TRIGGER_HISTORY_CAPACITY> trigger_history_{};
+    int64_t trigger_history_total_ = 0;
+    bool offline_playback_ = false;
     float reverb_wet_ = 0.0f;
     float reverb_wet_target_ = 0.0f;
     float reverb_ramp_coeff_ = 0.0f;

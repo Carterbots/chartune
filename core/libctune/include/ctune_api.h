@@ -180,6 +180,41 @@ void ctune_get_sun_state(ctune_engine_t* engine, ctune_sun_state_t* out);
 void ctune_get_playback_state(ctune_engine_t* engine,
                               ctune_playback_state_t* out);
 
+enum { CTUNE_TRIGGER_HISTORY_CAPACITY = 64 };
+typedef enum {
+    CTUNE_TRIGGER_ZONE_ENTER = 1,
+    CTUNE_TRIGGER_ZONE_EXIT = 2,
+    CTUNE_TRIGGER_ROUTE_PROGRESS = 3,
+    CTUNE_TRIGGER_RENDEZVOUS = 4
+} ctune_trigger_kind_t;
+typedef enum {
+    CTUNE_TRIGGER_STEM_GAIN = 1,
+    CTUNE_TRIGGER_REVERB = 2,
+    CTUNE_TRIGGER_SEGMENT_REQUEST = 4,
+    CTUNE_TRIGGER_DWELL = 8,
+    CTUNE_TRIGGER_WEATHER = 16,
+    CTUNE_TRIGGER_SUN = 32
+} ctune_trigger_flag_t;
+
+typedef struct {
+    int64_t bar_index; /* 0-based musical bar; pauses do not advance it */
+    int32_t kind;      /* ctune_trigger_kind_t */
+    int32_t flags;     /* OR of accepted actions and optional condition flags */
+} ctune_trigger_event_t;
+
+/* Read after stopping the device or draining any host-driven render callback;
+ * serialize with all engine calls. One entry per discrete trigger with at least
+ * one accepted action, not per action or continuous RTPC update. A scheduled
+ * segment request need not have become audible. Returns total firings, copying
+ * the first min(total, capacity, CTUNE_TRIGGER_HISTORY_CAPACITY) entries in
+ * order. Use NULL with zero capacity for the count alone. A negative return
+ * is a ctune_result_t error. Pause preserves history. Load, reset and offline
+ * bounce reset it; take the live snapshot before exporting. No GPS, IDs or
+ * peer data are included. */
+int64_t ctune_get_trigger_history(ctune_engine_t* engine,
+                                  ctune_trigger_event_t* out,
+                                  int32_t capacity);
+
 /* Human-readable detail for the most recent failed call on this
  * thread (package validation and bounce report the offending entry
  * or file here). Copies at most capacity-1 chars plus a NUL into out

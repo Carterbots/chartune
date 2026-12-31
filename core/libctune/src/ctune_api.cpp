@@ -181,6 +181,14 @@ void ctune_get_playback_state(ctune_engine_t* engine,
     engine->scheduler.playbackState(*out);
 }
 
+int64_t ctune_get_trigger_history(ctune_engine_t* engine, ctune_trigger_event_t* out,
+                                  int32_t capacity) {
+    if (!engine || engine->running || capacity < 0 || (capacity > 0 && !out)) {
+        return CTUNE_ERR_INVALID_ARGUMENT;
+    }
+    return engine->scheduler.triggerHistory(out, capacity);
+}
+
 int32_t ctune_get_last_error(char* out, int32_t capacity) {
     const int32_t length = static_cast<int32_t>(last_error.size());
     if (out && capacity > 0) {

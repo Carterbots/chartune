@@ -184,6 +184,7 @@ int32_t Scheduler::resetPlayback() {
         return CTUNE_ERR_NO_SCENE;
     }
     discardPendingInput();
+    trigger_history_total_ = 0;
     sample_position_ = 0;
     next_variation_sample_ = 0.0;
     pool_index_ = 0;
@@ -265,11 +266,12 @@ void Scheduler::setStemGainLinear(StemChannel& channel, float linear,
     channel.ramp_coeff = rampCoeff(ramp_ms);
 }
 
-void Scheduler::setStemGainDb(const std::string& stem, double db,
+bool Scheduler::setStemGainDb(const std::string& stem, double db,
                               int32_t ramp_ms) {
     auto it = stems_.find(stem);
-    if (it == stems_.end()) return;
-    if (!it->second.ended) setStemGainLinear(it->second, dbToLinear(db), ramp_ms);
+    if (it == stems_.end() || it->second.ended || !std::isfinite(db)) return false;
+    setStemGainLinear(it->second, dbToLinear(db), ramp_ms);
+    return true;
 }
 
 int64_t Scheduler::pickupFrames(const SceneSegment& segment) const {
@@ -359,13 +361,13 @@ void Scheduler::switchSegment(const SceneSegment& segment,
     publishIds();
 }
 
-void Scheduler::requestSegment(const std::string& segment_id) {
-    if (!current_segment_ || segment_id == current_segment_->id) return;
+bool Scheduler::requestSegment(const std::string& segment_id) {
+    if (!current_segment_ || segment_id == current_segment_->id) return false;
     const SceneSegment* target = scene_.findSegment(segment_id);
-    if (!target) return;
-    if (target == pending_.target) return; // repeated requests do not postpone or replay the fill
+    if (!target || target == pending_.target) return false;
     const auto* transition = scene_.findTransition(current_segment_->id, segment_id);
     scheduleSwitch(*target, transition);
+    return true;
 }
 
 void Scheduler::scheduleSwitch(const SceneSegment& target,
@@ -440,18 +442,29 @@ void Scheduler::finishOneShot() {
     if (target) scheduleSwitch(*target, exit, /*at_body_end=*/true);
 }
 
-void Scheduler::runActions(const std::vector<TriggerAction>& actions) {
-    for (const auto& action : actions) {
-        if (action.cmd == "set_stem_gain") {
-            setStemGainDb(action.stem, action.value_db, action.ramp_ms);
-        } else if (action.cmd == "set_reverb_wet") {
-            reverb_wet_target_ =
-                static_cast<float>(std::clamp(action.value, 0.0, 1.0));
+void Scheduler::runActions(const SceneTrigger& trigger, ctune_trigger_kind_t kind) {
+    uint32_t flags = 0;
+    for (const auto& action : trigger.actions) {
+        if (action.cmd == "set_stem_gain" &&
+            setStemGainDb(action.stem, action.value_db, action.ramp_ms)) {
+            flags |= CTUNE_TRIGGER_STEM_GAIN;
+        } else if (action.cmd == "set_reverb_wet" && std::isfinite(action.value)) {
+            reverb_wet_target_ = static_cast<float>(std::clamp(action.value, 0.0, 1.0));
             reverb_ramp_coeff_ = rampCoeff(action.ramp_ms);
-        } else if (action.cmd == "goto_segment") {
-            requestSegment(action.segment);
+            flags |= CTUNE_TRIGGER_REVERB;
+        } else if (action.cmd == "goto_segment" && requestSegment(action.segment)) {
+            flags |= CTUNE_TRIGGER_SEGMENT_REQUEST;
         }
     }
+    if (offline_playback_ || flags == 0) return;
+    if (trigger_history_total_ < CTUNE_TRIGGER_HISTORY_CAPACITY) {
+        if (trigger.stationary_ms > 0) flags |= CTUNE_TRIGGER_DWELL;
+        if (!trigger.weather.empty()) flags |= CTUNE_TRIGGER_WEATHER;
+        if (!trigger.sun_phases.empty()) flags |= CTUNE_TRIGGER_SUN;
+        trigger_history_[static_cast<size_t>(trigger_history_total_)] = {
+            currentBar(), static_cast<int32_t>(kind), static_cast<int32_t>(flags)};
+    }
+    if (trigger_history_total_ < std::numeric_limits<int64_t>::max()) ++trigger_history_total_;
 }
 
 double Scheduler::peerDistanceMeters() const {
@@ -714,7 +727,7 @@ void Scheduler::evaluateTriggers(bool evaluate_peer) {
             if (!state.fired && ready) {
                 state.fired = true;
                 state.edge = matched_edge_;
-                runActions(trigger.actions);
+                runActions(trigger, CTUNE_TRIGGER_ROUTE_PROGRESS);
             }
             // Rearm after evaluation: crossing the far margin ends this visit,
             // including when the entire visit lay between consecutive fixes.
@@ -733,7 +746,7 @@ void Scheduler::evaluateTriggers(bool evaluate_peer) {
             } else if (state.inside && d > node->radius_m + trigger.hysteresis_m) {
                 state.inside = false;
                 state.fired = false;
-                if (allowed && trigger.type == "zone_exit") runActions(trigger.actions);
+                if (allowed && trigger.type == "zone_exit") runActions(trigger, CTUNE_TRIGGER_ZONE_EXIT);
             }
             if (trigger.type == "zone_enter") {
                 const bool ready = dwellReady(allowed && state.inside,
@@ -741,7 +754,7 @@ void Scheduler::evaluateTriggers(bool evaluate_peer) {
                                                   ? matched_edge_ : nullptr);
                 if (!state.fired && ready) {
                     state.fired = true;
-                    runActions(trigger.actions);
+                    runActions(trigger, CTUNE_TRIGGER_ZONE_ENTER);
                 }
             }
         } else if (evaluate_peer && allowed && trigger.type == "rtpc_continuous" &&
@@ -766,13 +779,22 @@ void Scheduler::evaluateTriggers(bool evaluate_peer) {
             if (!state.fired && d <= node->radius_m &&
                 peer_distance <= trigger.max_peer_distance_m) {
                 state.fired = true;
-                runActions(trigger.actions);
+                runActions(trigger, CTUNE_TRIGGER_RENDEZVOUS);
             }
         }
     }
 }
 
-void Scheduler::render(float* interleaved_out, uint32_t frames) {
+int64_t Scheduler::triggerHistory(ctune_trigger_event_t* out, int32_t capacity) const {
+    if (!scene_loaded_) return CTUNE_ERR_NO_SCENE;
+    if (capacity < 0 || (capacity > 0 && !out)) return CTUNE_ERR_INVALID_ARGUMENT;
+    const int64_t count = std::min<int64_t>({trigger_history_total_, capacity, CTUNE_TRIGGER_HISTORY_CAPACITY});
+    if (count > 0) std::copy_n(trigger_history_.begin(), count, out);
+    return trigger_history_total_;
+}
+
+void Scheduler::render(float* interleaved_out, uint32_t frames, bool offline) {
+    offline_playback_ = offline;
     std::fill(interleaved_out, interleaved_out + frames * channels_, 0.0f);
     if (!scene_loaded_) return;
 
