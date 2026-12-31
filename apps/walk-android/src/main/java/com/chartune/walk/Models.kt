@@ -124,6 +124,8 @@ data class LocationFix(
     val elapsedRealtimeMs: Long? = null,
     /** Ground course for route matching. Never substitute a default UI heading. */
     val courseDeg: Float = -1f,
+    /** Guidance needs a measured bearing uncertainty, unlike the UI heading. */
+    val guidanceCourseDeg: Float = -1f,
 )
 
 /** peer_state sync message (SPEC 5.2), WGS-84. */
@@ -159,6 +161,8 @@ data class SceneSummary(
     val checkedNavigationStart: Boolean = false,
     val offlineRoute: OfflineRoute? = null,
 ) {
+    val canEnableRouteGuidance: Boolean
+        get() = navigationStart != null && !offlineRoute?.lines.isNullOrEmpty()
     val isLocalImport: Boolean get() = packageObjectKey.startsWith("local:")
 }
 

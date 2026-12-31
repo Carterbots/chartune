@@ -46,6 +46,16 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
         )
     }
 
+    /** Live fixes only. Neither these calls nor their audio cues enter the bounce log. */
+    @Synchronized
+    fun updateRouteGuidance(fix: LocationFix, elapsedMs: Long): Int = nativeUpdateRouteGuidance(
+        requireHandle(), fix.point.latWgs84, fix.point.lngWgs84, elapsedMs,
+        fix.accuracyM, fix.speedMps, fix.guidanceCourseDeg,
+    )
+
+    @Synchronized
+    fun clearRouteGuidance() = nativeClearRouteGuidance(requireHandle())
+
     /** ctune_update_peer. */
     @Synchronized
     fun updatePeer(latWgs84: Double, lngWgs84: Double, timestampUtcMs: Long) {
@@ -171,6 +181,11 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
         timestampUtcMs: Long,
     )
     private external fun nativeClearPeer(handle: Long)
+    private external fun nativeUpdateRouteGuidance(
+        handle: Long, lat: Double, lng: Double, elapsedMs: Long,
+        accuracyM: Float, speedMps: Float, courseDeg: Float,
+    ): Int
+    private external fun nativeClearRouteGuidance(handle: Long)
     private external fun nativeStart(handle: Long): Int
     private external fun nativePause(handle: Long)
     private external fun nativeStop(handle: Long)

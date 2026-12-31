@@ -191,11 +191,15 @@ class SceneClient(
                         downloaded = true,
                         startPoint = ordered?.first() ?: oldScene.startPoint,
                         routePoints = ordered ?: oldScene.routePoints,
-                        navigationStart = score?.let { navigationStart(it, manifest, arrivalRoute) },
-                        checkedNavigationStart = score != null,
+                        // Don't combine fresh geometry with a stale index or assume
+                        // a fixed route when a conflicting manifest might be unreadable.
+                        navigationStart = if (score != null && manifest != null) {
+                            navigationStart(score, manifest, arrivalRoute)
+                        } else null,
+                        checkedNavigationStart = score != null && manifest != null,
                         offlineRoute = if (score != null && manifest != null) {
                             OfflineRoute.fromScore(score, manifest)
-                        } else oldScene.offlineRoute,
+                        } else null,
                     )
                     if (score != null && manifest != null && ready.offlineRoute != null &&
                         (oldScene.offlineRoute == null || !oldScene.checkedNavigationStart)

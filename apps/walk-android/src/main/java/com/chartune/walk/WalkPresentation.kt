@@ -70,6 +70,9 @@ internal fun WalkingScreen(
             if (!state.walkPaused) WalkingPulse()
             WalkingHeading(state.selectedScene?.title ?: "行走中", state.playback, state.walkPaused)
             if (!state.walkPaused) WalkingDetails(state, echoState)
+            if (state.isOffRoute && !state.walkPaused && state.arrivalStatus != WalkArrivalStatus.ARRIVED) {
+                Text("已偏离乐谱路线，请先留意周围路况。", color = MorningAmber, fontSize = 14.sp)
+            }
             if (state.waitingForFocus) {
                 Text("音频被打断，焦点恢复后将自动继续。", color = TextMuted, fontSize = 14.sp)
             }

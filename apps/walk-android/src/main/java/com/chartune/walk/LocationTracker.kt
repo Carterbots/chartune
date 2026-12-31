@@ -166,6 +166,9 @@ class LocationTracker(context: Context) {
             ) location.speed else -1f,
             headingDeg = bearing ?: 0f,
             courseDeg = if (force) -1f else bearing ?: -1f,
+            guidanceCourseDeg = bearing?.takeIf {
+                !force && location.hasBearingAccuracy() && location.bearingAccuracyDegrees in 0f..25f
+            } ?: -1f,
             accuracyM = if (location.hasAccuracy()) location.accuracy else Float.MAX_VALUE,
             elapsedRealtimeMs = if (force) null else sampledAtMs,
         )

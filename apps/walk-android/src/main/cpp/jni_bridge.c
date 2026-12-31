@@ -336,6 +336,22 @@ JNIEXPORT jint JNICALL Java_com_chartune_walk_NativeEngine_nativeBounceToWav(
     return result;
 }
 
+JNIEXPORT jint JNICALL Java_com_chartune_walk_NativeEngine_nativeUpdateRouteGuidance(
+    JNIEnv* env, jobject thiz, jlong handle, jdouble lat, jdouble lng,
+    jlong elapsed_ms, jfloat accuracy_m, jfloat speed_mps, jfloat course_deg) {
+    (void)env;
+    (void)thiz;
+    return ctune_update_route_guidance(engine_from_handle(handle), lat, lng, elapsed_ms,
+                                        accuracy_m, speed_mps, course_deg);
+}
+
+JNIEXPORT void JNICALL Java_com_chartune_walk_NativeEngine_nativeClearRouteGuidance(
+    JNIEnv* env, jobject thiz, jlong handle) {
+    (void)env;
+    (void)thiz;
+    ctune_clear_route_guidance(engine_from_handle(handle));
+}
+
 /* ctune_set_master_gain */
 JNIEXPORT void JNICALL
 Java_com_chartune_walk_NativeEngine_nativeSetMasterGain(JNIEnv* env,

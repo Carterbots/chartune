@@ -66,6 +66,8 @@ data class WalkUiState(
     val finishResult: WalkFinishResult? = null,
     val finishedWalkId: String? = null,
     val walkPaused: Boolean = false,
+    val routeGuidanceEnabled: Boolean = false,
+    val isOffRoute: Boolean = false,
     val waitingForFocus: Boolean = false,
     val exportingWav: Boolean = false,
     val exportedWavUri: android.net.Uri? = null,
@@ -137,6 +139,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<WalkUiState> = _uiState.asStateFlow()
 
     private var lastFix: LocationFix? = null
+    private var lastGuidanceFixMs: Long? = null
     private var lastWeatherFetchElapsedMs: Long = 0L
     private var lastWeatherPoint: GeoPoint? = null
     private var weatherRequestId = 0L
@@ -305,10 +308,17 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setRouteGuidanceEnabled(enabled: Boolean) {
+        _uiState.update { state ->
+            if (state.screen != WalkScreen.PREPARE || state.preparing) state
+            else state.copy(routeGuidanceEnabled = enabled && state.selectedScene?.canEnableRouteGuidance == true)
+        }
+    }
+
     fun selectScene(scene: SceneSummary) {
         if (_uiState.value.preparing) return
         _uiState.update {
-            it.copy(selectedScene = scene, screen = WalkScreen.PREPARE,
+            it.copy(selectedScene = scene, screen = WalkScreen.PREPARE, routeGuidanceEnabled = false,
                 updateAvailable = hasUpdate(scene), errorMessage = null)
         }
         syncLocation()
@@ -328,6 +338,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         echoController.reset()
         _uiState.update {
             it.copy(screen = WalkScreen.DISCOVER, selectedScene = null, finishedWalkId = null,
+                routeGuidanceEnabled = false, isOffRoute = false,
                 finishedLocation = null,
                 failedHistoryDeleteId = null,
                 arrivalStatus = WalkArrivalStatus.UNKNOWN_ENDPOINT, finishResult = null,
@@ -478,6 +489,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         }
         val player = engine ?: return
         player.pause()
+        lastGuidanceFixMs = null // ctune_pause clears the native detector and pending cue.
         if (!allowFocusResume) abandonAudioFocus()
         recordBounceEvent(walkOffsetMs(), WalkBounceEvent.Pause)
         playbackPollJob?.cancel()
@@ -488,7 +500,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         lastWeatherPoint = null // Refetch on the first fresh fix.
         weatherRequestId++
         _uiState.update {
-            it.copy(walkPaused = true, waitingForFocus = allowFocusResume, peer = null, location = null)
+            it.copy(walkPaused = true, isOffRoute = false, waitingForFocus = allowFocusResume, peer = null, location = null)
         }
         echoController.setWalkPaused(true)
         foregroundSession?.update(paused = true, waiting = allowFocusResume)
@@ -584,7 +596,8 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         )
         val unavailableReason = wavExportUnavailableReason(durationMs)
         _uiState.update {
-            it.copy(screen = WalkScreen.FINISHED, walkPaused = false, waitingForFocus = false, location = null,
+            it.copy(screen = WalkScreen.FINISHED, routeGuidanceEnabled = false, isOffRoute = false,
+                walkPaused = false, waitingForFocus = false, location = null,
                 finishedLocation = finalLocation,
                 finishResult = result, finishedWalkId = summary.id,
                 walkFinishedAtUtcMs = summary.finishedAtUtcMs, walkDurationMs = durationMs,
@@ -760,6 +773,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         leaveRoom()
         playbackPollJob?.cancel()
         playbackPollJob = null
+        lastGuidanceFixMs = null
         engine?.stop()
         if (closeEngine) {
             engine?.close()
@@ -933,6 +947,16 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         }
         val arrived = state.screen == WalkScreen.WALKING &&
             walkArrival?.onFix(fix, SystemClock.elapsedRealtime()) == true
+        // Only real walking samples reach guidance, not weather resubmissions.
+        val offRoute = when {
+            !state.routeGuidanceEnabled || state.screen != WalkScreen.WALKING -> false
+            arrived || state.arrivalStatus == WalkArrivalStatus.ARRIVED -> {
+                if (lastGuidanceFixMs != null) engine?.clearRouteGuidance()
+                lastGuidanceFixMs = null
+                false
+            }
+            else -> submitRouteGuidance(fix)
+        }
         val preparationFix = fix.takeIf {
             state.screen == WalkScreen.PREPARE && locationTracker.activePurpose == Purpose.PREPARATION &&
                 it.accuracyM in 0f..65f && it.isFreshAt(SystemClock.elapsedRealtime())
@@ -941,6 +965,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 location = fix.point,
                 preparationFix = preparationFix,
+                isOffRoute = offRoute,
                 speedMps = fix.speedMps,
                 headingDeg = fix.headingDeg,
                 walkedDistanceM = it.walkedDistanceM + walkedDelta,
@@ -958,6 +983,17 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         if (locationTracker.activePurpose == Purpose.DISCOVERY && catalogueFetchedFor == null) {
             fetchCatalogue(fix.point)
         }
+    }
+
+    private fun submitRouteGuidance(fix: LocationFix): Boolean {
+        val captured = fix.elapsedRealtimeMs ?: return false
+        val started = walkStartedElapsedRealtimeMs ?: return false
+        if (locationTracker.activePurpose != Purpose.WALKING || !locationTracker.hasPermission() ||
+            SystemClock.elapsedRealtime() - captured !in 0L..GUIDANCE_MAX_AGE_MS ||
+            captured <= (lastGuidanceFixMs ?: started)
+        ) return false
+        lastGuidanceFixMs = captured
+        return engine?.updateRouteGuidance(fix, captured - started) == 1
     }
 
     private fun submitEnvironment(fix: LocationFix) {
@@ -1096,6 +1132,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { state ->
             val selected = state.selectedScene?.let { downloaded[it.id] ?: it }
             state.copy(catalogue = scenes, selectedScene = selected,
+                routeGuidanceEnabled = state.routeGuidanceEnabled && selected?.canEnableRouteGuidance == true,
                 updateAvailable = selected?.let(::hasUpdate) ?: false)
         }
     }
@@ -1104,8 +1141,15 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         playbackPollJob?.cancel()
         playbackPollJob = viewModelScope.launch {
             while (isActive) {
+                val captured = lastGuidanceFixMs
+                if (captured != null && (SystemClock.elapsedRealtime() - captured > GUIDANCE_MAX_AGE_MS ||
+                        !locationTracker.hasPermission())) {
+                    player.clearRouteGuidance()
+                    lastGuidanceFixMs = null
+                }
                 _uiState.update {
-                    it.copy(playback = player.playbackState(), sun = player.sunState())
+                    it.copy(playback = player.playbackState(), sun = player.sunState(),
+                        isOffRoute = it.isOffRoute && lastGuidanceFixMs != null)
                 }
                 delay(PLAYBACK_POLL_INTERVAL_MS)
             }
@@ -1130,6 +1174,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         const val WEATHER_REFETCH_INTERVAL_MS = 15 * 60 * 1_000L
         const val WEATHER_REFETCH_DISTANCE_M = 1_000.0
         const val PLAYBACK_POLL_INTERVAL_MS = 500L
+        const val GUIDANCE_MAX_AGE_MS = 10_000L
         const val MAX_BOUNCE_EVENTS = NativeEngine.MAX_BOUNCE_EVENTS
         // Matches Scheduler::env_queue_: bounce submits a whole frame's events before rendering it.
         const val BOUNCE_ENV_QUEUE_CAPACITY = 64

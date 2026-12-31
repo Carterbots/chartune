@@ -540,6 +540,24 @@ private fun PrepareScreen(
         PreparationMap(scene, state, echoPoints, fix, viewModel::readSelectedPackageGeometry)
         PreparationDetails(scene, state)
         StartDirections(scene, state, fix, viewModel)
+        WalkPanel {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("偏航听觉提示", modifier = Modifier.weight(1f), color = TextPrimary, fontSize = 17.sp)
+                Switch(
+                    checked = state.routeGuidanceEnabled,
+                    enabled = scene.canEnableRouteGuidance && !state.preparing,
+                    onCheckedChange = viewModel::setRouteGuidanceEnabled,
+                    modifier = Modifier.semantics { contentDescription = "偏航听觉提示" },
+                )
+            }
+            if (!scene.canEnableRouteGuidance) {
+                Text("需先确认固定起点和可用的离线路线图。", color = TextMuted, fontSize = 14.sp)
+            }
+            Text(
+                "走上路线后，持续偏离时会响起提示音。左右声道表示乐谱路线的大致方位，方向不明时居中。直连线不一定是道路，请勿按提示音直接转向。",
+                color = TextMuted, fontSize = 13.sp,
+            )
+        }
         Text(
             "安全须知：建议开启耳机通透模式；过街时留意交通；夜间无照明路段请结伴。",
             color = TextMuted,
