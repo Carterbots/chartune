@@ -17,8 +17,8 @@ double numField(const json::Value& obj, const char* key, double fallback) {
     const json::Value* v = obj.find(key);
     return v ? v->numberOr(fallback) : fallback;
 }
-int32_t nonnegativeInt(const json::Value& obj, const char* key) {
-    return static_cast<int32_t>(std::clamp(numField(obj, key, 0.0), 0.0,
+int32_t nonnegativeInt(double value) {
+    return static_cast<int32_t>(std::clamp(value, 0.0,
         static_cast<double>(std::numeric_limits<int32_t>::max())));
 }
 std::vector<std::string> stringArray(const json::Value* v) {
@@ -89,8 +89,7 @@ bool parseSceneJson(const std::string& json_text, Scene& out,
         scene.key = strField(*meta, "key");
         if (const json::Value* sig = meta->find("time_signature")) {
             if (sig->isArray() && !sig->array.empty()) {
-                scene.beats_per_bar =
-                    static_cast<int32_t>(sig->array[0].numberOr(4.0));
+                scene.beats_per_bar = nonnegativeInt(sig->array[0].numberOr(4.0));
             }
         }
     }
@@ -142,12 +141,12 @@ bool parseSceneJson(const std::string& json_text, Scene& out,
                     const json::Value& s = member.second;
                     SceneSegment segment;
                     segment.id = member.first;
-                    segment.bars = static_cast<int32_t>(numField(s, "bars", 8.0));
+                    segment.bars = nonnegativeInt(numField(s, "bars", 8.0));
                     segment.loop_mode = strField(s, "loop_mode", "loop");
                     segment.stems = stringArray(s.find("stems"));
                     segment.pool = stringArray(s.find("pool"));
-                    segment.pickup_beats = nonnegativeInt(s, "pickup_beats");
-                    segment.tail_ms = nonnegativeInt(s, "tail_ms");
+                    segment.pickup_beats = nonnegativeInt(numField(s, "pickup_beats", 0.0));
+                    segment.tail_ms = nonnegativeInt(numField(s, "tail_ms", 0.0));
                     scene.segments.push_back(std::move(segment));
                 }
             }
@@ -160,8 +159,7 @@ bool parseSceneJson(const std::string& json_text, Scene& out,
                     transition.to = strField(t, "to");
                     transition.quantize = strField(t, "quantize", "next_bar");
                     transition.bridge_clip = strField(t, "bridge_clip");
-                    transition.crossfade_ms =
-                        static_cast<int32_t>(numField(t, "crossfade_ms", 150.0));
+                    transition.crossfade_ms = nonnegativeInt(numField(t, "crossfade_ms", 150.0));
                     scene.transitions.push_back(std::move(transition));
                 }
             }

@@ -574,7 +574,8 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
         static const QSet<QString> kTriggerTypes = {
             QStringLiteral("zone_enter"), QStringLiteral("zone_exit"),
             QStringLiteral("rtpc_continuous"),
-            QStringLiteral("multiplayer_rendezvous")};
+            QStringLiteral("multiplayer_rendezvous"),
+            QStringLiteral("route_progress")};
         if (!kTriggerTypes.contains(type)) {
             addError(report, QStringLiteral("trigger.type"), id,
                      QStringLiteral("触发器 %1 type 不合法：%2")
@@ -582,10 +583,37 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
         }
         const QJsonValue conditions = trigger.value("conditions");
         if (!conditions.isUndefined() && !conditions.isNull() &&
-            (!conditions.isObject() || !conditions.toObject().isEmpty())) {
-            addWarning(report, QStringLiteral("trigger.ignored_conditions"), id,
-                       QStringLiteral("触发器 %1 的 conditions 当前不会被引擎执行")
-                           .arg(id));
+            !conditions.isObject()) {
+            addError(report, QStringLiteral("trigger.conditions"), id,
+                     QStringLiteral("触发器 %1 的 conditions 必须是对象")
+                         .arg(id));
+        }
+        if (type == QStringLiteral("route_progress") &&
+            (!conditions.isObject() ||
+             !conditions.toObject().value("progress_m").isArray())) {
+            addError(report, QStringLiteral("trigger.progress_range"), id,
+                     QStringLiteral("route_progress 触发器必须声明 conditions.progress_m 范围"));
+        }
+        if (conditions.isObject()) {
+            const QJsonObject predicates = conditions.toObject();
+            const QJsonValue progress = predicates.value("progress_m");
+            if (!progress.isUndefined() &&
+                (!progress.isArray() || progress.toArray().size() != 2 ||
+                 progress.toArray()[0].toDouble(-1.0) < 0.0 ||
+                 progress.toArray()[1].toDouble(-1.0) <
+                     progress.toArray()[0].toDouble(-1.0))) {
+                addError(report, QStringLiteral("trigger.progress_range"), id,
+                         QStringLiteral("触发器 %1 的 progress_m 必须是非负的 [起点, 终点] 范围")
+                             .arg(id));
+            }
+            const QJsonValue edge = predicates.value("edge");
+            if (!edge.isUndefined() &&
+                (!edge.isObject() || edge.toObject().value("from").toString().isEmpty() ||
+                 edge.toObject().value("to").toString().isEmpty())) {
+                addError(report, QStringLiteral("trigger.edge"), id,
+                         QStringLiteral("触发器 %1 的 edge 必须包含 from 和 to")
+                             .arg(id));
+            }
         }
         const QString target = trigger.value("target_node").toString();
         if (!target.isEmpty() && !nodes.contains(target)) {

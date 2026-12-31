@@ -2,6 +2,7 @@
  * decoded fully into memory at scene-load time so the audio thread
  * only ever reads a flat float buffer. */
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 #include "miniaudio.h"
@@ -37,7 +38,8 @@ public:
                 position = loop_start;
             }
             const float* src = &samples_[position++ * channels_];
-            const float frame_gain = std::max(0.0f, gain - gain_step * frame);
+            const float frame_gain = gain_step == 0.0f
+                ? gain : std::max(0.0f, gain - gain_step * frame);
             for (int32_t ch = 0; ch < channels_; ++ch) {
                 dst[frame * channels_ + ch] += src[ch] * frame_gain;
             }

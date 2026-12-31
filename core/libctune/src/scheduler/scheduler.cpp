@@ -19,11 +19,10 @@ std::string joinPath(const std::string& dir, const std::string& name) {
     return dir.back() == '/' ? dir + name : dir + "/" + name;
 }
 
-// Leave room for additions while converting score timing to sample indices.
-constexpr int64_t kMaxFrames = std::numeric_limits<int64_t>::max() / 4;
+// Bound malformed score timings to a range with exact integer sample indices.
+constexpr double kMaxFrames = 0x1p52;
 int64_t roundedFrames(double frames) {
-    return static_cast<int64_t>(std::clamp(std::ceil(frames), 0.0,
-                                           static_cast<double>(kMaxFrames - 1023)));
+    return static_cast<int64_t>(std::clamp(std::ceil(frames), 0.0, kMaxFrames));
 }
 
 struct RoutePoint { double lat, lng; };
@@ -139,14 +138,18 @@ int32_t Scheduler::loadScene(Scene scene, const std::string& asset_dir,
 
     // Stage all allocations before replacing the active scene.
     std::vector<TriggerState> triggers(scene.triggers.size());
-    auto route_spans = buildRouteSpans(scene);
+    const bool needs_route = std::any_of(scene.triggers.begin(), scene.triggers.end(),
+        [](const SceneTrigger& trigger) {
+            return trigger.requires_edge || trigger.has_progress_range ||
+                   (!trigger.direction.empty() && trigger.direction != "any");
+        });
+    auto route_spans = needs_route ? buildRouteSpans(scene) : std::vector<RouteSpan>{};
     scene_ = std::move(scene);
     stems_ = std::move(stems);
     trigger_state_ = std::move(triggers);
     route_spans_ = std::move(route_spans);
     scene_loaded_ = true;
-    samples_per_beat_ = std::clamp(sample_rate_ * 60.0 / scene_.bpm, 1.0,
-                                    static_cast<double>(kMaxFrames / 2));
+    samples_per_beat_ = std::clamp(sample_rate_ * 60.0 / scene_.bpm, 1.0, kMaxFrames);
     return resetPlayback();
 }
 
@@ -233,7 +236,7 @@ int64_t Scheduler::currentBar() const {
 float Scheduler::rampCoeff(int32_t ramp_ms) const {
     if (ramp_ms <= 0) return 1.0f;
     const double tau_samples = sample_rate_ * (ramp_ms / 1000.0);
-    return static_cast<float>(1.0 - std::exp(-1.0 / tau_samples));
+    return static_cast<float>(-std::expm1(-1.0 / tau_samples));
 }
 
 void Scheduler::setStemGainLinear(StemChannel& channel, float linear,
@@ -305,7 +308,8 @@ void Scheduler::switchSegment(const SceneSegment& segment,
     const auto lead = std::max<int64_t>(0, roundedFrames(downbeat) - sample_position_);
     const uint64_t skip = pickup - std::min<uint64_t>(pickup, lead);
     const double cycle = segment.bars > 0
-        ? std::max(1.0, samples_per_beat_ * scene_.beats_per_bar * segment.bars) : 0.0;
+        ? std::clamp(samples_per_beat_ * scene_.beats_per_bar * segment.bars,
+                     1.0, kMaxFrames) : 0.0;
     const bool once = segment.loop_mode == "play_once_then_outro";
     double pcm_duration = 1.0;
     pool_index_ = chooseVariation(segment, repeat_cycle);
@@ -314,9 +318,11 @@ void Scheduler::switchSegment(const SceneSegment& segment,
         if (found == stems_.end()) return;
         auto& stem = found->second;
         const uint64_t eof = stem.source->frameCount();
+        // Only interpret an authored body boundary when the score opts in;
+        // legacy looping layers without pickup/tail keep their file loop.
+        const uint64_t body_frames = roundedFrames(downbeat + cycle) - roundedFrames(downbeat);
         stem.body_end = cycle > 0.0 && (once || pickup || segment.tail_ms > 0)
-            ? std::min<uint64_t>(eof, pickup + roundedFrames(downbeat + cycle) -
-                                                roundedFrames(downbeat)) : eof;
+            ? std::min(eof, pickup + body_frames) : eof;
         const uint64_t body_start = std::min(pickup, stem.body_end);
         stem.position = std::min(skip, stem.body_end);
         stem.loop_start = once ? stem.body_end : body_start;
@@ -337,6 +343,7 @@ void Scheduler::requestSegment(const std::string& segment_id) {
     if (!current_segment_ || segment_id == current_segment_->id) return;
     const SceneSegment* target = scene_.findSegment(segment_id);
     if (!target) return;
+    if (target == pending_.target) return; // repeated requests do not postpone or replay the fill
     const auto* transition = scene_.findTransition(current_segment_->id, segment_id);
     scheduleSwitch(*target, transition);
 }
@@ -351,10 +358,11 @@ void Scheduler::scheduleSwitch(const SceneSegment& target,
     if (at_body_end || quantize == "immediate") quantum = 0.0;
     else if (quantize == "next_beat") quantum = samples_per_beat_;
     else if (quantize == "next_phrase") quantum *= 4.0;
-    // A transition's grid is anchored to the scene clock, not request time.
+    // Grid lines are rendered at ceil(grid), so a fractional grid line
+    // between earliest - 1 and earliest already satisfies the lead time.
     const int64_t earliest = sample_position_ + std::max<int64_t>(1, pickup);
     const int64_t downbeat = quantum == 0.0 ? sample_position_ + pickup :
-        roundedFrames(std::ceil(earliest / quantum) * quantum);
+        roundedFrames((std::floor((earliest - 1) / quantum) + 1.0) * quantum);
     const StemSource* bridge = nullptr;
     if (transition && !transition->bridge_clip.empty()) {
         const auto found = stems_.find(transition->bridge_clip);
@@ -487,7 +495,10 @@ void Scheduler::matchRoute(const ctune_env_state_t& state) {
                 : 0.0;
             const bool same = &edge == matched_edge_;
             if (distance > (same ? 38.0 : 30.0)) continue;
-            const double score = distance - (same ? 5.0 : 0.0) - 6.0 * std::abs(alignment);
+            // Prefer continuity, then course alignment. The small signed
+            // term breaks ties between coincident, oppositely directed edges.
+            const double score = distance - (same ? 5.0 : 0.0) -
+                                 6.0 * std::abs(alignment) - alignment;
             if (score >= best_score) continue;
             best = &edge;
             best_score = score;

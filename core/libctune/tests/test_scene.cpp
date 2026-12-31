@@ -14,7 +14,8 @@ void checkRouteAndOutro() {
         "route_graph":{"nodes":[{"id":"fork","lat":0,"lng":0},
           {"id":"east","lat":0,"lng":0.002},{"id":"north","lat":0.002,"lng":0}],
           "edges":[{"from":"fork","to":"north","distance_m":200},
-                   {"from":"fork","to":"east","distance_m":200}]},
+                   {"from":"fork","to":"east","distance_m":200,
+                    "polyline":"??gEgEfEgE"}]},
         "music_graph":{"initial_segment":"loop","segments":{
           "loop":{},"once":{"bars":1,"loop_mode":"play_once_then_outro"},"release":{}},
           "transitions":[{"from":"loop","to":"once","quantize":"immediate"},
@@ -47,13 +48,14 @@ void checkRouteAndOutro() {
     };
     step(0.001, 0, 0);
     CHECK(segment() == "loop"); // other branch, same edge-local progress
-    step(0, 0.001, 270);
+    // The polyline midpoint is north of the endpoint chord, outside its corridor.
+    step(0.001, 0.001, 270);
     CHECK(segment() == "loop"); // matching branch, reverse
     fix.weather_code = CTUNE_WEATHER_RAIN;
-    step(0, 0.001, 90);
+    step(0.001, 0.001, 90);
     CHECK(segment() == "loop"); // matching branch and direction, wrong weather
     fix.weather_code = CTUNE_WEATHER_CLEAR;
-    step(0, 0.001, 90);
+    step(0.001, 0.001, 90);
     CHECK(segment() == "once");
     std::vector<float> beat(24000);
     ctune_render(engine, beat.data(), 23999);
@@ -62,7 +64,7 @@ void checkRouteAndOutro() {
     CHECK(segment() == "release");
     CHECK(ctune_reset_playback(engine) == CTUNE_OK);
     CHECK(segment() == "loop");
-    step(0, 0.001, 90);
+    step(0.001, 0.001, 90);
     CHECK(segment() == "once");
     ctune_destroy(engine);
 }
