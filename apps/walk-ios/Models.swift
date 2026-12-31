@@ -19,7 +19,19 @@ struct GeoCoordinate: Codable, Equatable, Hashable, Sendable {
         let dLng = (other.lng - lng) * rad
         let a = sin(dLat / 2) * sin(dLat / 2)
             + cos(lat * rad) * cos(other.lat * rad) * sin(dLng / 2) * sin(dLng / 2)
-        return 2 * earthRadiusM * asin(sqrt(a))
+        return 2 * earthRadiusM * asin(sqrt(min(1, max(0, a))))
+    }
+
+    func cardinalDirection(to other: GeoCoordinate) -> String {
+        let rad = Double.pi / 180
+        let lat1 = lat * rad
+        let lat2 = other.lat * rad
+        let deltaLng = (other.lng - lng) * rad
+        let y = sin(deltaLng) * cos(lat2)
+        let x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(deltaLng)
+        let degrees = (atan2(y, x) / rad + 360).truncatingRemainder(dividingBy: 360)
+        let directions = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"]
+        return directions[Int((degrees + 22.5) / 45) % directions.count]
     }
 }
 
@@ -135,6 +147,9 @@ struct WalkScene: Identifiable, Codable, Equatable, Sendable {
     var nodes: [SceneNode]
     var scoreJSONString: String
     var packageRevision: PackageRevision? = nil
+    var navigationStart: GeoCoordinate? = nil
+    // Nil for online previews and old indexes without a score-derived result.
+    var checkedNavigationStart: Bool? = nil
 
     var isLocalImport: Bool { id.hasPrefix(Self.localImportPrefix) }
     var hasPackage: Bool { isLocalImport || packageRevision != nil }

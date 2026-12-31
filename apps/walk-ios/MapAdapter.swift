@@ -41,6 +41,20 @@ extension MapAdapter {
 }
 
 enum MapAdapterFactory {
+    /// Apple Maps directions accept a WGS-84 destination. This is a handoff,
+    /// not the coordinate passed to the in-app GCJ-02 tile overlay.
+    static func walkingDirectionsURL(to destination: GeoCoordinate) -> URL? {
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = "maps.apple.com"
+        components.path = "/"
+        components.queryItems = [
+            URLQueryItem(name: "daddr", value: "\(destination.lat),\(destination.lng)"),
+            URLQueryItem(name: "dirflg", value: "w"),
+        ]
+        return components.url
+    }
+
     /// China-bounds scenes get the MapKit/GCJ-02 adapter; everywhere
     /// else gets the WGS-84 MapLibre/OSM adapter.
     static func make(for coordinate: GeoCoordinate?) -> any MapAdapter {

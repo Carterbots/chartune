@@ -87,6 +87,7 @@ actor SceneClient {
 
     private struct Manifest: Decodable {
         let author: String?
+        let mode: String?
     }
 
     private struct LocalMetadata: Decodable {
@@ -102,11 +103,12 @@ actor SceneClient {
             }
 
             let players: Players?
+            let mode: String?
             let recommendedTime: String?
             let totalDistanceM: Double?
 
             enum CodingKeys: String, CodingKey {
-                case players
+                case players, mode
                 case recommendedTime = "recommended_time"
                 case totalDistanceM = "total_distance_m"
             }
@@ -157,6 +159,20 @@ actor SceneClient {
             return (arrival?.orderedNodes ?? nodes, arrival)
         }
 
+        func navigationStart(nodes: [SceneNode], arrival: ArrivalRoute?, manifestMode: String?) -> GeoCoordinate? {
+            let modes = [meta?.mode, manifestMode].compactMap { $0 }.filter {
+                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            guard !modes.isEmpty, modes.allSatisfy({ $0 == SceneMode.siteSpecific.rawValue }),
+                  nodes.allSatisfy({ !$0.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
+                  Set(nodes.map(\.id)).count == nodes.count else { return nil }
+            let declared = nodes.filter { $0.role == "start" || $0.role == "entry" }
+            guard declared.count <= 1 else { return nil }
+            let pathStart = arrival?.orderedNodes.first
+            if let explicit = declared.first, let pathStart, explicit.id != pathStart.id { return nil }
+            return (declared.first ?? pathStart)?.coordinate
+        }
+
         enum CodingKeys: String, CodingKey {
             case meta
             case routeGraph = "route_graph"
@@ -177,6 +193,12 @@ actor SceneClient {
         guard let score = try? JSONDecoder().decode(Score.self, from: Data(scoreJSON.utf8))
         else { return nil }
         return try? score.route().arrival
+    }
+
+    static func embeddedNavigationStart(scoreJSON: String) -> GeoCoordinate? {
+        guard let score = try? JSONDecoder().decode(Score.self, from: Data(scoreJSON.utf8)),
+              let route = try? score.route() else { return nil }
+        return score.navigationStart(nodes: route.nodes, arrival: route.arrival, manifestMode: nil)
     }
 
     func nearby(at coordinate: GeoCoordinate) async throws -> [WalkScene] {
@@ -431,6 +453,8 @@ actor SceneClient {
             }
         }
         var result = summary
+        result.checkedNavigationStart = true
+        result.navigationStart = score.navigationStart(nodes: nodes, arrival: arrivalRoute, manifestMode: manifest.mode)
         if let author = manifest.author, !author.isEmpty { result.subtitle = author }
         if !nodes.isEmpty { result.nodes = nodes }
         if let distance = score.meta?.totalDistanceM, distance.isFinite, distance >= 0 {

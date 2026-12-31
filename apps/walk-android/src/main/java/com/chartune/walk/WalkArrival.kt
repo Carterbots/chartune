@@ -4,6 +4,7 @@ import org.json.JSONObject
 
 /** Finishing is supported only for a single directed path with an unambiguous start and end. */
 internal class ArrivalRoute private constructor(
+    val startNodeId: String,
     val orderedPoints: List<GeoPoint>,
     val checkpoints: List<GeoPoint>,
     val distanceM: Double,
@@ -62,7 +63,7 @@ internal class ArrivalRoute private constructor(
                 if (point.distanceTo(checkpoints.last()) >= 20.0) checkpoints.add(point)
             }
             checkpoints.add(points.getValue(ordered.last()))
-            return ArrivalRoute(ordered.map { points.getValue(it) }, checkpoints, distanceM)
+            return ArrivalRoute(start, ordered.map { points.getValue(it) }, checkpoints, distanceM)
         }
     }
 }

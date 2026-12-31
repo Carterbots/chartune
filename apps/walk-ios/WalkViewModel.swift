@@ -119,6 +119,15 @@ final class WalkViewModel: ObservableObject {
     /// code passes WGS-84 in and out; conversion stays in the adapter.
     func currentMapAdapter() -> any MapAdapter { mapAdapter }
 
+    var preparationFix: LocationSample? {
+        guard phase == .preparing, locationManager.purpose == .preparation,
+              locationManager.isAuthorized, let sample = locationManager.lastSample,
+              let instant = sample.fixInstant else { return nil }
+        let age = instant.duration(to: walkClock.now)
+        guard age >= .zero, age <= .seconds(15) else { return nil }
+        return sample
+    }
+
     // MARK: - Echo wiring
 
     private func wireEcho() {
@@ -192,6 +201,11 @@ final class WalkViewModel: ObservableObject {
     }
 
     private func showPreparation(for scene: WalkScene) {
+        var scene = scene
+        if !scene.hasPackage {
+            scene.checkedNavigationStart = true
+            scene.navigationStart = SceneClient.embeddedNavigationStart(scoreJSON: scene.scoreJSONString)
+        }
         selectedScene = scene
         mapAdapter = MapAdapterFactory.make(for: scene.startNode?.coordinate)
         phase = .preparing
@@ -296,6 +310,11 @@ final class WalkViewModel: ObservableObject {
               let revision = latest.packageRevision, revision.isNewer(than: saved)
         else { return nil }
         return latest
+    }
+
+    func readSelectedPackageStart() {
+        guard let scene = selectedScene, scene.hasPackage else { return }
+        preparePackage(scene, startsWalk: false, roomId: nil)
     }
 
     func downloadSelectedScene() {

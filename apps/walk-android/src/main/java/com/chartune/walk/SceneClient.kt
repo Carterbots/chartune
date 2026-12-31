@@ -95,6 +95,7 @@ class SceneClient(
             require(declaredRoute.isNotEmpty()) { "乐谱没有可用路线节点" }
             val arrivalRoute = ArrivalRoute.fromScore(score)
             val route = arrivalRoute?.orderedPoints ?: declaredRoute
+            val navigationStart = navigationStart(score, manifest, arrivalRoute)
             val local = SceneSummary(
                 id = id, title = title,
                 artist = manifest.optString("author").ifBlank { "本地作品" },
@@ -105,6 +106,7 @@ class SceneClient(
                 weatherTag = meta.optString("weather_tag"), mood = meta.optString("mood"),
                 accessible = meta.optBoolean("accessible"), startPoint = route.first(), routePoints = route,
                 packageObjectKey = "local:$id", updatedAtMs = manifest.optLong("created_at_ms", 0L), downloaded = true,
+                navigationStart = navigationStart, checkedNavigationStart = true,
             )
             currentCoroutineContext().ensureActive()
             val destination = File(directory.canonicalFile, "$id.local")
@@ -174,18 +176,16 @@ class SceneClient(
                 if (result == NativeEngine.CTUNE_OK) {
                     // Cache indexes may only have preview nodes. Use the score just
                     // extracted by libctune, without migrating or rewriting the index.
-                    val arrivalRoute = try {
-                        ArrivalRoute.fromScore(JSONObject(File(offline, "score.json").readText()))
-                    } catch (_: IOException) {
-                        null
-                    } catch (_: JSONException) {
-                        null
-                    }
+                    val score = decodePackageJSON(offline, "score.json")
+                    val manifest = decodePackageJSON(offline, "manifest.json")
+                    val arrivalRoute = score?.let { ArrivalRoute.fromScore(it) }
                     val ordered = arrivalRoute?.orderedPoints
                     val ready = oldScene.copy(
                         downloaded = true,
                         startPoint = ordered?.first() ?: oldScene.startPoint,
                         routePoints = ordered ?: oldScene.routePoints,
+                        navigationStart = score?.let { navigationStart(it, manifest, arrivalRoute) },
+                        checkedNavigationStart = score != null,
                     )
                     return PreparedScene(ready, arrivalRoute)
                 }
@@ -205,7 +205,7 @@ class SceneClient(
             val manifest = JSONObject(File(extracted, "manifest.json").readText())
             val arrivalRoute = ArrivalRoute.fromScore(score)
             val summary = catalogueEntry(scene, manifest, score, arrivalRoute)
-            val prepared = PreparedScene(parseScene(summary).copy(downloaded = true), arrivalRoute)
+            val prepared = PreparedScene(parseScene(summary, fromIndex = true).copy(downloaded = true), arrivalRoute)
             val incomingIndex = File(work, "scene.json").apply { writeText(summary.toString()) }
             catalogueAccess.withLock<Unit> {
                 // Once publication starts, finish both moves or roll back without suspending.
@@ -257,7 +257,7 @@ class SceneClient(
 
     private fun readIndex(file: File): SceneSummary? {
         if (!Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS)) return null
-        return decodeScene { parseScene(JSONObject(file.readText())) }
+        return decodeScene { parseScene(JSONObject(file.readText()), fromIndex = true) }
             ?.takeIf { it.id == file.nameWithoutExtension }
     }
 
@@ -313,6 +313,41 @@ class SceneClient(
         }
     }
 
+    private fun decodePackageJSON(directory: File, name: String): JSONObject? = try {
+        JSONObject(File(directory, name).readText())
+    } catch (_: IOException) {
+        null
+    } catch (_: JSONException) {
+        null
+    }
+
+    private fun navigationStart(
+        score: JSONObject, manifest: JSONObject?, route: ArrivalRoute?,
+    ): GeoPoint? {
+        val modes = listOfNotNull(
+            score.optJSONObject("meta")?.opt("mode") as? String,
+            manifest?.opt("mode") as? String,
+        ).filter { it.isNotBlank() }
+        if (modes.isEmpty() || modes.any { it != "site_specific" }) return null
+        val nodes = score.optJSONObject("route_graph")?.optJSONArray("nodes") ?: return null
+        var explicitStart: GeoPoint? = null
+        val ids = HashSet<String>()
+        for (i in 0 until nodes.length()) {
+            val node = nodes.optJSONObject(i) ?: return null
+            val id = (node.opt("id") as? String)?.takeIf { it.isNotBlank() } ?: return null
+            if (!ids.add(id)) return null
+            val lat = (node.opt("lat") as? Number)?.toDouble() ?: return null
+            val lng = (node.opt("lng") as? Number)?.toDouble() ?: return null
+            if (lat !in -90.0..90.0 || lng !in -180.0..180.0) return null
+            val role = node.optString("role")
+            if (role != "start" && role != "entry") continue
+            // A declared start must not contradict the start of the directed path.
+            if (explicitStart != null || (route != null && route.startNodeId != id)) return null
+            explicitStart = GeoPoint(lat, lng)
+        }
+        return explicitStart ?: route?.orderedPoints?.firstOrNull()
+    }
+
     private fun catalogueEntry(
         scene: SceneSummary,
         manifest: JSONObject,
@@ -333,7 +368,12 @@ class SceneClient(
             else players?.optInt("min", scene.playersMin) ?: scene.playersMin
         val playersMax = if (scene.isLocalImport) 1
             else players?.optInt("max", scene.playersMax) ?: scene.playersMax
+        val navigationStart = navigationStart(score, manifest, arrivalRoute)
         return JSONObject()
+            .put("navigation_start_checked", true)
+            .put("navigation_start", navigationStart?.let {
+                JSONObject().put("lat", it.latWgs84).put("lng", it.lngWgs84)
+            })
             .put("id", scene.id)
             .put("title", scene.title)
             .put("creator_id", manifest.optString("author").ifBlank { scene.artist })
@@ -351,7 +391,7 @@ class SceneClient(
             .put("route", preview)
     }
 
-    private fun parseScene(item: JSONObject): SceneSummary {
+    private fun parseScene(item: JSONObject, fromIndex: Boolean = false): SceneSummary {
         fun point(node: JSONObject): GeoPoint {
             val lat = node.getDouble("lat")
             val lng = node.getDouble("lng")
@@ -381,6 +421,8 @@ class SceneClient(
             routePoints = route.ifEmpty { listOf(start) },
             packageObjectKey = packageKey,
             updatedAtMs = item.getLong("updated_at_ms"),
+            navigationStart = if (fromIndex) item.optJSONObject("navigation_start")?.let(::point) else null,
+            checkedNavigationStart = fromIndex && item.optBoolean("navigation_start_checked"),
         )
     }
 

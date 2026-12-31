@@ -44,6 +44,7 @@ data class WalkUiState(
     val updateAvailable: Boolean = false,
     val selectedScene: SceneSummary? = null,
     val location: GeoPoint? = null,
+    val preparationFix: LocationFix? = null,
     /** Last accepted walk coordinate, retained only for the finished-page Echo action. */
     val finishedLocation: GeoPoint? = null,
     val speedMps: Float = 0f,
@@ -366,11 +367,18 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         syncClient.disconnect()
     }
 
+    fun reportMapUnavailable() = setError("无法打开外部地图，请检查是否安装了地图应用或浏览器")
+
     fun downloadScene() = prepareScene(start = false)
+    fun readSelectedPackageStart() = prepareScene(start = false, useLatestRevision = false)
     fun startWalk(isForeground: () -> Boolean) =
         prepareScene(start = true, isForeground = isForeground)
 
-    private fun prepareScene(start: Boolean, isForeground: () -> Boolean = { false }) {
+    private fun prepareScene(
+        start: Boolean,
+        isForeground: () -> Boolean = { false },
+        useLatestRevision: Boolean = true,
+    ) {
         val state = _uiState.value
         if (state.screen != WalkScreen.PREPARE || state.preparing) return
         val selected = state.selectedScene ?: return
@@ -379,7 +387,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         // A new revision is opt-in. Walking always works with the saved one.
-        val scene = if (!start && state.updateAvailable) {
+        val scene = if (!start && useLatestRevision && state.updateAvailable) {
             nearby.firstOrNull { it.id == selected.id } ?: return
         } else selected
         _uiState.update { it.copy(preparing = true, errorMessage = null) }
@@ -421,7 +429,8 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
 
                     _uiState.update {
                         it.copy(screen = WalkScreen.WALKING, selectedScene = ready, playback = null,
-                            location = null, finishedLocation = null, headingDeg = 0f, speedMps = -1f,
+                            location = null, preparationFix = null, finishedLocation = null,
+                            headingDeg = 0f, speedMps = -1f,
                             walkStartedAtUtcMs = startedUtcMs,
                             walkFinishedAtUtcMs = 0L, walkDurationMs = 0L, walkedDistanceM = 0.0,
                             arrivalStatus = if (walkArrival != null) WalkArrivalStatus.EN_ROUTE
@@ -875,7 +884,9 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         lastWeatherPoint = null
         weatherRequestId++
         ugcViewModel.clearLocation()
-        _uiState.update { it.copy(location = null, speedMps = -1f, headingDeg = 0f, weather = null) }
+        _uiState.update {
+            it.copy(location = null, preparationFix = null, speedMps = -1f, headingDeg = 0f, weather = null)
+        }
     }
 
     private fun startLocation(purpose: Purpose): Boolean {
@@ -922,9 +933,14 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         }
         val arrived = state.screen == WalkScreen.WALKING &&
             walkArrival?.onFix(fix, SystemClock.elapsedRealtime()) == true
+        val preparationFix = fix.takeIf {
+            state.screen == WalkScreen.PREPARE && locationTracker.activePurpose == Purpose.PREPARATION &&
+                it.accuracyM in 0f..65f && it.isFreshAt(SystemClock.elapsedRealtime())
+        }
         _uiState.update {
             it.copy(
                 location = fix.point,
+                preparationFix = preparationFix,
                 speedMps = fix.speedMps,
                 headingDeg = fix.headingDeg,
                 walkedDistanceM = it.walkedDistanceM + walkedDelta,

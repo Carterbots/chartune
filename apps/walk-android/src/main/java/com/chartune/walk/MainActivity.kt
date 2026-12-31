@@ -1,8 +1,11 @@
 package com.chartune.walk
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -27,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,6 +70,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
 
 // Visual identity (docs/architecture.md §5.1): abyss black, slate, morning amber,
 // aurora cyan. Audio-first: the walking screen stays near-empty.
@@ -533,6 +538,7 @@ private fun PrepareScreen(
         }
         MapPanel(state, scene, Modifier.height(PREPARATION_MAP_HEIGHT), echoPoints = echoPoints)
         PreparationDetails(scene, state)
+        StartDirections(scene, state, viewModel)
         Text(
             "安全须知：建议开启耳机通透模式；过街时留意交通；夜间无照明路段请结伴。",
             color = TextMuted,
@@ -543,7 +549,7 @@ private fun PrepareScreen(
         WalkPrimaryButton(
             label = when {
                 state.preparing -> "正在准备离线包…"
-                scene.downloaded -> "出发 · 前往第一小节"
+                scene.downloaded -> "开始音乐行走"
                 else -> "下载并出发"
             },
             onClick = { viewModel.startWalk { lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) } },
@@ -561,13 +567,6 @@ private fun PreparationDetails(scene: SceneSummary, state: WalkUiState) {
     )
     WalkPanel {
         Text(routeDetails.joinToString(" · "), color = TextPrimary, fontSize = 15.sp)
-        state.location?.let { location ->
-            Text(
-                "距起点 ${formatDistance(GeoMath.haversineMeters(location, scene.startPoint))}，前往第一小节",
-                color = TextMuted,
-                fontSize = 14.sp,
-            )
-        }
         state.weather?.let { weather ->
             Text(
                 "当前天气 ${weatherLabel(weather.weatherCode)} · " +
@@ -582,6 +581,70 @@ private fun PreparationDetails(scene: SceneSummary, state: WalkUiState) {
                 color = TextMuted,
                 fontSize = 14.sp,
             )
+        }
+    }
+}
+
+@Composable
+private fun StartDirections(scene: SceneSummary, state: WalkUiState, viewModel: WalkViewModel) {
+    val destination = scene.navigationStart
+    val context = LocalContext.current
+    var confirming by remember(scene.id, destination, state.region, state.preparing) { mutableStateOf(false) }
+    WalkPanel {
+        Text("前往起点", color = TextPrimary, fontWeight = FontWeight.SemiBold)
+        if (destination == null) {
+            val message = when {
+                scene.checkedNavigationStart -> "这份乐谱没有可用于导航的固定起点。"
+                !scene.downloaded -> "下载离线包后，按乐谱确认起点。"
+                else -> "这份离线包尚未确认起点。"
+            }
+            Text(message, color = TextMuted)
+            if (scene.downloaded && !scene.checkedNavigationStart) {
+                WalkOutlinedAction("读取包内起点", viewModel::readSelectedPackageStart, enabled = !state.preparing)
+            }
+        } else {
+            val fix = state.preparationFix
+            val expiresAt = fix?.elapsedRealtimeMs?.let { it + LocationTracker.MAX_FIX_AGE_MS + 1 }
+            var fixExpired by remember(expiresAt) {
+                mutableStateOf(expiresAt == null || expiresAt <= SystemClock.elapsedRealtime())
+            }
+            LaunchedEffect(expiresAt) {
+                if (expiresAt == null) return@LaunchedEffect
+                delay((expiresAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+                fixExpired = true
+            }
+            if (fix == null || fixExpired) {
+                Text("等待新定位。仍可在地图中查看步行路线。", color = TextMuted)
+            } else {
+                val distance = GeoMath.haversineMeters(fix.point, destination)
+                val bearing = if (distance > maxOf(10.0, fix.accuracyM.toDouble())) {
+                    " · ${GeoMath.cardinalDirection(fix.point, destination)}"
+                } else ""
+                Text("直线距起点 ${formatDistance(distance)}$bearing", color = TextMuted)
+            }
+            val provider = if (state.region == Region.CN) "高德地图" else "Google 地图"
+            WalkOutlinedAction("使用${provider}规划步行路线", { confirming = true }, enabled = !state.preparing)
+            if (confirming && !state.preparing) {
+                AlertDialog(
+                    onDismissRequest = { confirming = false },
+                    title = { Text("打开$provider？") },
+                    text = { Text("仅将乐谱起点坐标交给地图，不发送你在径音中的当前位置。") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            confirming = false
+                            val uri = MapAdapterFactory.walkingDirectionsUri(state.region, destination)
+                            try {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                            } catch (_: ActivityNotFoundException) {
+                                viewModel.reportMapUnavailable()
+                            } catch (_: SecurityException) {
+                                viewModel.reportMapUnavailable()
+                            }
+                        }) { Text("打开地图") }
+                    },
+                    dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } },
+                )
+            }
         }
     }
 }

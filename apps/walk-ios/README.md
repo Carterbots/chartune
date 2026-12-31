@@ -143,6 +143,10 @@ the sync base URL. Never store JWTs or other credentials in source,
 
 导入作品会在下次启动时重新出现在发现页，无需保留源文件。每次导入建立独立的本地条目，不覆盖同名作品或在线目录条目。导入作品按单人离线流程播放，不连接同步房间、天气或 Echo 服务；发现页的在线目录请求仍按原逻辑运行。只有已下载的文件提供方内容才能在无网时从「文件」读取。
 
+## 前往起点
+
+准备页使用在地限定乐谱的明确起点或可验证的有向单链首节点，不使用目录锚点代替。旧离线包可点「读取包内起点」。有新鲜定位时显示直线距离及大致方位；确认打开 Apple 地图后只交接作品起点，由地图规划步行路线，不传递 Walk 的当前位置。此入口不提供离线导航。
+
 ## Coordinate rules (SPEC iron rule 4.1)
 
 - CoreLocation, the backend API, WebSocket sync and libctune all use

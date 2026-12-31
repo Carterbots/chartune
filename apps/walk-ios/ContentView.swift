@@ -306,7 +306,9 @@ private struct SceneCard: View {
 private struct PreparationView: View {
     @ObservedObject var viewModel: WalkViewModel
     let scene: WalkScene
+    @Environment(\.openURL) private var openURL
     @State private var roomId: String = ""
+    @State private var pendingDirections: GeoCoordinate?
 
     var body: some View {
         ScrollView {
@@ -332,6 +334,7 @@ private struct PreparationView: View {
                     peerCoordinate: nil)
                     .modifier(WalkMapFrame(height: WalkLayout.preparationMapHeight))
                 routeSummary
+                startDirections
                 nodeList
                 safetyNotice
                 offlinePackageControls
@@ -343,6 +346,69 @@ private struct PreparationView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(WalkLayout.pagePadding)
         }
+    }
+
+    private var startDirections: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("前往起点")
+                .font(.headline)
+                .foregroundStyle(Color.textPrimary)
+            if let destination = scene.navigationStart {
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    Text(startDirectionsSummary(to: destination))
+                        .font(.subheadline)
+                        .foregroundStyle(Color.textMuted)
+                }
+                Button { pendingDirections = destination } label: {
+                    WalkActionLabel(title: "使用 Apple 地图规划步行路线", symbol: "figure.walk")
+                }
+                .buttonStyle(.bordered)
+                .tint(Color.auroraTeal)
+                .disabled(viewModel.isPreparingPackage)
+            } else {
+                let downloaded = viewModel.isDownloaded(scene)
+                Text(scene.checkedNavigationStart == true ? "这份乐谱没有可用于导航的固定起点。"
+                     : downloaded ? "这份离线包尚未确认起点。" : "下载离线包后，按乐谱确认起点。")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.textMuted)
+                if downloaded && scene.checkedNavigationStart != true {
+                    Button(action: viewModel.readSelectedPackageStart) {
+                        WalkActionLabel(title: "读取包内起点", symbol: "location")
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(Color.auroraTeal)
+                    .disabled(viewModel.isPreparingPackage)
+                }
+            }
+        }
+        .modifier(WalkPanel())
+        .alert("打开 Apple 地图？", isPresented: Binding(
+            get: { pendingDirections != nil },
+            set: { if !$0 { pendingDirections = nil } }
+        ), presenting: pendingDirections) { destination in
+            Button("打开地图") {
+                guard viewModel.phase == .preparing, !viewModel.isPreparingPackage,
+                      viewModel.selectedScene?.id == scene.id,
+                      destination == viewModel.selectedScene?.navigationStart,
+                      let url = MapAdapterFactory.walkingDirectionsURL(to: destination) else { return }
+                openURL(url) { accepted in
+                    if !accepted { viewModel.errorMessage = "无法打开 Apple 地图" }
+                }
+            }
+            Button("取消", role: .cancel) { }
+        } message: { _ in
+            Text("仅将乐谱起点坐标交给地图，不发送你在径音中的当前位置。")
+        }
+    }
+
+    private func startDirectionsSummary(to destination: GeoCoordinate) -> String {
+        guard let fix = viewModel.preparationFix else {
+            return "等待新定位。仍可在地图中查看步行路线。"
+        }
+        let distance = fix.coordinate.distanceMeters(to: destination)
+        let suffix = distance > max(10, fix.horizontalAccuracyM)
+            ? " · \(fix.coordinate.cardinalDirection(to: destination))" : ""
+        return "直线距起点 \(formatDistance(distance))\(suffix)"
     }
 
     private var routeSummary: some View {
@@ -443,7 +509,7 @@ private struct PreparationView: View {
             viewModel.startWalk(roomId: roomId.isEmpty ? nil : roomId)
         } label: {
             Text(!scene.isLocalImport && scene.hasPackage && !viewModel.isDownloaded(scene)
-                 ? "下载并出发" : "出发 · 前往第一小节")
+                 ? "下载并出发" : "开始音乐行走")
                 .font(.headline)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity, minHeight: WalkLayout.minimumActionHeight)

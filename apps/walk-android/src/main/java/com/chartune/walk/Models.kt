@@ -1,6 +1,7 @@
 package com.chartune.walk
 
 import kotlin.math.asin
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -154,12 +155,25 @@ data class SceneSummary(
     val packageObjectKey: String,
     val updatedAtMs: Long,
     val downloaded: Boolean = false,
+    val navigationStart: GeoPoint? = null,
+    val checkedNavigationStart: Boolean = false,
 ) {
     val isLocalImport: Boolean get() = packageObjectKey.startsWith("local:")
 }
 
 object GeoMath {
     private const val EARTH_RADIUS_M = 6_371_008.8
+    private val compassDirections = listOf("北", "东北", "东", "东南", "南", "西南", "西", "西北")
+
+    fun cardinalDirection(from: GeoPoint, to: GeoPoint): String {
+        val lat1 = Math.toRadians(from.latWgs84)
+        val lat2 = Math.toRadians(to.latWgs84)
+        val deltaLng = Math.toRadians(to.lngWgs84 - from.lngWgs84)
+        val y = sin(deltaLng) * cos(lat2)
+        val x = cos(lat1) * sin(lat2) - sin(lat1) * cos(lat2) * cos(deltaLng)
+        val degrees = (Math.toDegrees(atan2(y, x)) + 360.0) % 360.0
+        return compassDirections[((degrees + 22.5) / 45).toInt() % 8]
+    }
 
     fun haversineMeters(a: GeoPoint, b: GeoPoint): Double {
         val dLat = Math.toRadians(b.latWgs84 - a.latWgs84)

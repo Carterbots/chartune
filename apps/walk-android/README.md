@@ -22,6 +22,10 @@ Kotlin 源码统一位于 [`src/main/java/com/chartune/walk/`](src/main/java/com
 
 原生桥接见 [`src/main/cpp/`](src/main/cpp/)：Kotlin `NativeEngine` → C JNI → [`ctune_api.h`](../../core/libctune/include/ctune_api.h) → 共享引擎。Android 使用 Oboe 音频设备后端。
 
+## 前往起点
+
+下载或导入在地限定作品后，准备页可按乐谱起点显示直线距离及大致方位；旧离线包可点「读取包内起点」。确认打开外部地图后，只交接作品起点，不传递 Walk 的当前位置。中国大陆模式使用高德地图，海外模式使用 Google 地图，由地图应用或浏览器规划步行路线；不属于离线导航。
+
 ## 工程与配置
 
 - 入口为本目录的 `settings.gradle.kts` 和 `build.gradle.kts`，不是仓库根目录；未提交 Gradle Wrapper。

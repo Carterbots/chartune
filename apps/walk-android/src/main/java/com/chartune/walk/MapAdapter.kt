@@ -2,6 +2,7 @@ package com.chartune.walk
 
 import android.content.Context
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.view.View
 import com.amap.api.maps.AMap
@@ -59,6 +60,23 @@ interface MapAdapter {
 }
 
 object MapAdapterFactory {
+    /** Builds a handoff without creating a map view or initializing a map SDK. */
+    fun walkingDirectionsUri(region: Region, destination: GeoPoint): Uri = when (region) {
+        Region.CN -> {
+            val gcj = Gcj02.wgs84ToGcj02(destination)
+            Uri.parse("https://uri.amap.com/navigation").buildUpon()
+                .appendQueryParameter("to", "${gcj.longitude},${gcj.latitude},起点")
+                .appendQueryParameter("coordinate", "gaode")
+                .appendQueryParameter("mode", "walk")
+                .appendQueryParameter("src", "chartune")
+                .appendQueryParameter("callnative", "1").build()
+        }
+        Region.GLOBAL -> Uri.parse("https://www.google.com/maps/dir/").buildUpon()
+            .appendQueryParameter("api", "1")
+            .appendQueryParameter("destination", "${destination.latWgs84},${destination.lngWgs84}")
+            .appendQueryParameter("travelmode", "walking").build()
+    }
+
     const val DEFAULT_MAPLIBRE_STYLE_URL = "https://demotiles.maplibre.org/style.json"
 
     /**
