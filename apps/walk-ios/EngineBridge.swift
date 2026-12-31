@@ -1,15 +1,34 @@
 import AVFoundation
 import Foundation
 
+/// Shared with the synchronous C progress callback; no unsynchronized
+/// Swift memory is exposed as the C API's optional cancel flag.
+final class BounceCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+}
+
 /// Swift wrapper over the libctune pure-C API (ctune_api.h, imported
 /// through ChartuneWalk-Bridging-Header.h).
 ///
 /// Ownership: the bridge owns the opaque ctune_engine_t pointer from
 /// ctune_create until deinit, where playback is stopped and
-/// ctune_destroy runs exactly once. Every entry point is serialized
-/// with a lock so a destroy can never race an update; the C update
-/// calls themselves are lock-free inside the engine and only push
-/// into its ring buffers. Coordinates passed in are always WGS-84.
+/// ctune_destroy runs exactly once. Control calls serialize on a lock.
+/// Offline bounce reserves exclusive access under that lock, then releases
+/// it for rendering so main-thread callbacks can skip the reserved engine.
+/// Coordinates passed in are always WGS-84.
 final class EngineBridge: @unchecked Sendable {
     enum EngineError: Error, LocalizedError {
         case createFailed
@@ -22,6 +41,10 @@ final class EngineBridge: @unchecked Sendable {
         case checksumMismatch
         case unsupportedPackage
         case packageIO
+        case noScene
+        case bounceBusy
+        case bounceIO
+        case bounceFailed(String)
         case unknown(Int32)
 
         init(resultCode: Int32) {
@@ -37,6 +60,7 @@ final class EngineBridge: @unchecked Sendable {
             case CTUNE_ERR_CHECKSUM_MISMATCH.rawValue: self = .checksumMismatch
             case CTUNE_ERR_UNSUPPORTED_PACKAGE.rawValue: self = .unsupportedPackage
             case CTUNE_ERR_IO.rawValue: self = .packageIO
+            case CTUNE_ERR_NO_SCENE.rawValue: self = .noScene
             default: self = .unknown(resultCode)
             }
         }
@@ -53,6 +77,10 @@ final class EngineBridge: @unchecked Sendable {
             case .checksumMismatch: return "离线包校验失败"
             case .unsupportedPackage: return "暂不支持此离线包格式"
             case .packageIO: return "离线包读写失败，请检查可用空间"
+            case .noScene: return "没有可导出的乐谱"
+            case .bounceBusy: return "请先停止播放，并等待当前导出结束"
+            case .bounceIO: return "无法写入 WAV，请检查设备的可用空间后重试"
+            case .bounceFailed(let detail): return "无法生成 WAV：\(detail)"
             case .unknown(let code): return "引擎错误（\(code)）"
             }
         }
@@ -61,6 +89,7 @@ final class EngineBridge: @unchecked Sendable {
     private var engine: OpaquePointer?
     private let lock = NSLock()
     private var isRunning = false
+    private var isBouncing = false
     private var interruptionObserver: NSObjectProtocol?
 
     init(sampleRate: Int32 = 48_000, channels: Int32 = 2) throws {
@@ -90,6 +119,7 @@ final class EngineBridge: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let engine else { throw EngineError.createFailed }
+        guard !isBouncing else { throw EngineError.bounceBusy }
         let result = scoreJSONString.withCString { jsonPointer in
             assetDirectory.path.withCString { dirPointer in
                 ctune_load_scene_json(engine, jsonPointer, dirPointer)
@@ -105,6 +135,7 @@ final class EngineBridge: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let engine else { throw EngineError.createFailed }
+        guard !isBouncing else { throw EngineError.bounceBusy }
         guard !isRunning else { throw EngineError.invalidArgument }
         let result = archive.path.withCString { path in
             directory.path.withCString { target in
@@ -123,10 +154,15 @@ final class EngineBridge: @unchecked Sendable {
                            weather: WeatherSnapshot,
                            speedMps: Float,
                            headingDeg: Float) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let engine else { return }
-        var state = ctune_env_state_t(
+        updateEnvironment(Self.environmentState(
+            coordinate: coordinate, timestampUtcMs: timestampUtcMs,
+            weather: weather, speedMps: speedMps, headingDeg: headingDeg))
+    }
+
+    static func environmentState(coordinate: GeoCoordinate, timestampUtcMs: Int64,
+                                 weather: WeatherSnapshot, speedMps: Float = 0,
+                                 headingDeg: Float = 0) -> ctune_env_state_t {
+        ctune_env_state_t(
             lat_wgs84: coordinate.lat,
             lng_wgs84: coordinate.lng,
             timestamp_utc_ms: timestampUtcMs,
@@ -135,6 +171,13 @@ final class EngineBridge: @unchecked Sendable {
             wind_speed_mps: weather.windSpeedMps,
             speed_mps: speedMps,
             heading_deg: headingDeg)
+    }
+
+    func updateEnvironment(_ environment: ctune_env_state_t) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !isBouncing, let engine else { return }
+        var state = environment
         ctune_update_environment(engine, &state)
     }
 
@@ -143,7 +186,7 @@ final class EngineBridge: @unchecked Sendable {
     func updatePeer(coordinate: GeoCoordinate, timestampUtcMs: Int64) {
         lock.lock()
         defer { lock.unlock() }
-        guard let engine else { return }
+        guard !isBouncing, let engine else { return }
         ctune_update_peer(engine, coordinate.lat, coordinate.lng,
                           timestampUtcMs)
     }
@@ -151,13 +194,14 @@ final class EngineBridge: @unchecked Sendable {
     func clearPeer() {
         lock.lock()
         defer { lock.unlock() }
-        if let engine { ctune_clear_peer(engine) }
+        if !isBouncing, let engine { ctune_clear_peer(engine) }
     }
 
     func start() throws {
         lock.lock()
         defer { lock.unlock() }
         guard let engine else { throw EngineError.createFailed }
+        guard !isBouncing else { throw EngineError.bounceBusy }
         if isRunning { return }
         try activateAudioSession()
         let result = ctune_start(engine)
@@ -179,17 +223,84 @@ final class EngineBridge: @unchecked Sendable {
             false, options: .notifyOthersOnDeactivation)
     }
 
+    /// Call on a worker. The core resets playback and replays the events
+    /// against the loaded scene; the reserved engine remains stopped.
+    func bounceToWav(events: [ctune_bounce_event_t], durationMs: Int64,
+                     outputURL: URL, cancellation: BounceCancellation) throws {
+        guard durationMs > 0, outputURL.isFileURL,
+              let eventCount = Int32(exactly: events.count) else {
+            throw EngineError.invalidArgument
+        }
+        let engine = try reserveStoppedEngineForBounce()
+        defer {
+            lock.lock()
+            isBouncing = false
+            lock.unlock()
+        }
+        guard !cancellation.isCancelled else { throw CancellationError() }
+
+        // The C call is synchronous; every pointer lives through the call.
+        let token = Unmanaged.passRetained(cancellation)
+        defer { token.release() }
+        let code = outputURL.path.withCString { path in
+            events.withUnsafeBufferPointer { buffer in
+                var options = ctune_bounce_options_t()
+                options.output_wav_path = path
+                options.duration_ms = durationMs
+                options.bits_per_sample = 16
+                options.master_gain = 1 // Do not carry Echo ducking into the WAV.
+                options.fade_out_ms = Int32(min(500, durationMs))
+                options.events = buffer.baseAddress
+                options.event_count = eventCount
+                options.progress = { context, _, _ in
+                    guard let context else { return 0 }
+                    let token = Unmanaged<BounceCancellation>.fromOpaque(context)
+                    return token.takeUnretainedValue().isCancelled ? 1 : 0
+                }
+                options.progress_user_data = token.toOpaque()
+                return ctune_bounce_to_wav(engine, &options, nil)
+            }
+        }
+        switch code {
+        case CTUNE_OK.rawValue: return
+        case CTUNE_ERR_CANCELLED.rawValue: throw CancellationError()
+        case CTUNE_ERR_IO.rawValue: throw EngineError.bounceIO
+        default:
+            // last_error is thread-local: read it on this worker before returning.
+            var buffer = [CChar](repeating: 0, count: 512)
+            let detail = buffer.withUnsafeMutableBufferPointer { bytes -> String in
+                guard let base = bytes.baseAddress,
+                      ctune_get_last_error(base, Int32(bytes.count)) > 0
+                else { return "" }
+                return String(validatingUTF8: base) ?? ""
+            }
+            if code == CTUNE_ERR_NO_SCENE.rawValue || detail.isEmpty {
+                throw EngineError(resultCode: code)
+            }
+            throw EngineError.bounceFailed(detail)
+        }
+    }
+
+    private func reserveStoppedEngineForBounce() throws -> OpaquePointer {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let engine else { throw EngineError.createFailed }
+        guard !isRunning, !isBouncing else { throw EngineError.bounceBusy }
+        isBouncing = true
+        return engine
+    }
+
     func setMasterGain(_ gainLinear: Float) {
         lock.lock()
         defer { lock.unlock() }
-        guard let engine else { return }
+        guard !isBouncing, let engine else { return }
         ctune_set_master_gain(engine, gainLinear)
     }
 
     func playbackState() -> PlaybackSnapshot {
         lock.lock()
         defer { lock.unlock() }
-        guard let engine else { return PlaybackSnapshot() }
+        guard !isBouncing, let engine else { return PlaybackSnapshot() }
         var state = ctune_playback_state_t()
         ctune_get_playback_state(engine, &state)
         return PlaybackSnapshot(
@@ -206,7 +317,7 @@ final class EngineBridge: @unchecked Sendable {
     func sunState() -> SunSnapshot {
         lock.lock()
         defer { lock.unlock() }
-        guard let engine else { return SunSnapshot() }
+        guard !isBouncing, let engine else { return SunSnapshot() }
         var state = ctune_sun_state_t()
         ctune_get_sun_state(engine, &state)
         return SunSnapshot(

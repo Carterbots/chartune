@@ -8,7 +8,7 @@
 - SHA-256 清单覆盖 manifest、score 和全部音频文件，每条记录采用 `<64 位十六进制摘要>  <包内路径>`。
 - 当前分轨解码支持 `.wav` 和 Ogg Vorbis。ZIP 支持存储和 Deflate。引擎会拒绝加密条目和 ZIP64。
 - 分轨、变奏池和过渡片段路径相对于 `audio/`，可带 `audio/` 前缀。使用 WGS-84 坐标和显式 `lat`、`lng` 字段，距离单位为米。
-- 有变奏池的乐段以进入该乐段的时刻为起点，每 `bars` 小节重选一次。`random_variation` 使用可重放的伪随机序列，同一乐段连续循环时避免重复上一条池条目；普通池按声明顺序轮换。
+- 有变奏池的乐段以进入该乐段的时刻为起点，每 `bars` 小节重选一次。`random_variation` 使用可重放的伪随机序列，同一乐段连续循环时避免重复上一条池条目；普通池按声明顺序轮换。`play_once_then_outro` 播放一个主体周期，只有存在唯一有效 transition 后继时才自动进入后继；`pickup_beats`、`tail_ms` 和 transition 的 `bridge_clip` 分别控制弱起、尾音释放和过渡填充。
 - 下文的加密方案、其他编码格式和离线地图等内容属于产品设计。乐谱 JSON 用于展示协议结构，包含示意路线和资源名。
 
 ## 3. 核心概念与 .ctune 空间乐谱协议规范
@@ -120,11 +120,23 @@ MeetMeHalfway.ctune/
       "type": "zone_enter",
       "target_node": "n_forest",
       "hysteresis_m": 8,
-      "conditions": { "weather": ["any"], "direction": "forward" },
+      "conditions": {
+        "weather": ["any"],
+        "direction": "forward",
+        "edge": { "from": "n_west_gate", "to": "n_forest" },
+        "progress_m": [80, 220]
+      },
       "actions": [
         { "cmd": "set_stem_gain", "stem": "ambient_pad", "value_db": -3, "ramp_ms": 4000 },
         { "cmd": "set_reverb_wet", "bus": "master", "value": 0.45, "ramp_ms": 3000 }
       ]
+    },
+    {
+      "id": "trg_progress_fill",
+      "type": "route_progress",
+      "conditions": { "edge": { "from": "n_forest", "to": "n_bridge" },
+                     "progress_m": [120, 220], "weather": ["clear", "cloudy"] },
+      "actions": [{ "cmd": "goto_segment", "segment": "seg_bridge_build" }]
     },
     {
       "id": "trg_proximity_blend",

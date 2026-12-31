@@ -42,6 +42,16 @@ final class WalkViewModel: ObservableObject {
     @Published private(set) var elapsedSeconds: TimeInterval = 0
     @Published private(set) var walkedDistanceM: Double = 0
     @Published private(set) var hasArrived = false
+    enum BounceExportState {
+        case idle
+        case unavailable(String)
+        case rendering
+        case cancelling
+        case ready(URL)
+        case failed(String)
+    }
+
+    @Published private(set) var bounceExport: BounceExportState = .idle
     @Published var errorMessage: String?
 
     let locationManager = LocationManager()
@@ -63,7 +73,16 @@ final class WalkViewModel: ObservableObject {
     private var mapAdapter: any MapAdapter = MapLibreMapAdapter()
     private var weatherTask: Task<Void, Never>?
     private var playbackTask: Task<Void, Never>?
-    private var walkStartedAt: Date?
+    private let walkClock = ContinuousClock()
+    private var walkStartedAt: ContinuousClock.Instant?
+    private var bounceDurationMs: Int64 = 0
+    private var bounceEvents: [ctune_bounce_event_t] = []
+    private var bounceLogIsFull = false
+    // Four hours at the location pipeline's 250 ms cadence is 57,600
+    // samples; leave room for the initial snapshot and weather updates.
+    private static let maxBounceEvents = 65_536
+    private static let maxBounceDurationMs: Int64 = 4 * 60 * 60 * 1_000
+    private var bounceCancellation: BounceCancellation?
     private var lastWalkCoordinate: GeoCoordinate?
     private var lastSyncSentAt: Date = .distantPast
     private var cancellables: Set<AnyCancellable> = []
@@ -187,6 +206,7 @@ final class WalkViewModel: ObservableObject {
         prepareTask?.cancel()
         prepareTask = nil
         isPreparingPackage = false
+        discardBounceExport()
         stopWalk(releaseEngine: true)
         echoController.reset()
         selectedScene = nil
@@ -333,8 +353,20 @@ final class WalkViewModel: ObservableObject {
         walkedDistanceM = 0
         elapsedSeconds = 0
         hasArrived = false
-        walkStartedAt = Date()
+        walkStartedAt = walkClock.now
+        bounceDurationMs = 0
+        bounceEvents.removeAll(keepingCapacity: true)
+        bounceLogIsFull = false
+        bounceExport = .idle
         lastWalkCoordinate = userCoordinate
+        if let sample = locationManager.lastSample {
+            pushEnvironment(sample: sample, atStart: true)
+        } else if let coordinate = userCoordinate ?? scene.startNode?.coordinate {
+            pushEnvironment(EngineBridge.environmentState(
+                coordinate: coordinate,
+                timestampUtcMs: Int64(Date().timeIntervalSince1970 * 1_000),
+                weather: weather), atStart: true)
+        }
         phase = .walking
         if !scene.isLocalImport {
             if let roomId, !roomId.isEmpty {
@@ -344,9 +376,6 @@ final class WalkViewModel: ObservableObject {
             echoController.beginWalk(scene: scene, coordinate: userCoordinate)
         }
         startPlaybackPolling()
-        if let sample = locationManager.lastSample {
-            pushEnvironment(sample: sample)
-        }
     }
 
     func pauseWalk() {
@@ -375,6 +404,20 @@ final class WalkViewModel: ObservableObject {
             outcome = .endedEarly
         } else {
             outcome = .unverified
+        }
+        // Freeze at the finish action, not at the later export button press.
+        elapsedSeconds = walkElapsedSeconds()
+        bounceDurationMs = max(1, max(
+            Int64((elapsedSeconds * 1_000).rounded(.up)),
+            bounceEvents.last?.offset_ms ?? 0))
+        if bounceDurationMs > Self.maxBounceDurationMs {
+            bounceExport = .unavailable("本次行走超过 4 小时，无法生成 WAV。")
+        } else if bounceLogIsFull {
+            bounceExport = .unavailable("本次环境事件超过记录上限，无法完整重放。")
+        } else if bounceEvents.isEmpty {
+            bounceExport = .unavailable("本次没有可重放的环境记录。")
+        } else {
+            bounceExport = .idle
         }
         locationManager.stop()
         stopWalk(releaseEngine: false)
@@ -435,13 +478,41 @@ final class WalkViewModel: ObservableObject {
         checkArrival(sample: sample)
     }
 
-    private func pushEnvironment(sample: LocationSample) {
-        engine?.updateEnvironment(
-            coordinate: sample.coordinate,
-            timestampUtcMs: sample.timestampUtcMs,
-            weather: weather,
-            speedMps: sample.speedMps,
-            headingDeg: sample.headingDeg)
+    private func pushEnvironment(sample: LocationSample, atStart: Bool = false) {
+        pushEnvironment(EngineBridge.environmentState(
+            coordinate: sample.coordinate, timestampUtcMs: sample.timestampUtcMs,
+            weather: weather, speedMps: sample.speedMps, headingDeg: sample.headingDeg),
+            atStart: atStart)
+    }
+
+    private func pushEnvironment(_ state: ctune_env_state_t, atStart: Bool) {
+        guard let engine else { return }
+        engine.updateEnvironment(state)
+        guard !bounceLogIsFull else { return }
+
+        // The GPS UTC timestamp is preserved for SunCalc, not used to order
+        // events. Replay offsets reflect when we fed the engine this state.
+        let offsetMs = atStart ? 0 : Int64(walkElapsedSeconds() * 1_000)
+        guard offsetMs <= Self.maxBounceDurationMs else {
+            bounceLogIsFull = true
+            return
+        }
+        guard bounceEvents.count < Self.maxBounceEvents else {
+            bounceLogIsFull = true
+            return
+        }
+        var event = ctune_bounce_event_t()
+        event.offset_ms = max(offsetMs, bounceEvents.last?.offset_ms ?? 0)
+        event.type = Int32(CTUNE_BOUNCE_EVENT_ENVIRONMENT.rawValue)
+        event.env = state
+        bounceEvents.append(event)
+    }
+
+    private func walkElapsedSeconds() -> TimeInterval {
+        guard let walkStartedAt else { return 0 }
+        let elapsed = walkStartedAt.duration(to: walkClock.now).components
+        return max(0, TimeInterval(elapsed.seconds)
+                   + TimeInterval(elapsed.attoseconds) / 1e18)
     }
 
     private func sendSyncState(sample: LocationSample) {
@@ -537,13 +608,75 @@ final class WalkViewModel: ObservableObject {
                 if let engine = self.engine {
                     self.playback = engine.playbackState()
                 }
-                if let startedAt = self.walkStartedAt,
-                   self.phase == .walking {
-                    self.elapsedSeconds = Date().timeIntervalSince(startedAt)
+                if self.phase == .walking {
+                    self.elapsedSeconds = self.walkElapsedSeconds()
                 }
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
         }
+    }
+
+    // MARK: - Finished walk export
+
+    func generateBounceExport() {
+        guard case .finished = phase, let engine else { return }
+        switch bounceExport {
+        case .idle, .failed: break
+        default: return
+        }
+        let durationMs = bounceDurationMs
+        let events = bounceEvents
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chartune-walk-\(UUID().uuidString).wav")
+        let cancellation = BounceCancellation()
+        bounceCancellation = cancellation
+        bounceExport = .rendering
+
+        let worker = Task.detached(priority: .userInitiated) {
+            try engine.bounceToWav(events: events, durationMs: durationMs,
+                                   outputURL: url, cancellation: cancellation)
+        }
+        Task { @MainActor [weak self] in
+            let result = await worker.result
+            // Returning to discovery invalidates the token before a worker
+            // can publish. Also honor cancellation that raced finalization.
+            guard let self, self.bounceCancellation === cancellation else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            self.bounceCancellation = nil
+            if cancellation.isCancelled {
+                try? FileManager.default.removeItem(at: url)
+                self.bounceExport = .idle
+            } else {
+                switch result {
+                case .success:
+                    self.bounceExport = .ready(url)
+                case .failure(let error):
+                    try? FileManager.default.removeItem(at: url)
+                    self.bounceExport = .failed(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    func cancelBounceExport() {
+        guard case .rendering = bounceExport else { return }
+        bounceCancellation?.cancel()
+        bounceExport = .cancelling
+    }
+
+    private func discardBounceExport() {
+        bounceCancellation?.cancel()
+        bounceCancellation = nil
+        if case .ready(let url) = bounceExport {
+            try? FileManager.default.removeItem(at: url)
+        }
+        bounceExport = .idle
+        bounceEvents.removeAll()
+        bounceLogIsFull = false
+        bounceDurationMs = 0
+        walkStartedAt = nil
     }
 
     // MARK: - Assets

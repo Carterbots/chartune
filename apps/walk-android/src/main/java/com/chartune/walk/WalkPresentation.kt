@@ -214,6 +214,8 @@ internal fun FinishedScreen(
     onRecordEcho: () -> Unit,
     onOpenEchoList: () -> Unit,
     onBackToDiscover: () -> Unit,
+    onExportWav: () -> Unit,
+    onShareWav: (android.net.Uri) -> Unit,
 ) {
     val (title, description) = when (state.finishResult) {
         WalkFinishResult.COMPLETED -> "完走" to "已确认到达终点。再走一遍，会听见不一样的声部。"
@@ -239,6 +241,17 @@ internal fun FinishedScreen(
             color = TextMuted,
             fontSize = 14.sp,
             textAlign = TextAlign.Center,
+        )
+        WalkOutlinedAction(
+            label = when {
+                state.exportingWav -> "正在生成 WAV…"
+                state.exportedWavUri != null -> "分享 / 保存 WAV"
+                else -> "生成 WAV 并保存"
+            },
+            onClick = { state.exportedWavUri?.let(onShareWav) ?: onExportWav() },
+            enabled = !state.exportingWav,
+            modifier = Modifier.fillMaxWidth(),
+            accent = AuroraCyan,
         )
         if (state.selectedScene?.isLocalImport != true) {
             EchoActions(

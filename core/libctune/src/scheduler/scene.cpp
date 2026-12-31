@@ -3,6 +3,7 @@
 #include "json.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace ctune {
@@ -120,7 +121,30 @@ bool parseSceneJson(const std::string& json_text, Scene& out,
                     edge.from = strField(e, "from");
                     edge.to = strField(e, "to");
                     edge.distance_m = numField(e, "distance_m", 0.0);
-                    edge.polyline = strField(e, "polyline");
+                    if (const auto* polyline = e.find("polyline")) {
+                        if (polyline->isString()) {
+                            edge.polyline = polyline->str;
+                        } else if (polyline->isArray()) {
+                            for (const auto& point : polyline->array) {
+                                double lat = 0.0;
+                                double lng = 0.0;
+                                if (point.isArray() && point.array.size() >= 2) {
+                                    lat = point.array[0].numberOr(1000.0);
+                                    lng = point.array[1].numberOr(1000.0);
+                                } else if (point.isObject()) {
+                                    lat = numField(point, "lat", 1000.0);
+                                    lng = numField(point, "lng", 1000.0);
+                                } else {
+                                    continue;
+                                }
+                                if (std::isfinite(lat) && std::isfinite(lng) &&
+                                    lat >= -90.0 && lat <= 90.0 &&
+                                    lng >= -180.0 && lng <= 180.0) {
+                                    edge.polyline_points.emplace_back(lat, lng);
+                                }
+                            }
+                        }
+                    }
                     scene.edges.push_back(std::move(edge));
                 }
             }

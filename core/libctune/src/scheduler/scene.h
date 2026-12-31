@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace ctune {
@@ -23,7 +24,10 @@ struct SceneEdge {
     std::string from;
     std::string to;
     double distance_m = 0.0;
+    // Accept explicit WGS-84 [lat,lng] / {lat,lng} points and the
+    // legacy encoded-polyline string; the scheduler normalizes both.
     std::string polyline;
+    std::vector<std::pair<double, double>> polyline_points;
 };
 
 struct SceneSegment {

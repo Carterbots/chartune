@@ -443,7 +443,22 @@ std::vector<Scheduler::RouteSpan> Scheduler::buildRouteSpans(const Scene& scene)
         const RoutePoint first{from->lat_wgs84, from->lng_wgs84};
         const RoutePoint last{to->lat_wgs84, to->lng_wgs84};
         if (!validPoint(first) || !validPoint(last)) continue;
-        auto points = decodePolyline(edge.polyline);
+        std::vector<RoutePoint> points;
+        points.reserve(edge.polyline_points.size() + 2);
+        points.push_back(first);
+        for (const auto& [lat, lng] : edge.polyline_points) {
+            const RoutePoint point{lat, lng};
+            if (!validPoint(point)) continue;
+            if (geo::haversineMeters(points.back().lat, points.back().lng,
+                                     lat, lng) > 0.01) {
+                points.push_back(point);
+            }
+        }
+        points.push_back(last);
+        if (!edge.polyline.empty()) {
+            auto decoded = decodePolyline(edge.polyline);
+            if (decoded.size() >= 2) points = std::move(decoded);
+        }
         if (points.size() < 2 ||
             geo::haversineMeters(first.lat, first.lng, points.front().lat, points.front().lng) > 25.0 ||
             geo::haversineMeters(last.lat, last.lng, points.back().lat, points.back().lng) > 25.0) {

@@ -692,8 +692,9 @@ private struct FinishedView: View {
                                     showsEchoRecord = viewModel.beginEchoRecording()
                                 }, onList: { showsEchoList = true })
             }
+            bounceExportControls
             ShareLink(item: shareText) {
-                WalkActionLabel(title: "分享这次演奏", symbol: "square.and.arrow.up")
+                WalkActionLabel(title: "分享行走摘要", symbol: "square.and.arrow.up")
             }
             .buttonStyle(.bordered)
             .tint(Color.auroraTeal)
@@ -716,6 +717,63 @@ private struct FinishedView: View {
         }
         .sheet(isPresented: $showsEchoList) {
             EchoListView(controller: viewModel.echoController)
+        }
+    }
+
+    @ViewBuilder
+    private var bounceExportControls: some View {
+        switch viewModel.bounceExport {
+        case .idle:
+            Button(action: viewModel.generateBounceExport) {
+                WalkActionLabel(title: "生成本次演奏 WAV", symbol: "waveform.badge.plus")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(Color.auroraTeal)
+            .foregroundStyle(Color.abyssBlack)
+        case .unavailable(let reason):
+            Label(reason, systemImage: "exclamationmark.circle")
+                .font(.footnote)
+                .foregroundStyle(Color.textMuted)
+                .multilineTextAlignment(.center)
+        case .rendering:
+            HStack(spacing: 12) {
+                ProgressView().tint(Color.dawnAmber)
+                Text("正在离线重放并渲染 WAV…")
+                    .font(.footnote)
+                    .foregroundStyle(Color.textMuted)
+                Spacer(minLength: 0)
+                Button("取消", action: viewModel.cancelBounceExport)
+                    .tint(Color.dawnAmber)
+            }
+            .modifier(WalkPanel())
+        case .cancelling:
+            Label("正在取消并清理临时文件…", systemImage: "xmark.circle")
+                .font(.footnote)
+                .foregroundStyle(Color.textMuted)
+                .modifier(WalkPanel())
+        case .ready(let url):
+            VStack(spacing: 8) {
+                Label("WAV 演奏已生成", systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.auroraTeal)
+                ShareLink(item: url) {
+                    WalkActionLabel(title: "保存或分享 WAV", symbol: "square.and.arrow.up")
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(Color.auroraTeal)
+                .foregroundStyle(Color.abyssBlack)
+            }
+        case .failed(let message):
+            VStack(spacing: 8) {
+                Text(message)
+                    .font(.footnote)
+                    .foregroundStyle(Color.textMuted)
+                    .multilineTextAlignment(.center)
+                Button("重试生成 WAV", action: viewModel.generateBounceExport)
+                    .buttonStyle(.bordered)
+                    .tint(Color.auroraTeal)
+            }
+            .modifier(WalkPanel())
         }
     }
 

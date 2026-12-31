@@ -221,6 +221,15 @@ private fun WalkApp(viewModel: WalkViewModel = viewModel()) {
                     onRecordEcho = startEchoRecording,
                     onOpenEchoList = { overlay = Overlay.ECHO_LIST },
                     onBackToDiscover = viewModel::backToDiscover,
+                    onExportWav = viewModel::exportWalkWav,
+                    onShareWav = { uri ->
+                        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "audio/wav"
+                            putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(android.content.Intent.createChooser(intent, "分享行走 WAV"))
+                    },
                 )
             }
             when (overlay) {
