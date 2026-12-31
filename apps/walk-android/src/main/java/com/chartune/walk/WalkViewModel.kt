@@ -8,6 +8,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.File
 import java.nio.file.Files
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,6 +22,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 enum class WalkScreen { DISCOVER, PREPARE, WALKING, FINISHED }
@@ -56,6 +59,9 @@ data class WalkUiState(
     val finishResult: WalkFinishResult? = null,
     val exportingWav: Boolean = false,
     val exportedWavUri: android.net.Uri? = null,
+    val walkHistory: List<WalkHistoryEntry> = emptyList(),
+    val walkHistoryLoading: Boolean = true,
+    val walkHistoryError: String? = null,
     val errorMessage: String? = null,
 )
 
@@ -70,6 +76,9 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext: Context = application.applicationContext
     private val locationTracker = LocationTracker(appContext)
     private val weatherClient = WeatherClient()
+    private val walkHistory = WalkHistory(File(appContext.noBackupFilesDir, "walk-history.json"))
+    private val historyMutex = Mutex()
+    private var finishedWalk: WalkHistoryEntry? = null
     private val sceneClient = SceneClient(File(appContext.noBackupFilesDir, "packages"))
     private var nearby = emptyList<SceneSummary>()
     private val downloaded = mutableMapOf<String, SceneSummary>()
@@ -123,6 +132,20 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     private val walkEvents = mutableListOf<LoggedEnvironment>()
 
     init {
+        viewModelScope.launch {
+            historyMutex.withLock {
+                try {
+                    val records = withContext(Dispatchers.IO) { walkHistory.read() }
+                    _uiState.update { it.copy(walkHistory = records) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    _uiState.update { it.copy(walkHistoryError = "无法读取本机行走记录") }
+                } finally {
+                    _uiState.update { it.copy(walkHistoryLoading = false) }
+                }
+            }
+        }
         echoController.onEngineDuck = { gain -> engine?.setMasterGain(gain) }
         viewModelScope.launch {
             for (scene in sceneClient.downloadedScenes()) downloaded.putIfAbsent(scene.id, scene)
@@ -249,7 +272,12 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun backToDiscover() {
-        if (_uiState.value.screen == WalkScreen.FINISHED) stopPlayback()
+        if (_uiState.value.exportingWav) return
+        if (_uiState.value.screen == WalkScreen.FINISHED) {
+            stopPlayback()
+            finishedWalk = null
+            synchronized(walkEvents) { walkEvents.clear() }
+        }
         preparationJob?.cancel()
         preparationJob = null
         leaveRoom()
@@ -367,23 +395,35 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         }
         echoController.endWalk()
         stopPlayback(closeEngine = false)
+        val summary = WalkHistoryEntry(
+            id = UUID.randomUUID().toString(),
+            startedAtUtcMs = state.walkStartedAtUtcMs,
+            finishedAtUtcMs = System.currentTimeMillis(),
+            sceneTitle = state.selectedScene?.title.orEmpty(),
+            sceneId = state.selectedScene?.id.orEmpty(),
+            distanceM = state.walkedDistanceM.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+            result = result,
+            eventCount = synchronized(walkEvents) { walkEvents.size },
+        )
+        finishedWalk = summary
         _uiState.update {
             it.copy(screen = WalkScreen.FINISHED, finishResult = result,
-                walkFinishedAtUtcMs = System.currentTimeMillis())
+                walkFinishedAtUtcMs = summary.finishedAtUtcMs, walkedDistanceM = summary.distanceM)
         }
+        persistWalkSummary(summary)
     }
 
     fun exportWalkWav() {
         val state = _uiState.value
         val player = engine ?: return
+        val summary = finishedWalk ?: return
         if (state.screen != WalkScreen.FINISHED || state.exportingWav) return
-        val duration = (state.walkFinishedAtUtcMs - state.walkStartedAtUtcMs).coerceIn(1L, MAX_BOUNCE_DURATION_MS)
+        val duration = (summary.finishedAtUtcMs - summary.startedAtUtcMs).coerceIn(1L, MAX_BOUNCE_DURATION_MS)
         val events = synchronized(walkEvents) { walkEvents.filter { it.offsetMs <= duration } }
         _uiState.update { it.copy(exportingWav = true, errorMessage = null) }
         viewModelScope.launch {
-            var uri: android.net.Uri? = null
             try {
-                uri = withContext(Dispatchers.IO + NonCancellable) {
+                val uri = withContext(Dispatchers.IO + NonCancellable) {
                     val values = android.content.ContentValues().apply {
                         put(android.provider.MediaStore.Audio.Media.DISPLAY_NAME, "chartune-walk-${state.walkStartedAtUtcMs}.wav")
                         put(android.provider.MediaStore.Audio.Media.MIME_TYPE, "audio/wav")
@@ -406,24 +446,43 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                         } ?: throw java.io.IOException("无法写入 WAV")
                         path.delete()
                         if (android.os.Build.VERSION.SDK_INT >= 29) {
-                            appContext.contentResolver.update(target, android.content.ContentValues().apply {
+                            val updated = appContext.contentResolver.update(target, android.content.ContentValues().apply {
                                 put(android.provider.MediaStore.Audio.Media.IS_PENDING, 0)
                             }, null, null)
+                            check(updated == 1) { "无法发布 WAV" }
                         }
                         target
                     } catch (error: Exception) {
                         path.delete()
-                        appContext.contentResolver.delete(target, null, null)
+                        runCatching { appContext.contentResolver.delete(target, null, null) }
                         throw error
                     }
                 }
                 _uiState.update { it.copy(exportedWavUri = uri) }
+                persistWalkSummary(summary.copy(exportedWavUri = uri.toString()), afterExport = true)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 setError(error.message ?: "WAV 导出失败")
             } finally {
                 _uiState.update { it.copy(exportingWav = false) }
+            }
+        }
+    }
+
+    private fun persistWalkSummary(summary: WalkHistoryEntry, afterExport: Boolean = false) {
+        viewModelScope.launch {
+            historyMutex.withLock {
+                try {
+                    val records = withContext(Dispatchers.IO + NonCancellable) { walkHistory.save(summary) }
+                    _uiState.update { it.copy(walkHistory = records, walkHistoryError = null) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    val message = if (afterExport) "WAV 已导出，但未能更新本机行走记录"
+                        else "未能保存本次行走记录"
+                    _uiState.update { it.copy(walkHistoryError = message) }
+                }
             }
         }
     }

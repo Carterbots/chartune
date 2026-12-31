@@ -32,7 +32,6 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
 
     /** ctune_update_environment. Lock-free on the native side. */
     @Synchronized
-    @Synchronized
     fun updateEnvironment(state: EnvState) {
         nativeUpdateEnvironment(
             requireHandle(),
@@ -49,12 +48,10 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
 
     /** ctune_update_peer. */
     @Synchronized
-    @Synchronized
     fun updatePeer(latWgs84: Double, lngWgs84: Double, timestampUtcMs: Long) {
         nativeUpdatePeer(requireHandle(), latWgs84, lngWgs84, timestampUtcMs)
     }
 
-    @Synchronized
     @Synchronized
     fun clearPeer() = nativeClearPeer(requireHandle())
 
@@ -76,18 +73,15 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
 
     /** ctune_set_master_gain. */
     @Synchronized
-    @Synchronized
     fun setMasterGain(gainLinear: Float) {
         nativeSetMasterGain(requireHandle(), gainLinear)
     }
 
     /** ctune_get_sun_state. */
     @Synchronized
-    @Synchronized
     fun sunState(): SunState = nativeGetSunState(requireHandle())
 
     /** ctune_get_playback_state. */
-    @Synchronized
     @Synchronized
     fun playbackState(): PlaybackState = nativeGetPlaybackState(requireHandle())
 

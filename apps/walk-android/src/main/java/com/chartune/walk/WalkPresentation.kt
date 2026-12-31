@@ -27,6 +27,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -41,6 +44,10 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.sin
 
@@ -261,9 +268,58 @@ internal fun FinishedScreen(
                 onOpenEchoList = onOpenEchoList,
             )
         }
-        WalkPrimaryButton("回到发现", onClick = onBackToDiscover)
+        WalkPrimaryButton("回到发现", onClick = onBackToDiscover, enabled = !state.exportingWav)
+        FinishedHistory(state)
     }
 }
+
+@Composable
+private fun FinishedHistory(state: WalkUiState) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val records = state.walkHistory
+    WalkPanel {
+        Text(
+            "本机行走记录",
+            modifier = Modifier.semantics { heading() },
+            color = TextPrimary,
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+        state.walkHistoryError?.let { Text(it, color = WalkError, fontSize = 14.sp) }
+        if (records.isEmpty()) {
+            if (state.walkHistoryError == null) {
+                Text(if (state.walkHistoryLoading) "正在读取…" else "暂无已保存记录", color = TextMuted, fontSize = 14.sp)
+            }
+            return@WalkPanel
+        }
+        SummaryRow("已保存", "${records.size} 次 · 完走 ${records.count { it.result == WalkFinishResult.COMPLETED }} 次")
+        records.take(if (expanded) records.size else 3).forEach { entry ->
+            HorizontalDivider(color = ContourLine)
+            val result = when (entry.result) {
+                WalkFinishResult.COMPLETED -> "完走"
+                WalkFinishResult.ENDED_EARLY -> "提前结束"
+                WalkFinishResult.UNVERIFIED -> "未验证"
+            }
+            val duration = (entry.finishedAtUtcMs - entry.startedAtUtcMs).coerceAtLeast(0L)
+            Text(entry.sceneTitle.ifBlank { entry.sceneId.ifBlank { "未知作品" } }, color = TextPrimary, fontSize = 15.sp)
+            Text(
+                "${historyTimeFormatter.format(Instant.ofEpochMilli(entry.startedAtUtcMs))} UTC",
+                color = TextMuted, fontSize = 13.sp,
+            )
+            val details = "$result · ${formatDistance(entry.distanceM)} · ${formatDuration(duration)} · ${entry.eventCount} 条事件"
+            Text(
+                if (entry.exportedWavUri != null) "$details · 已导出 WAV" else details,
+                color = TextMuted, fontSize = 13.sp,
+            )
+        }
+        if (records.size > 3) {
+            WalkTextAction(if (expanded) "收起记录" else "查看全部 ${records.size} 条", { expanded = !expanded }, AuroraCyan)
+        }
+    }
+}
+
+private val historyTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm", Locale.ROOT)
+    .withZone(ZoneOffset.UTC)
 
 @Composable
 private fun FinishedSummary(state: WalkUiState) {

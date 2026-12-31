@@ -116,6 +116,7 @@ private enum class Overlay { NONE, UGC, ECHO_RECORD, ECHO_LIST }
 
 @Composable
 private fun WalkApp(viewModel: WalkViewModel = viewModel()) {
+    val context = LocalContext.current
     val state by viewModel.uiState.collectAsState()
     val echoState by viewModel.echoController.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -228,7 +229,7 @@ private fun WalkApp(viewModel: WalkViewModel = viewModel()) {
                             putExtra(android.content.Intent.EXTRA_STREAM, uri)
                             addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
-                        startActivity(android.content.Intent.createChooser(intent, "分享行走 WAV"))
+                        context.startActivity(android.content.Intent.createChooser(intent, "分享行走 WAV"))
                     },
                 )
             }
