@@ -42,7 +42,7 @@ final class WalkViewModel: ObservableObject {
     @Published private(set) var elapsedSeconds: TimeInterval = 0
     @Published private(set) var walkedDistanceM: Double = 0
     @Published private(set) var hasArrived = false
-    @Published private(set) var walkHistory: [WalkHistoryRecord] = []
+    @Published private(set) var history = WalkHistoryStore.Snapshot()
     enum BounceExportState {
         case idle
         case unavailable(String)
@@ -77,7 +77,7 @@ final class WalkViewModel: ObservableObject {
     private let walkClock = ContinuousClock()
     private var walkStartedAt: ContinuousClock.Instant?
     private var walkStartedAtUtc = Date()
-    private var historyStore: WalkHistoryStore?
+    private let historyStore = WalkHistoryStore.shared
     private var currentHistoryRecordId: UUID?
     private var bounceDurationMs: Int64 = 0
     private var bounceEvents: [ctune_bounce_event_t] = []
@@ -100,12 +100,7 @@ final class WalkViewModel: ObservableObject {
         self.echoController = EchoController(config: config)
         self.ugcViewModel = UGCViewModel(
             config: config, locationManager: locationManager)
-        if let store = try? WalkHistoryStore() {
-            historyStore = store
-            walkHistory = store.load()
-        } else {
-            errorMessage = "无法访问本地行走历史存储；本次记录可能无法保存。"
-        }
+        historyStore.load(completion: publishHistory)
         wireLocation()
         wireSync()
         wireEcho()
@@ -633,19 +628,19 @@ final class WalkViewModel: ObservableObject {
 
     private func saveFinishedWalk(outcome: WalkOutcome) {
         guard let scene = selectedScene else { return }
+        let exportStatus: WalkHistoryRecord.ExportStatus
+        if case .unavailable = bounceExport {
+            exportStatus = .unavailable
+        } else {
+            exportStatus = .notRequested
+        }
         let record = WalkHistoryRecord(
             startedAt: walkStartedAtUtc, endedAt: Date(),
             sceneTitle: scene.title, sceneId: scene.id,
             distanceM: walkedDistanceM, outcome: historyOutcome(outcome),
-            eventCount: bounceEvents.count)
+            eventCount: bounceEvents.count, exportStatus: exportStatus)
         currentHistoryRecordId = record.id
-        walkHistory.insert(record, at: 0)
-        walkHistory = Array(walkHistory.prefix(WalkHistoryStore.capacity))
-        if case .unavailable = bounceExport {
-            updateCurrentHistory(exportFileName: nil, status: .unavailable)
-        } else {
-            persistWalkHistory()
-        }
+        historyStore.insert(record, completion: publishHistory)
     }
 
     private func historyOutcome(_ outcome: WalkOutcome) -> String {
@@ -657,21 +652,13 @@ final class WalkViewModel: ObservableObject {
     }
 
     private func updateCurrentHistory(exportFileName: String?, status: WalkHistoryRecord.ExportStatus) {
-        guard let currentHistoryRecordId,
-              let index = walkHistory.firstIndex(where: { $0.id == currentHistoryRecordId })
-        else { return }
-        walkHistory[index].exportFileName = exportFileName
-        walkHistory[index].exportStatus = status
-        persistWalkHistory()
+        guard let currentHistoryRecordId else { return }
+        historyStore.updateExport(id: currentHistoryRecordId, fileName: exportFileName,
+                                  status: status, completion: publishHistory)
     }
 
-    private func persistWalkHistory() {
-        do {
-            guard let historyStore else { throw CocoaError(.fileWriteNoPermission) }
-            try historyStore.save(walkHistory)
-        } catch {
-            errorMessage = "本地行走历史保存失败：\(error.localizedDescription)"
-        }
+    private var publishHistory: WalkHistoryStore.Completion {
+        { [weak self] snapshot in self?.history = snapshot }
     }
 
     // MARK: - Finished walk export
@@ -700,12 +687,12 @@ final class WalkViewModel: ObservableObject {
             // Returning to discovery invalidates the token before a worker
             // can publish. Also honor cancellation that raced finalization.
             guard let self, self.bounceCancellation === cancellation else {
-                try? FileManager.default.removeItem(at: url)
+                WalkHistoryStore.shared.removeTemporaryExport(at: url)
                 return
             }
             self.bounceCancellation = nil
             if cancellation.isCancelled {
-                try? FileManager.default.removeItem(at: url)
+                WalkHistoryStore.shared.removeTemporaryExport(at: url)
                 self.bounceExport = .idle
                 self.updateCurrentHistory(exportFileName: nil, status: .notRequested)
             } else {
@@ -714,7 +701,7 @@ final class WalkViewModel: ObservableObject {
                     self.bounceExport = .ready(url)
                     self.updateCurrentHistory(exportFileName: url.lastPathComponent, status: .ready)
                 case .failure(let error):
-                    try? FileManager.default.removeItem(at: url)
+                    WalkHistoryStore.shared.removeTemporaryExport(at: url)
                     self.bounceExport = .failed(error.localizedDescription)
                     self.updateCurrentHistory(exportFileName: nil, status: .failed)
                 }
@@ -729,11 +716,15 @@ final class WalkViewModel: ObservableObject {
     }
 
     private func discardBounceExport() {
+        let wasRendering = bounceCancellation != nil
         bounceCancellation?.cancel()
         bounceCancellation = nil
         if case .ready(let url) = bounceExport {
-            try? FileManager.default.removeItem(at: url)
+            historyStore.discardReadyExport(at: url, id: currentHistoryRecordId, completion: publishHistory)
+        } else if wasRendering {
+            updateCurrentHistory(exportFileName: nil, status: .notRequested)
         }
+        currentHistoryRecordId = nil
         bounceExport = .idle
         bounceEvents.removeAll()
         bounceLogIsFull = false

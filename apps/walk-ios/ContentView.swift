@@ -791,15 +791,32 @@ private struct FinishedView: View {
 
     private var historySection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("本次已保存 · 历史行走")
+            Text("历史行走")
                 .font(.headline)
                 .foregroundStyle(Color.textPrimary)
-            if viewModel.walkHistory.isEmpty {
-                Text("本地历史暂不可用")
+            switch viewModel.history.status {
+            case .loading:
+                ProgressView("正在读取本地行走历史…")
+                    .tint(Color.dawnAmber)
+            case .readFailed:
+                Label("无法读取本地行走历史；不会覆盖原文件，本次记录仅保留在内存中。",
+                      systemImage: "exclamationmark.triangle")
                     .font(.footnote)
-                    .foregroundStyle(Color.textMuted)
-            } else {
-                ForEach(viewModel.walkHistory) { record in
+                    .foregroundStyle(Color.dawnAmber)
+            case .saveFailed:
+                Label("本地行走历史保存失败；未保存的变更仅保留在内存中。",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(Color.dawnAmber)
+            case .available:
+                if viewModel.history.records.isEmpty {
+                    Text("暂无本地行走历史")
+                        .font(.footnote)
+                        .foregroundStyle(Color.textMuted)
+                }
+            }
+            if !viewModel.history.records.isEmpty {
+                ForEach(viewModel.history.records) { record in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack {
                             Text(record.sceneTitle)
@@ -817,7 +834,7 @@ private struct FinishedView: View {
                             .font(.caption)
                             .foregroundStyle(Color.textMuted)
                     }
-                    if record.id != viewModel.walkHistory.last?.id {
+                    if record.id != viewModel.history.records.last?.id {
                         Divider().overlay(Color.contourLine)
                     }
                 }
