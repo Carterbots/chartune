@@ -473,7 +473,9 @@ private struct WalkingView: View {
                     Text(segmentLabel)
                         .font(.subheadline)
                         .foregroundStyle(Color.dawnAmber)
-                    Text("请收起手机，把眼睛留给风景")
+                    Text(viewModel.phase == .paused
+                         ? "行走已暂停，照常计时，不计距离。导出的 WAV 会保留这段静音。"
+                         : "请收起手机，把眼睛留给风景")
                         .font(.footnote)
                         .foregroundStyle(Color.textMuted)
                 }
@@ -571,7 +573,7 @@ private struct WalkingView: View {
                     viewModel.resumeWalk()
                 }
             } label: {
-                WalkActionLabel(title: viewModel.phase == .walking ? "驻足" : "继续",
+                WalkActionLabel(title: viewModel.phase == .walking ? "暂停行走" : "继续行走",
                                 symbol: viewModel.phase == .walking ? "pause.fill" : "play.fill")
             }
             .tint(Color.dawnAmber)

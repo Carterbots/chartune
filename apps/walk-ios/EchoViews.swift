@@ -120,7 +120,7 @@ struct EchoRecordView: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(Color.echoViolet)
-                .disabled(controller.recordPhase == .uploading)
+                .disabled(controller.playbackPaused || controller.recordPhase == .uploading)
             }
             Picker("可见范围", selection: $visibility) {
                 ForEach(EchoVisibility.allCases, id: \.self) { option in
@@ -236,6 +236,7 @@ struct EchoListView: View {
                     WalkTextActionLabel(title: playing ? "停止" : "播放")
                 }
                 .tint(Color.echoViolet)
+                .disabled(controller.playbackPaused)
                 Menu {
                     Button("举报内容不适", role: .destructive) {
                         controller.report(echo: echo, reason: "内容不适")

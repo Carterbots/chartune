@@ -90,9 +90,12 @@ final class EngineBridge: @unchecked Sendable {
     private let lock = NSLock()
     private var isRunning = false
     private var isBouncing = false
+    private var interruptionResumeEligible = false
     // A fresh engine starts at unity. Offline bounce restores the prior gain.
     private var masterGain: Float = 1
     private var interruptionObserver: NSObjectProtocol?
+    @MainActor var onSystemPause: (() -> Void)?
+    @MainActor var onSystemResume: (() -> Void)?
 
     init(sampleRate: Int32 = 48_000, channels: Int32 = 2) throws {
         guard let created = ctune_create(sampleRate, channels) else {
@@ -195,10 +198,12 @@ final class EngineBridge: @unchecked Sendable {
         var event = ctune_bounce_event_t()
         switch input {
         case .environment(let state):
+            guard isRunning else { return nil }
             event.type = Int32(CTUNE_BOUNCE_EVENT_ENVIRONMENT.rawValue)
             event.env = state
             ctune_update_environment(engine, &event.env)
         case .peer(let coordinate, let timestampUtcMs):
+            guard isRunning else { return nil }
             event.type = Int32(CTUNE_BOUNCE_EVENT_PEER.rawValue)
             event.peer_lat_wgs84 = coordinate.lat
             event.peer_lng_wgs84 = coordinate.lng
@@ -217,12 +222,14 @@ final class EngineBridge: @unchecked Sendable {
         return event
     }
 
-    func start() throws {
+    @discardableResult
+    func start() throws -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard let engine else { throw EngineError.createFailed }
         guard !isBouncing else { throw EngineError.bounceBusy }
-        if isRunning { return }
+        interruptionResumeEligible = false
+        if isRunning { return false }
         try activateAudioSession()
         let result = ctune_start(engine)
         guard result == CTUNE_OK.rawValue else {
@@ -231,11 +238,30 @@ final class EngineBridge: @unchecked Sendable {
             throw EngineError(resultCode: result)
         }
         isRunning = true
+        return true
+    }
+
+    /// Freeze the core clock and device without changing master gain.
+    /// Returns true only for a real running-to-paused transition.
+    func pause(forInterruption: Bool = false) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if !forInterruption { interruptionResumeEligible = false }
+        guard let engine, isRunning, !isBouncing else { return false }
+        ctune_pause(engine)
+        isRunning = false
+        interruptionResumeEligible = forInterruption
+        if !forInterruption {
+            try? AVAudioSession.sharedInstance().setActive(
+                false, options: .notifyOthersOnDeactivation)
+        }
+        return true
     }
 
     func stop() {
         lock.lock()
         defer { lock.unlock() }
+        interruptionResumeEligible = false
         guard let engine, isRunning else { return }
         ctune_stop(engine)
         isRunning = false
@@ -309,6 +335,7 @@ final class EngineBridge: @unchecked Sendable {
         guard let engine else { throw EngineError.createFailed }
         guard !isRunning, !isBouncing else { throw EngineError.bounceBusy }
         isBouncing = true
+        interruptionResumeEligible = false
         return engine
     }
 
@@ -354,9 +381,19 @@ final class EngineBridge: @unchecked Sendable {
         try session.setActive(true)
     }
 
-    /// Phone calls / alarms: the system fades us out; when the
-    /// interruption ends and we were playing, resume so the engine
-    /// re-enters at the nearest bar for the current position.
+    /// Consume a system pause once. Manual pause, stop, start and bounce
+    /// all revoke it, even if the device was already stopped.
+    private func takeInterruptedPause() -> Bool {
+        lock.lock()
+        defer {
+            interruptionResumeEligible = false
+            lock.unlock()
+        }
+        return interruptionResumeEligible && !isRunning && !isBouncing
+    }
+
+    /// Deliver synchronously on the main queue, outside the bridge lock:
+    /// a queued task could reorder pause/resume with location or finish.
     private func observeAudioInterruptions() {
         interruptionObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
@@ -370,22 +407,22 @@ final class EngineBridge: @unchecked Sendable {
             else { return }
             switch type {
             case .began:
-                self.lock.lock()
-                if let engine = self.engine, self.isRunning {
-                    ctune_stop(engine)
-                }
-                self.lock.unlock()
+                guard self.pause(forInterruption: true) else { return }
+                MainActor.assumeIsolated { self.onSystemPause?() }
             case .ended:
                 let optionsRaw = notification.userInfo?[
                     AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                 let options = AVAudioSession.InterruptionOptions(
                     rawValue: optionsRaw)
-                guard options.contains(.shouldResume) else { return }
-                self.lock.lock()
-                defer { self.lock.unlock() }
-                guard let engine = self.engine, self.isRunning else { return }
-                try? self.activateAudioSession()
-                _ = ctune_start(engine)
+                guard self.takeInterruptedPause(), options.contains(.shouldResume) else { return }
+                MainActor.assumeIsolated {
+                    if let resume = self.onSystemResume {
+                        resume()
+                    } else {
+                        // Standalone UGC audition has no walk event log.
+                        _ = try? self.start()
+                    }
+                }
             @unknown default:
                 break
             }

@@ -93,6 +93,7 @@ final class WalkViewModel: ObservableObject {
     private static let maxBounceDurationMs: Int64 = 4 * 60 * 60 * 1_000
     private var bounceCancellation: BounceCancellation?
     private var lastWalkCoordinate: GeoCoordinate?
+    private var resumedAt: ContinuousClock.Instant?
     private var lastSyncSentAt: Date = .distantPast
     private var cancellables: Set<AnyCancellable> = []
 
@@ -362,6 +363,14 @@ final class WalkViewModel: ObservableObject {
                            bridge: EngineBridge, roomId: String?) throws {
         try bridge.start()
         engine = bridge
+        bridge.onSystemPause = { [weak self, weak bridge] in
+            guard let self, self.engine === bridge else { return }
+            self.didPauseWalk()
+        }
+        bridge.onSystemResume = { [weak self, weak bridge] in
+            guard let self, self.engine === bridge else { return }
+            self.resumeWalk()
+        }
         playback = PlaybackSnapshot()
         weather = .unknown
         walkedDistanceM = 0
@@ -378,6 +387,7 @@ final class WalkViewModel: ObservableObject {
         peerHasEngineState = false
         bounceExport = .idle
         lastWalkCoordinate = userCoordinate
+        resumedAt = nil
         if let sample = locationManager.lastSample {
             pushEnvironment(sample: sample, atStart: true)
         } else if let coordinate = userCoordinate ?? scene.startNode?.coordinate {
@@ -398,17 +408,31 @@ final class WalkViewModel: ObservableObject {
     }
 
     func pauseWalk() {
+        // A manual request during an interruption also revokes auto-resume,
+        // but the bridge returns false so we never log a second pause.
+        guard phase == .walking || phase == .paused, engine?.pause() == true else { return }
+        didPauseWalk()
+    }
+
+    private func didPauseWalk() {
         guard phase == .walking else { return }
-        engine?.stop()
-        echoController.stopPlayback()
+        appendControlEvent(CTUNE_BOUNCE_EVENT_PAUSE)
         phase = .paused
+        lastWalkCoordinate = nil
+        peerHasEngineState = false // ctune_pause already invalidated the peer.
+        peerCoordinate = nil
+        echoController.pauseForWalk()
     }
 
     func resumeWalk() {
-        guard phase == .paused else { return }
+        guard phase == .paused, let engine else { return }
         do {
-            try engine?.start()
-            arrival?.resume(at: walkClock.now)
+            guard try engine.start() else { return }
+            appendControlEvent(CTUNE_BOUNCE_EVENT_RESUME)
+            let now = walkClock.now
+            resumedAt = now
+            arrival?.resume(at: now)
+            echoController.resumeForWalk()
             phase = .walking
         } catch {
             errorMessage = error.localizedDescription
@@ -452,6 +476,7 @@ final class WalkViewModel: ObservableObject {
 
     private func stopWalk(releaseEngine: Bool) {
         arrival = nil
+        resumedAt = nil
         echoController.cancelRecording()
         engine?.stop()
         echoController.endWalk()
@@ -487,7 +512,7 @@ final class WalkViewModel: ObservableObject {
         if phase == .discovering {
             refreshCatalogueIfNeeded(at: sample.coordinate)
         }
-        guard phase == .walking || phase == .paused else { return }
+        guard phase == .walking, isCurrentFix(sample) else { return }
         if let last = lastWalkCoordinate {
             let step = last.distanceMeters(to: sample.coordinate)
             // Ignore GPS teleports; a walker cannot cover 100 m
@@ -498,14 +523,20 @@ final class WalkViewModel: ObservableObject {
         pushEnvironment(sample: sample)
         if selectedScene?.isLocalImport != true {
             sendSyncState(sample: sample)
-            if phase == .walking {
-                echoController.updateProximity(coordinate: sample.coordinate)
-            }
+            echoController.updateProximity(coordinate: sample.coordinate)
         }
         // Only live walking fixes count. Initial and weather snapshots feed audio only.
-        if phase == .walking, !hasArrived, arrival?.onFix(sample, now: walkClock.now) == true {
+        if !hasArrived, arrival?.onFix(sample, now: walkClock.now) == true {
             hasArrived = true
         }
+    }
+
+    // A throttled fix or weather refresh can outlive the pause. Compare
+    // capture time, not the time the main actor received the callback.
+    private func isCurrentFix(_ sample: LocationSample) -> Bool {
+        guard let resumedAt else { return true }
+        guard let instant = sample.fixInstant else { return false }
+        return instant > resumedAt
     }
 
     private func pushEnvironment(sample: LocationSample, atStart: Bool = false) {
@@ -524,9 +555,15 @@ final class WalkViewModel: ObservableObject {
     /// Record immediately after submitting the corresponding engine command.
     /// The main-actor walk pipeline serializes submissions and this append,
     /// preserving equal-offset commit order for the core bounce replayer.
+    private func appendControlEvent(_ type: ctune_bounce_event_type_t) {
+        var event = ctune_bounce_event_t()
+        event.type = Int32(type.rawValue)
+        appendBounceEvent(event)
+    }
+
     private func appendBounceEvent(_ submittedEvent: ctune_bounce_event_t,
                                    atStart: Bool = false) {
-        guard !bounceLogIsFull else { return }
+        guard walkStartedAt != nil, !bounceLogIsFull else { return }
         let offsetMs = atStart ? 0 : Int64((walkElapsedSeconds() * 1_000).rounded(.down))
         guard offsetMs <= Self.maxBounceDurationMs,
               bounceEvents.count < Self.maxBounceEvents else {
@@ -546,6 +583,7 @@ final class WalkViewModel: ObservableObject {
 
     private func recordPeer(coordinate: GeoCoordinate?, timestampUtcMs: Int64) {
         guard phase == .walking || phase == .paused, let engine else { return }
+        if phase == .paused, coordinate != nil { return }
         let input: EngineBridge.WalkInput
         if let coordinate {
             input = .peer(coordinate, timestampUtcMs: timestampUtcMs)
@@ -583,6 +621,7 @@ final class WalkViewModel: ObservableObject {
                 self.clearPeer()
                 return
             }
+            guard self.phase == .walking else { return }
             self.peerCoordinate = peerState.coordinate
             self.recordPeer(coordinate: peerState.coordinate,
                             timestampUtcMs: peerState.timestampMs)
@@ -616,15 +655,17 @@ final class WalkViewModel: ObservableObject {
     }
 
     private func refreshWeather() async {
-        guard let coordinate = userCoordinate
+        guard phase == .walking, let coordinate = userCoordinate
             ?? selectedScene?.startNode?.coordinate
         else { return }
+        let requestResume = resumedAt
         do {
             let snapshot = try await weatherClient.fetch(
                 coordinate: coordinate, region: .current)
             try Task.checkCancellation()
+            guard phase == .walking, resumedAt == requestResume else { return }
             weather = snapshot
-            if let sample = locationManager.lastSample {
+            if let sample = locationManager.lastSample, isCurrentFix(sample) {
                 pushEnvironment(sample: sample)
             }
         } catch {
@@ -642,7 +683,7 @@ final class WalkViewModel: ObservableObject {
                 if let engine = self.engine {
                     self.playback = engine.playbackState()
                 }
-                if self.phase == .walking {
+                if self.phase == .walking || self.phase == .paused {
                     self.elapsedSeconds = self.walkElapsedSeconds()
                 }
                 try? await Task.sleep(nanoseconds: 250_000_000)

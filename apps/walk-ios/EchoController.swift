@@ -29,6 +29,7 @@ final class EchoController: ObservableObject {
     @Published private(set) var recordPhase: RecordPhase = .idle
     @Published private(set) var draft: EchoDraft?
     @Published private(set) var nearestEchoDistanceM: Double?
+    @Published private(set) var playbackPaused = false
     @Published var errorMessage: String?
     @Published var statusMessage: String?
 
@@ -113,9 +114,21 @@ final class EchoController: ObservableObject {
         }
     }
 
+    func pauseForWalk() {
+        playbackPaused = true
+        cancelPlaybackRequest()
+        player.stopImmediately()
+        cancelRecording()
+    }
+
+    func resumeForWalk() {
+        playbackPaused = false
+    }
+
     func endWalk() {
         stopPlayback()
         cancelNearbyRequest()
+        playbackPaused = false // Allow reviews on the finish page.
     }
 
     func reset() {
@@ -233,6 +246,7 @@ final class EchoController: ObservableObject {
     }
 
     private func requestPlayback(echo: EchoItem, manual: Bool) {
+        guard !playbackPaused else { return }
         cancelPlaybackRequest()
         let id = UUID()
         let task = Task { @MainActor [weak self] in
@@ -406,7 +420,7 @@ final class EchoController: ObservableObject {
     }
 
     func previewDraft() {
-        guard let draft, recordPhase == .reviewing else { return }
+        guard !playbackPaused, let draft, recordPhase == .reviewing else { return }
         do {
             try player.playDraft(fileURL: draft.fileURL)
             onEngineDuck?(Self.playbackDuckGain)
