@@ -13,18 +13,20 @@ import androidx.core.content.ContextCompat
 
 /**
  * WGS-84 location feed from the platform LocationManager (no Play
- * Services dependency, keeping to the locked stack). GPS is primary;
- * the network provider fills in under tree cover / indoors. Callbacks
- * are throttled to one fix per [minIntervalMs] so the engine receives
- * its 100-500 ms environment cadence without flooding.
+ * Services dependency). Discovery prefers network fixes; high frequency
+ * updates with zero minimum displacement are reserved for active sessions.
  *
  * Android Location coordinates are WGS-84; nothing here converts to
  * GCJ-02. That conversion exists only inside the AMap MapAdapter.
  */
-class LocationTracker(
-    context: Context,
-    private val minIntervalMs: Long = 500L,
-) {
+class LocationTracker(context: Context) {
+    enum class Purpose(val minIntervalMs: Long, val requestPrecise: Boolean, val seedCache: Boolean) {
+        DISCOVERY(3_000L, false, true),
+        PREPARATION(1_000L, true, true),
+        AUTHORING(1_000L, true, false),
+        WALKING(500L, true, false),
+        RECORDING(500L, true, false),
+    }
     private val appContext = context.applicationContext
     private val locationManager =
         appContext.getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -32,6 +34,9 @@ class LocationTracker(
     private var listener: LocationListener? = null
     private var lastEmittedElapsedMs: Long? = null
     private var lastGpsElapsedMs: Long? = null
+    var activePurpose: Purpose? = null
+        private set
+    private var acceptedAfterElapsedMs = 0L
 
     fun hasPermission(): Boolean =
         ContextCompat.checkSelfPermission(
@@ -50,12 +55,14 @@ class LocationTracker(
         ) == PackageManager.PERMISSION_GRANTED
 
     /**
-     * Start emitting fixes. Returns false when permission is missing;
-     * the UI is responsible for requesting it first.
+     * Returns false when permission or a usable provider is missing.
+     * Listener identity and sample time both isolate successive registrations.
      */
-    fun start(onFix: (LocationFix) -> Unit): Boolean {
-        if (!hasPermission()) return false
+    fun start(purpose: Purpose, onFix: (LocationFix) -> Unit): Boolean {
         stop()
+        if (!hasPermission() || (purpose == Purpose.RECORDING && !hasPrecisePermission())) return false
+        activePurpose = purpose
+        acceptedAfterElapsedMs = SystemClock.elapsedRealtime()
         val locationListener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
                 if (listener === this) emit(location, onFix)
@@ -77,28 +84,28 @@ class LocationTracker(
         }
         listener = locationListener
         try {
-            if (hasPrecisePermission() &&
-                locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
-            ) {
-                locationManager.requestLocationUpdates(
-                    LocationManager.GPS_PROVIDER,
-                    minIntervalMs,
-                    0f, // Request fresh fixes even when stationary.
-                    locationListener,
-                    Looper.getMainLooper(),
-                )
-            }
+            val providers = mutableListOf<String>()
             if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                providers += LocationManager.NETWORK_PROVIDER
+            }
+            // Devices without a network provider must still be able to discover works.
+            if ((purpose.requestPrecise || providers.isEmpty()) && hasPrecisePermission() &&
+                locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+            ) providers += LocationManager.GPS_PROVIDER
+            if (providers.isEmpty()) {
+                stop()
+                return false
+            }
+            for (provider in providers) {
                 locationManager.requestLocationUpdates(
-                    LocationManager.NETWORK_PROVIDER,
-                    minIntervalMs,
-                    0f,
-                    locationListener,
-                    Looper.getMainLooper(),
+                    provider, purpose.minIntervalMs,
+                    if (purpose == Purpose.DISCOVERY) 50f else 0f,
+                    locationListener, Looper.getMainLooper(),
                 )
             }
-            // A recent cached fix can seed the UI only.
-            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+            // Cached coordinates seed discovery/preparation UI only. Authoring,
+            // walking and recording require a measurement delivered after start.
+            if (purpose.seedCache) providers
                 .mapNotNull { provider ->
                     runCatching { locationManager.getLastKnownLocation(provider) }
                         .getOrNull()
@@ -115,6 +122,7 @@ class LocationTracker(
     fun stop() {
         val previous = listener
         listener = null
+        activePurpose = null
         if (previous != null) {
             try {
                 locationManager.removeUpdates(previous)
@@ -128,9 +136,15 @@ class LocationTracker(
 
     private fun emit(location: Location, onFix: (LocationFix) -> Unit, force: Boolean = false) {
         if (location.latitude !in -90.0..90.0 || location.longitude !in -180.0..180.0) return
+        val purpose = activePurpose ?: return
+        if ((purpose == Purpose.AUTHORING || purpose == Purpose.RECORDING) &&
+            (!location.hasAccuracy() || !location.accuracy.isFinite() ||
+                location.accuracy <= 0f || location.accuracy > 65f)
+        ) return
         val sampledAtMs = location.elapsedRealtimeNanos / 1_000_000L
         if (SystemClock.elapsedRealtime() - sampledAtMs !in 0L..MAX_FIX_AGE_MS) return
         if (!force) {
+            if (sampledAtMs <= acceptedAfterElapsedMs) return
             if (location.provider == LocationManager.GPS_PROVIDER) {
                 if (sampledAtMs > (lastGpsElapsedMs ?: -1L)) lastGpsElapsedMs = sampledAtMs
             } else if (lastGpsElapsedMs?.let { sampledAtMs - it < GPS_PRIORITY_MS } == true) {
@@ -138,7 +152,7 @@ class LocationTracker(
                 return
             }
             val previous = lastEmittedElapsedMs
-            if (previous != null && sampledAtMs - previous < minIntervalMs) return
+            if (previous != null && sampledAtMs - previous < purpose.minIntervalMs) return
             lastEmittedElapsedMs = sampledAtMs
         }
         val timestampUtcMs = if (location.time > 0) location.time else System.currentTimeMillis()

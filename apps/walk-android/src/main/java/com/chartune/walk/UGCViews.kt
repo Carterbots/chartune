@@ -1,6 +1,8 @@
 package com.chartune.walk
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -41,6 +43,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 
 private val UGC_GENERATE_MIN_HEIGHT = 52.dp
 private val UGC_STEP_BADGE_MIN_SIZE = 20.dp
@@ -60,7 +63,7 @@ internal fun UgcOverlay(
     viewModel: UGCViewModel,
     authToken: String,
     onSetAuthToken: (String) -> Unit,
-    onStartVoiceMark: () -> Unit,
+    onStartVoiceMark: (RouteMark) -> Unit,
     draftMap: @Composable (List<GeoPoint>) -> Unit,
     onClose: () -> Unit,
 ) {
@@ -68,17 +71,29 @@ internal fun UgcOverlay(
     val context = LocalContext.current
     var emotionNote by remember { mutableStateOf("") }
 
+    val precisePermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        if (grants[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
+            viewModel.startTrackRecording()
+        } else {
+            viewModel.recordingPermissionDenied()
+        }
+    }
+    var photoAnchor by remember { mutableStateOf<RouteMark?>(null) }
     val photoPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri ->
-        if (uri != null) {
+        val anchor = photoAnchor
+        photoAnchor = null
+        if (uri != null && anchor != null) {
             val bytes = runCatching {
                 context.contentResolver.openInputStream(uri)?.use {
                     it.readBytes()
                 }
             }.getOrNull()
             if (bytes != null) {
-                viewModel.addPhotoMark(bytes, note = "")
+                viewModel.addPhotoMark(bytes, anchor)
             }
         }
     }
@@ -87,7 +102,6 @@ internal fun UgcOverlay(
         onDispose {
             viewModel.cancelVoiceMark()
             viewModel.stopAudition()
-            viewModel.stopTrackRecording()
         }
     }
 
@@ -121,7 +135,16 @@ internal fun UgcOverlay(
             }
         }
 
-        UgcRoutePanel(state, viewModel)
+        UgcRoutePanel(state, viewModel) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                viewModel.startTrackRecording()
+            } else {
+                precisePermission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION))
+            }
+        }
 
         UgcMarksPanel(
             state = state,
@@ -131,8 +154,15 @@ internal fun UgcOverlay(
                 viewModel.addEmotionMark(emotionNote)
                 emotionNote = ""
             },
-            onVoiceMark = if (state.isRecordingVoiceMark) viewModel::stopVoiceMark else onStartVoiceMark,
-            onPickPhoto = { photoPicker.launch("image/*") },
+            onVoiceMark = if (state.isRecordingVoiceMark) viewModel::stopVoiceMark else {
+                { viewModel.captureMark(RouteMarkKind.VOICE)?.let(onStartVoiceMark) }
+            },
+            onPickPhoto = {
+                viewModel.captureMark(RouteMarkKind.PHOTO)?.let { anchor ->
+                    photoAnchor = anchor
+                    photoPicker.launch("image/*")
+                }
+            },
             onRemoveMark = viewModel::removeMark,
         )
         UgcGenerateControls(
@@ -192,7 +222,11 @@ private fun UgcTemplateCard(template: SongTemplate, selected: Boolean, onSelect:
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun UgcRoutePanel(state: UGCViewModel.UgcUiState, viewModel: UGCViewModel) {
+private fun UgcRoutePanel(
+    state: UGCViewModel.UgcUiState,
+    viewModel: UGCViewModel,
+    onStartRecording: () -> Unit,
+) {
     WalkPanel {
         StepTitle(2, "选一段路")
         FlowRow(
@@ -200,7 +234,8 @@ private fun UgcRoutePanel(state: UGCViewModel.UgcUiState, viewModel: UGCViewMode
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             UGCViewModel.RouteMode.entries.forEach { mode ->
-                WalkChoiceChip(label = mode.displayName, selected = state.routeMode == mode) {
+                WalkChoiceChip(label = mode.displayName, selected = state.routeMode == mode,
+                    enabled = !state.isRecordingTrack && !state.isRecordingVoiceMark) {
                     viewModel.setRouteMode(mode)
                 }
             }
@@ -211,7 +246,7 @@ private fun UgcRoutePanel(state: UGCViewModel.UgcUiState, viewModel: UGCViewMode
                 onToggleRecording = if (state.isRecordingTrack) {
                     viewModel::stopTrackRecording
                 } else {
-                    viewModel::startTrackRecording
+                    onStartRecording
                 },
             )
             UGCViewModel.RouteMode.ENDPOINTS -> UgcEndpointControls(
@@ -227,6 +262,13 @@ private fun UgcRoutePanel(state: UGCViewModel.UgcUiState, viewModel: UGCViewMode
 
 @Composable
 private fun UgcTrackControls(state: UGCViewModel.UgcUiState, onToggleRecording: () -> Unit) {
+    Text(
+        when {
+            !state.isRecordingTrack -> "录轨需要精确定位，锁屏后仍会记录。关闭创作页或在通知中可停止。"
+            state.track.isEmpty() -> "等待录轨开始后的第一个精确定位…"
+            else -> "正在记录路线，锁屏后继续。"
+        }, color = TextMuted, fontSize = 12.sp,
+    )
     val label = when {
         state.isRecordingTrack -> "走完了"
         state.track.isEmpty() -> "开始走，录轨迹"

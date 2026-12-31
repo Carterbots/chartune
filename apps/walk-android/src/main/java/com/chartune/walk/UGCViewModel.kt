@@ -1,6 +1,7 @@
 package com.chartune.walk
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.annotation.MainThread
 import java.io.File
 import java.nio.file.Files
@@ -28,7 +29,7 @@ import org.json.JSONObject
  * presign endpoint. Mirrors iOS UGCViewModel. Drafts persist in
  * filesDir/ugc/<draft id>/ (score.json + draft.json + mark media).
  *
- * WalkViewModel owns this and feeds every location fix to
+ * WalkViewModel owns this and feeds only authoring and recording fixes to
  * [onLocationFix]; audition runs on its own NativeEngine instance
  * so it never disturbs a walk in progress.
  */
@@ -75,7 +76,9 @@ class UGCViewModel(
     )
     val uiState: StateFlow<UgcUiState> = _uiState.asStateFlow()
 
-    private var currentPoint: GeoPoint? = null
+    private var currentFix: LocationFix? = null
+    internal var onRecordingChanged: ((Boolean) -> Boolean)? = null
+    private var voiceAnchor: RouteMark? = null
     private var auditionEngine: NativeEngine? = null
     private var auditionJob: Job? = null
     private val pendingMarkMedia = mutableMapOf<String, File>()
@@ -107,7 +110,7 @@ class UGCViewModel(
     fun canGenerate(state: UgcUiState = _uiState.value): Boolean =
         effectiveTrack(state).size >= 2 &&
             effectiveDistanceM(state) >= ScoreDraftGenerator.MIN_ROUTE_M &&
-            !state.isRecordingTrack
+            !state.isRecordingTrack && !state.isRecordingVoiceMark
 
     fun setTitle(title: String) {
         _uiState.update { it.copy(title = title) }
@@ -118,6 +121,7 @@ class UGCViewModel(
     }
 
     fun setRouteMode(mode: RouteMode) {
+        if (_uiState.value.isRecordingTrack || _uiState.value.isRecordingVoiceMark) return
         _uiState.update { it.copy(routeMode = mode) }
     }
 
@@ -136,7 +140,9 @@ class UGCViewModel(
     // --- Location feed (from WalkViewModel) ---
 
     fun onLocationFix(fix: LocationFix) {
-        currentPoint = fix.point
+        val sampleTime = fix.elapsedRealtimeMs ?: return
+        if (SystemClock.elapsedRealtime() - sampleTime !in 0L..LocationTracker.MAX_FIX_AGE_MS) return
+        currentFix = fix
         if (!_uiState.value.isRecordingTrack) return
         val point = TrackPoint(
             latWgs84 = fix.point.latWgs84,
@@ -160,8 +166,27 @@ class UGCViewModel(
 
     // --- Route recording ---
 
+    fun recordingServiceFailed() {
+        stopTrackRecording()
+        setError("无法启用后台定位，已停止录轨。请检查权限后重试")
+    }
+
+    fun recordingPermissionDenied() {
+        setError("录轨需要精确定位。请在系统设置中为径音开启精确位置。")
+    }
+
     fun startTrackRecording() {
-        if (_uiState.value.isRecordingTrack) return
+        val state = _uiState.value
+        if (state.isRecordingTrack || state.routeMode != RouteMode.TRACK) return
+        if (state.isRecordingVoiceMark) {
+            setError("请先结束语音标记")
+            return
+        }
+        if (onRecordingChanged?.invoke(true) != true) {
+            setError("需要前台精确定位才能开始录轨，请保持应用在前台并检查定位权限")
+            return
+        }
+        stopAudition()
         _uiState.update {
             it.copy(
                 track = emptyList(),
@@ -170,27 +195,30 @@ class UGCViewModel(
                 draft = null,
                 draftNodes = emptyList(),
                 isRecordingTrack = true,
-            )
-        }
-        currentPoint?.let { point ->
-            onLocationFix(
-                LocationFix(
-                    point = point,
-                    timestampUtcMs = System.currentTimeMillis(),
-                    speedMps = 0f,
-                    headingDeg = 0f,
-                    accuracyM = 0f,
-                )
+                errorMessage = null,
             )
         }
     }
 
     fun stopTrackRecording() {
+        if (!_uiState.value.isRecordingTrack) return
         _uiState.update { it.copy(isRecordingTrack = false) }
+        clearLocation()
+        onRecordingChanged?.invoke(false)
+    }
+
+    fun clearLocation() {
+        currentFix = null
+    }
+
+    private fun freshPoint(): GeoPoint? {
+        val fix = currentFix ?: return null
+        val sampled = fix.elapsedRealtimeMs ?: return null
+        return fix.point.takeIf { SystemClock.elapsedRealtime() - sampled in 0L..LocationTracker.MAX_FIX_AGE_MS }
     }
 
     fun setStartPoint() {
-        val point = currentPoint
+        val point = freshPoint()
         if (point == null) {
             setError("还没有定位，请稍等或允许定位权限")
         } else {
@@ -199,7 +227,7 @@ class UGCViewModel(
     }
 
     fun setEndPoint() {
-        val point = currentPoint
+        val point = freshPoint()
         if (point == null) {
             setError("还没有定位，请稍等或允许定位权限")
         } else {
@@ -232,13 +260,14 @@ class UGCViewModel(
     // --- Marks ---
 
     fun addEmotionMark(note: String) {
-        addMark(RouteMarkKind.EMOTION, note, mediaFileName = null)
+        captureMark(RouteMarkKind.EMOTION, note)?.let(::addMark)
     }
 
-    fun startVoiceMark() {
+    fun startVoiceMark(anchor: RouteMark) {
         if (_uiState.value.isRecordingVoiceMark) return
         runCatching { voiceRecorder.start() }
             .onSuccess {
+                voiceAnchor = anchor
                 _uiState.update { it.copy(isRecordingVoiceMark = true) }
             }
             .onFailure { error ->
@@ -252,45 +281,51 @@ class UGCViewModel(
         runCatching { voiceRecorder.stop() }
             .onSuccess { (file, _) -> finishVoiceMark(file) }
             .onFailure { error ->
+                voiceAnchor = null
                 setError(error.message ?: "录音失败")
             }
     }
 
     fun cancelVoiceMark() {
         if (!_uiState.value.isRecordingVoiceMark) return
+        voiceAnchor = null
         voiceRecorder.cancel()
         _uiState.update { it.copy(isRecordingVoiceMark = false) }
     }
 
     private fun finishVoiceMark(file: File) {
         _uiState.update { it.copy(isRecordingVoiceMark = false) }
-        val fileName = "mark-voice-${System.currentTimeMillis()}.wav"
+        val anchor = voiceAnchor
+        voiceAnchor = null
+        if (anchor == null) {
+            file.delete()
+            return
+        }
+        val fileName = "mark-voice-${anchor.id}.wav"
         pendingMarkMedia[fileName] = file
-        addMark(RouteMarkKind.VOICE, note = "", mediaFileName = fileName)
+        addMark(anchor.copy(mediaFileName = fileName))
     }
 
-    fun addPhotoMark(imageBytes: ByteArray, note: String) {
+    fun addPhotoMark(imageBytes: ByteArray, anchor: RouteMark) {
         runCatching {
             val directory = pendingMediaDirectory()
-            val fileName = "mark-photo-${System.currentTimeMillis()}.jpg"
+            val fileName = "mark-photo-${anchor.id}.jpg"
             val file = File(directory, fileName)
             file.writeBytes(imageBytes)
             pendingMarkMedia[fileName] = file
-            addMark(RouteMarkKind.PHOTO, note, mediaFileName = fileName)
+            addMark(anchor.copy(mediaFileName = fileName))
         }.onFailure {
             setError("照片保存失败")
         }
     }
 
-    private fun addMark(
-        kind: RouteMarkKind,
-        note: String,
-        mediaFileName: String?,
-    ) {
-        val point = currentPoint
+    // Capture before opening the picker or recording. Foreground-only fixes
+    // are deliberately cleared while the system picker hides the editor.
+    fun captureMark(kind: RouteMarkKind, note: String = ""): RouteMark? {
+        val point = freshPoint()
         if (point == null) {
-            setError("还没有定位，无法打点")
-            return
+            setError("请等待新的精确定位后再打点")
+            return null
         }
         val state = _uiState.value
         val distanceAlongM = when (state.routeMode) {
@@ -299,7 +334,7 @@ class UGCViewModel(
                 GeoMath.haversineMeters(it, point)
             } ?: 0.0
         }
-        val mark = RouteMark(
+        return RouteMark(
             id = UUID.randomUUID().toString(),
             kind = kind,
             note = note,
@@ -307,12 +342,15 @@ class UGCViewModel(
             lngWgs84 = point.lngWgs84,
             distanceAlongM = distanceAlongM,
             timestampMs = System.currentTimeMillis(),
-            mediaFileName = mediaFileName,
+            mediaFileName = null,
         )
+    }
+
+    private fun addMark(mark: RouteMark) {
         _uiState.update {
             it.copy(
                 marks = it.marks + mark,
-                statusMessage = "已打点：${kind.displayName}",
+                statusMessage = "已打点：${mark.kind.displayName}",
             )
         }
     }
@@ -331,6 +369,7 @@ class UGCViewModel(
     @MainThread
     fun generateDraft() {
         val state = _uiState.value
+        if (state.isRecordingTrack || state.isRecordingVoiceMark) return
         val route = effectiveTrack(state)
         val draftId = UUID.randomUUID().toString()
         val draftTitle = state.title.trim().ifBlank { "把这条路写成歌" }
@@ -377,6 +416,10 @@ class UGCViewModel(
 
     @MainThread
     fun openSavedDraft(draftId: String) {
+        if (_uiState.value.isRecordingTrack || _uiState.value.isRecordingVoiceMark) {
+            setError("请先结束录轨或语音标记")
+            return
+        }
         val saved = _uiState.value.savedDrafts.firstOrNull { it.id == draftId } ?: return
         stopAudition()
         val generated = ScoreDraftGenerator.generate(
@@ -630,8 +673,10 @@ class UGCViewModel(
     }
 
     fun close() {
+        cancelVoiceMark()
         stopAudition()
         stopTrackRecording()
+        onRecordingChanged = null
         auditionEngine?.close()
         auditionEngine = null
     }

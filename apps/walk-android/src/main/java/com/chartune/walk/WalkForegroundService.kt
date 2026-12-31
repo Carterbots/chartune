@@ -15,7 +15,7 @@ import androidx.core.content.ContextCompat
 import java.util.UUID
 
 /** The service and WalkViewModel share the main thread and process. Never restart
- * playback from a stale notification: only a live engine can accept controls. */
+ * playback or recording from a stale notification: only live sessions accept controls. */
 class WalkForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -26,15 +26,22 @@ class WalkForegroundService : Service() {
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_START) {
-            val notification = walk.notification()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIFICATION_ID, notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
+            try {
+                val notification = walk.notification()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val types = if (walk.recording) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                        else ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    startForeground(NOTIFICATION_ID, notification, types)
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+                walk.foreground = true
+            } catch (_: RuntimeException) {
+                // Permission or foreground eligibility can change after start() returns.
+                walk.close()
+                walk.onStartFailed()
             }
-            walk.foreground = true
         } else {
             walk.handle(intent?.action)
         }
@@ -45,8 +52,11 @@ class WalkForegroundService : Service() {
         private val context: Context,
         private val title: String,
         private val pause: () -> Unit,
-        private val resume: () -> Unit,
+        private val resume: (() -> Unit)?,
+        val onStartFailed: () -> Unit,
     ) : AutoCloseable {
+        // A track session only supports stopping; it never owns media playback.
+        val recording: Boolean get() = resume == null
         private val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         private var paused = false
         private var waiting = false
@@ -54,10 +64,10 @@ class WalkForegroundService : Service() {
         internal var foreground = false
 
         fun start() {
-            check(current == null) { "已有行走正在进行" }
+            check(current == null) { "已有行走或录轨正在进行" }
             manager.createNotificationChannel(NotificationChannel(
-                CHANNEL_ID, "行走播放", NotificationManager.IMPORTANCE_LOW,
-            ).apply { description = "空间音乐行走播放进行中" })
+                CHANNEL_ID, "行走和录轨", NotificationManager.IMPORTANCE_LOW,
+            ).apply { description = "空间音乐行走播放或创作录轨进行中" })
             current = this
             try {
                 ContextCompat.startForegroundService(context,
@@ -86,7 +96,7 @@ class WalkForegroundService : Service() {
 
         internal fun handle(received: String?) {
             if (received != action) return
-            if (paused && !waiting) resume() else pause()
+            if (resume != null && paused && !waiting) resume() else pause()
         }
 
         // PendingIntent identity includes action, not extras. Each transition
@@ -100,6 +110,7 @@ class WalkForegroundService : Service() {
                 Intent(context, WalkForegroundService::class.java).setAction(action),
                 PendingIntent.FLAG_IMMUTABLE)
             val (message, label) = when {
+                recording -> "正在记录路线 · 锁屏后继续采集定位" to "停止录轨"
                 waiting -> "音频被打断 · 焦点恢复后自动继续" to "保持暂停"
                 paused -> "行走已暂停 · 计时继续，导出保留静音" to "继续行走"
                 else -> "请收起手机，把眼睛留给风景" to "暂停行走"

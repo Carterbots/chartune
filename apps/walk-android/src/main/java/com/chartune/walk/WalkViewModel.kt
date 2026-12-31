@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.chartune.walk.LocationTracker.Purpose
 import java.io.File
 import java.nio.file.Files
 import java.util.UUID
@@ -144,6 +145,9 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     private var walkArrival: WalkArrival? = null
     private var walkStartedElapsedRealtimeMs: Long? = null
     private var resumedAtElapsedMs: Long? = null
+    private var authoringActive = false
+    private var visible = false
+    private var cleared = false
     private var walkSampleRate = 0
     // Main-thread only; export snapshots this log before switching to Dispatchers.IO.
     private val walkEvents = mutableListOf<LoggedBounceEvent>()
@@ -172,27 +176,34 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         echoController.onEngineDuck = ::setWalkMasterGain
+        ugcViewModel.onRecordingChanged = ::changeTrackRecording
         viewModelScope.launch {
             for (scene in sceneClient.downloadedScenes()) downloaded.putIfAbsent(scene.id, scene)
             publishCatalogue()
         }
-        if (locationTracker.hasPermission()) startLocation()
+    }
+
+    fun onVisibilityChanged(started: Boolean) {
+        visible = started
+        syncLocation()
+    }
+
+    fun setAuthoringActive(active: Boolean) {
+        authoringActive = active
+        if (!active) ugcViewModel.stopTrackRecording()
+        syncLocation()
     }
 
     fun onLocationPermissionResult(granted: Boolean) {
-        _uiState.update { it.copy(hasLocationPermission = granted) }
-        if (granted) {
-            val state = _uiState.value
-            if (!state.walkPaused && state.screen != WalkScreen.FINISHED) startLocation()
-        } else {
-            locationTracker.stop()
-            setError("需要定位权限才能让音乐随你的脚步展开")
-        }
+        syncLocation()
+        if (!granted) setError("需要定位权限才能让音乐随你的脚步展开")
     }
 
     fun setRegion(region: Region) {
         _uiState.update { it.copy(region = region) }
-        lastFix?.let { refreshWeather(it.point, force = true) }
+        if (authoringActive || _uiState.value.selectedScene?.isLocalImport == true) return
+        lastFix?.takeIf { it.isFreshAt(SystemClock.elapsedRealtime()) }
+            ?.let { refreshWeather(it.point, force = true) }
     }
 
     fun setMapPrivacyConsented(consented: Boolean) {
@@ -281,6 +292,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(selectedScene = imported, screen = WalkScreen.PREPARE,
                             updateAvailable = false, errorMessage = null)
                     }
+                    syncLocation()
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -298,6 +310,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(selectedScene = scene, screen = WalkScreen.PREPARE,
                 updateAvailable = hasUpdate(scene), errorMessage = null)
         }
+        syncLocation()
     }
 
     fun backToDiscover() {
@@ -319,10 +332,12 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                 arrivalStatus = WalkArrivalStatus.UNKNOWN_ENDPOINT, finishResult = null,
                 preparing = false, updateAvailable = false, errorMessage = null)
         }
-        if (returningFromWalk) startLocation()
+        syncLocation()
     }
 
     fun refreshCatalogue() {
+        if (!visible || authoringActive || _uiState.value.screen != WalkScreen.DISCOVER) return
+        if (locationTracker.activePurpose == null) syncLocation()
         val center = lastFix?.point
         if (center == null) {
             setError("等待定位后才能发现附近的作品")
@@ -384,34 +399,29 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                         setError("离线包已就绪。回到应用后再次点击出发")
                         return@launch
                     }
+                    check(startLocation(Purpose.WALKING)) { "请开启系统定位并授权后再出发" }
                     acquiredFocus = requestAudioFocus()
                     check(acquiredFocus) { "无法取得音频焦点，请稍后重试" }
                     val result = player.start()
                     check(result == NativeEngine.CTUNE_OK) { "音频引擎启动失败（$result）" }
                     val startedElapsedMs = SystemClock.elapsedRealtime()
                     val startedUtcMs = System.currentTimeMillis()
-                    val session = WalkForegroundService.Session(appContext, ready.title, ::pauseWalk, ::resumeWalk)
-                    session.start()
-                    foregroundSession = session
+                    startWalkService(ready.title)
                     engine = player
                     candidate = null
                     walkMasterGain = 1.0f
                     walkArrival = prepared.arrivalRoute?.let { WalkArrival(it, startedElapsedMs) }
                     walkStartedElapsedRealtimeMs = startedElapsedMs
-                    resumedAtElapsedMs = null
+                    resumedAtElapsedMs = startedElapsedMs
                     walkSampleRate = sampleRate
                     walkEvents.clear()
                     walkEventCount = 0
                     replayEventCount = 0
                     loggedPeer = null
 
-                    // A cache seed or a long download cannot establish the first step.
-                    lastFix = lastFix?.takeIf { it.isFreshAt(startedElapsedMs) }
                     _uiState.update {
                         it.copy(screen = WalkScreen.WALKING, selectedScene = ready, playback = null,
-                            location = lastFix?.point, finishedLocation = null,
-                            headingDeg = lastFix?.headingDeg ?: 0f,
-                            speedMps = lastFix?.speedMps ?: -1f,
+                            location = null, finishedLocation = null, headingDeg = 0f, speedMps = -1f,
                             walkStartedAtUtcMs = startedUtcMs,
                             walkFinishedAtUtcMs = 0L, walkDurationMs = 0L, walkedDistanceM = 0.0,
                             arrivalStatus = if (walkArrival != null) WalkArrivalStatus.EN_ROUTE
@@ -419,10 +429,9 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                             finishResult = null, walkPaused = false, exportingWav = false, exportedWavUri = null,
                             wavExportUnavailableReason = null)
                     }
-                    lastFix?.let(::submitEnvironment)
                     if (!ready.isLocalImport) {
                         submitPeer(_uiState.value.peer)
-                        echoController.beginWalk(ready, lastFix?.point)
+                        echoController.beginWalk(ready, null)
                     }
                     startPlaybackPolling(player)
                 }
@@ -433,9 +442,20 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 if (acquiredFocus && candidate != null) abandonAudioFocus()
                 candidate?.close()
+                if (start && candidate != null && isActive) syncLocation()
                 if (isActive) _uiState.update { it.copy(preparing = false) }
             }
         }
+    }
+
+    private fun startWalkService(title: String) {
+        val session = WalkForegroundService.Session(appContext, title, ::pauseWalk, ::resumeWalk) {
+            foregroundSession = null
+            pauseWalk()
+            setError("无法启用后台行走，已暂停。请检查定位权限后重试")
+        }
+        session.start()
+        foregroundSession = session
     }
 
     fun pauseWalk() = pauseWalk(allowFocusResume = false)
@@ -478,17 +498,26 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         if (state.screen != WalkScreen.WALKING || !state.walkPaused || state.waitingForFocus != focusRegained) return
         val started = walkStartedElapsedRealtimeMs ?: return
         val player = engine ?: return
-        // The UI is still paused during registration, so a synchronous cache
-        // seed is ignored. A failed audio start must release the new listener.
-        if (!startLocation()) {
+        if (!startLocation(Purpose.WALKING)) {
             keepPaused()
-            setError("请在系统设置中允许定位后再继续行走")
+            setError("请开启系统定位并授权后再继续行走")
             return
         }
         if (!focusRegained && !requestAudioFocus()) {
+            keepPaused()
             locationTracker.stop()
             setError("无法取得音频焦点，请稍后重试")
             return
+        }
+        if (foregroundSession == null) {
+            try {
+                startWalkService(state.selectedScene?.title ?: "径音 · 行走")
+            } catch (_: RuntimeException) {
+                locationTracker.stop()
+                keepPaused()
+                setError("无法启动后台行走，请回到应用后再试")
+                return
+            }
         }
         if (player.start() != NativeEngine.CTUNE_OK) {
             keepPaused()
@@ -736,6 +765,9 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        cleared = true
+        visible = false
+        ugcViewModel.onRecordingChanged = null
         locationTracker.stop()
         preparationJob?.cancel()
         stopPlayback()
@@ -777,9 +809,78 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         audioManager.abandonAudioFocusRequest(request)
     }
 
-    private fun startLocation(): Boolean {
-        val started = locationTracker.start(::onLocationFix)
-        _uiState.update { it.copy(hasLocationPermission = started) }
+    private fun changeTrackRecording(recording: Boolean): Boolean {
+        if (!recording) {
+            foregroundSession?.takeIf { it.recording }?.let {
+                it.close()
+                foregroundSession = null
+            }
+            syncLocation()
+            return true
+        }
+        val state = _uiState.value
+        if (!visible || !authoringActive || state.screen != WalkScreen.DISCOVER ||
+            state.preparing || foregroundSession != null || !locationTracker.hasPrecisePermission()
+        ) return false
+        if (startLocation(Purpose.RECORDING)) {
+            val session = WalkForegroundService.Session(
+                appContext, "径音 · 创作录轨", ugcViewModel::stopTrackRecording, resume = null,
+            ) {
+                foregroundSession = null
+                ugcViewModel.recordingServiceFailed()
+            }
+            try {
+                session.start()
+                foregroundSession = session
+                return true
+            } catch (_: RuntimeException) {
+                // The OS may reject an FGS launch during a foreground transition.
+            }
+        }
+        syncLocation()
+        return false
+    }
+
+    private fun syncLocation() {
+        if (cleared) return
+        val state = _uiState.value
+        val granted = locationTracker.hasPermission()
+        _uiState.update { it.copy(hasLocationPermission = granted) }
+        val recording = ugcViewModel.uiState.value.isRecordingTrack
+        if (recording && !locationTracker.hasPrecisePermission()) {
+            ugcViewModel.stopTrackRecording()
+            ugcViewModel.recordingPermissionDenied()
+            return
+        }
+        if (!granted && state.screen == WalkScreen.WALKING) pauseWalk()
+        val purpose = when {
+            !granted || state.walkPaused || state.screen == WalkScreen.FINISHED -> null
+            state.screen == WalkScreen.WALKING -> Purpose.WALKING
+            recording -> Purpose.RECORDING
+            !visible -> null
+            state.screen == WalkScreen.PREPARE -> Purpose.PREPARATION
+            authoringActive -> Purpose.AUTHORING
+            else -> Purpose.DISCOVERY
+        }
+        if (locationTracker.activePurpose == purpose) return
+        if (purpose != null) startLocation(purpose) else {
+            locationTracker.stop()
+            clearLocation()
+        }
+    }
+
+    private fun clearLocation() {
+        lastFix = null
+        lastWeatherPoint = null
+        weatherRequestId++
+        ugcViewModel.clearLocation()
+        _uiState.update { it.copy(location = null, speedMps = -1f, headingDeg = 0f, weather = null) }
+    }
+
+    private fun startLocation(purpose: Purpose): Boolean {
+        clearLocation()
+        val started = locationTracker.start(purpose, ::onLocationFix)
+        _uiState.update { it.copy(hasLocationPermission = locationTracker.hasPermission()) }
         return started
     }
 
@@ -790,18 +891,25 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun onLocationFix(fix: LocationFix) {
         val state = _uiState.value
-        if (state.walkPaused) return
+        if (state.walkPaused || state.screen == WalkScreen.FINISHED) return
+        if (fix.elapsedRealtimeMs == null) {
+            _uiState.update { it.copy(location = fix.point) }
+            return
+        }
+        if (locationTracker.activePurpose == Purpose.AUTHORING || locationTracker.activePurpose == Purpose.RECORDING) {
+            ugcViewModel.onLocationFix(fix)
+            _uiState.update { it.copy(location = fix.point) }
+            return // Authoring coordinates never feed discovery, weather, peers or the walk.
+        }
         // Filter by sample time, not delivery time. Cached fixes have no capture clock.
         val resumed = resumedAtElapsedMs
         if (state.screen == WalkScreen.WALKING) {
             if (!fix.isFreshAt(SystemClock.elapsedRealtime())) return
-            if (resumed != null && (fix.elapsedRealtimeMs ?: return) <= resumed) return
+            if (resumed != null && fix.elapsedRealtimeMs <= resumed) return
         }
         val previous = lastFix
         lastFix = fix
-        val gapMs = fix.elapsedRealtimeMs?.let { current ->
-            previous?.elapsedRealtimeMs?.let { current - it }
-        }
+        val gapMs = previous?.elapsedRealtimeMs?.let { fix.elapsedRealtimeMs - it }
         val walkedDelta = if (state.screen == WalkScreen.WALKING && previous != null &&
             gapMs != null && gapMs in 1L..LocationTracker.MAX_FIX_AGE_MS
         ) {
@@ -825,12 +933,13 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         if (state.screen == WalkScreen.WALKING && state.selectedScene?.isLocalImport != true) {
             echoController.updateProximity(fix.point)
         }
-        ugcViewModel.onLocationFix(fix)
         if (state.selectedScene?.isLocalImport != true) {
             maybeSendPeerState(fix)
             refreshWeather(fix.point, force = false)
         }
-        if (state.screen == WalkScreen.DISCOVER && catalogueFetchedFor == null) fetchCatalogue(fix.point)
+        if (locationTracker.activePurpose == Purpose.DISCOVERY && catalogueFetchedFor == null) {
+            fetchCatalogue(fix.point)
+        }
     }
 
     private fun submitEnvironment(fix: LocationFix) {

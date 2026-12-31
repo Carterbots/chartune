@@ -75,8 +75,9 @@ internal fun walkTextFieldColors(accent: Color = MorningAmber) = OutlinedTextFie
 )
 
 @Composable
-internal fun WalkChoiceChip(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun WalkChoiceChip(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     FilterChip(
+        enabled = enabled,
         selected = selected,
         onClick = onClick,
         label = { Text(label) },

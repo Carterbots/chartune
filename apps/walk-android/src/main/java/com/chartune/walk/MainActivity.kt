@@ -165,6 +165,21 @@ private fun WalkApp(viewModel: WalkViewModel = viewModel()) {
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         viewModel.onLocationPermissionResult(granted)
     }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.onVisibilityChanged(true)
+                Lifecycle.Event.ON_STOP -> viewModel.onVisibilityChanged(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.onVisibilityChanged(false)
+        }
+    }
     LaunchedEffect(Unit) {
         if (!state.hasLocationPermission) {
             val permissions = mutableListOf(
@@ -240,25 +255,29 @@ private fun WalkApp(viewModel: WalkViewModel = viewModel()) {
             }
             when (overlay) {
                 Overlay.NONE -> Unit
-                Overlay.UGC -> UgcOverlay(
-                    viewModel = viewModel.ugcViewModel,
-                    authToken = state.authToken,
-                    onSetAuthToken = viewModel::setAuthToken,
-                    onStartVoiceMark = {
-                        requestMicThen {
-                            viewModel.ugcViewModel.startVoiceMark()
-                        }
-                    },
-                    draftMap = { nodePoints ->
-                        MapPanel(
-                            state = state,
-                            scene = null,
-                            modifier = Modifier.height(200.dp),
-                            routePoints = nodePoints,
-                        )
-                    },
-                    onClose = closeOverlay,
-                )
+                Overlay.UGC -> {
+                    DisposableEffect(viewModel) {
+                        viewModel.setAuthoringActive(true)
+                        onDispose { viewModel.setAuthoringActive(false) }
+                    }
+                    UgcOverlay(
+                        viewModel = viewModel.ugcViewModel,
+                        authToken = state.authToken,
+                        onSetAuthToken = viewModel::setAuthToken,
+                        onStartVoiceMark = { anchor ->
+                            requestMicThen { viewModel.ugcViewModel.startVoiceMark(anchor) }
+                        },
+                        draftMap = { nodePoints ->
+                            MapPanel(
+                                state = state,
+                                scene = null,
+                                modifier = Modifier.height(200.dp),
+                                routePoints = nodePoints,
+                            )
+                        },
+                        onClose = closeOverlay,
+                    )
+                }
                 Overlay.ECHO_RECORD -> EchoRecordOverlay(
                     controller = viewModel.echoController,
                     onStartRecording = startEchoRecording,
@@ -310,7 +329,7 @@ private fun DiscoverScreen(
             }
         }
         item {
-            Box(Modifier.padding(bottom = sectionGapExtra)) { UgcEntryCard(onOpenUgc) }
+            Box(Modifier.padding(bottom = sectionGapExtra)) { UgcEntryCard(!state.preparing, onOpenUgc) }
         }
         item {
             WalkOutlinedAction(
@@ -383,8 +402,9 @@ private fun DiscoveryHeader(
 }
 
 @Composable
-private fun UgcEntryCard(onOpenUgc: () -> Unit) {
+private fun UgcEntryCard(enabled: Boolean, onOpenUgc: () -> Unit) {
     Card(
+        enabled = enabled,
         onClick = onOpenUgc,
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = SlatePanel),
