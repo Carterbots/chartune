@@ -47,7 +47,8 @@ final class EchoController: ObservableObject {
     private var scene: WalkScene?
     private var lastCoordinate: GeoCoordinate?
     private var lastNearbyFetchCoordinate: GeoCoordinate?
-    private var lastNearbyAttemptAt = Date.distantPast
+    private let nearbyClock = ContinuousClock()
+    private var nearbyRetryAt: ContinuousClock.Instant?
     private var playedThisWalk: Set<String> = []
     private var playbackRequest: (id: UUID, task: Task<Void, Never>)?
     private var nearbyRequest: (id: UUID, task: Task<Void, Never>)?
@@ -107,12 +108,13 @@ final class EchoController: ObservableObject {
         cancelNearbyRequest()
         player.stopImmediately()
         self.scene = scene
+        playbackPaused = false
         playedThisWalk = []
         nearbyEchoes = []
         nearestEchoDistanceM = nil
         lastCoordinate = coordinate
         lastNearbyFetchCoordinate = nil
-        lastNearbyAttemptAt = .distantPast
+        nearbyRetryAt = nil
         if let coordinate {
             refreshNearby(coordinate: coordinate)
         }
@@ -127,7 +129,7 @@ final class EchoController: ObservableObject {
         nearestEchoDistanceM = nil
         lastCoordinate = nil
         lastNearbyFetchCoordinate = nil
-        lastNearbyAttemptAt = .distantPast
+        nearbyRetryAt = nil
         cancelNearbyRequest()
     }
 
@@ -154,7 +156,7 @@ final class EchoController: ObservableObject {
         scene = nil
         lastCoordinate = nil
         lastNearbyFetchCoordinate = nil
-        lastNearbyAttemptAt = .distantPast
+        nearbyRetryAt = nil
         nearbyEchoes = []
         nearestEchoDistanceM = nil
         recordPhase = .idle
@@ -163,10 +165,8 @@ final class EchoController: ObservableObject {
     // MARK: - Nearby pull
 
     func refreshNearby(coordinate: GeoCoordinate) {
-        guard let scene else { return }
+        guard let scene, !playbackPaused, nearbyRequest == nil else { return }
         lastCoordinate = coordinate
-        guard nearbyRequest == nil else { return }
-        lastNearbyAttemptAt = Date()
         let id = UUID()
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -179,11 +179,13 @@ final class EchoController: ObservableObject {
                     radiusM: 1000, limit: 50)
                 guard self.nearbyRequest?.id == id else { return }
                 self.lastNearbyFetchCoordinate = coordinate
+                self.nearbyRetryAt = nil
                 self.nearbyEchoes = echoes
                 self.reconcileMyEchoes(with: echoes)
                 self.updateNearestDistance()
             } catch {
                 guard self.nearbyRequest?.id == id else { return }
+                self.nearbyRetryAt = self.nearbyClock.now.advanced(by: EchoProximity.retryInterval)
                 if self.nearbyEchoes.isEmpty {
                     self.statusMessage = "附近回声暂时不可用"
                 }
@@ -220,13 +222,13 @@ final class EchoController: ObservableObject {
 
     /// Called on every throttled location sample while walking.
     func updateProximity(coordinate: GeoCoordinate) {
+        guard !playbackPaused else { return }
         lastCoordinate = coordinate
         let movedFarEnough = lastNearbyFetchCoordinate.map {
             $0.distanceMeters(to: coordinate) >= EchoProximity.refreshDistanceM
         } ?? true
-        let retryDue = Date().timeIntervalSince(lastNearbyAttemptAt) >=
-            EchoProximity.retryIntervalSeconds
-        if movedFarEnough || retryDue {
+        let canRetry = nearbyRetryAt.map { nearbyClock.now >= $0 } ?? true
+        if movedFarEnough && canRetry {
             refreshNearby(coordinate: coordinate)
         }
         updateNearestDistance()

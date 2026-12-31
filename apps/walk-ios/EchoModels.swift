@@ -260,7 +260,7 @@ enum EchoProximity {
     /// Echo discovery bounded without a request per GPS fix.
     static let refreshDistanceM: Double = 500
     /// Rate-limit retries while offline without tying requests to GPS cadence.
-    static let retryIntervalSeconds: TimeInterval = 30
+    static let retryInterval: Duration = .seconds(30)
     /// Stop (fade out) beyond this distance; the gap between the
     /// two radii is hysteresis so GPS jitter cannot retrigger.
     static let exitRadiusM: Double = 70

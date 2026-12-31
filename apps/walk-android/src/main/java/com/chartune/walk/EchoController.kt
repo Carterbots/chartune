@@ -79,7 +79,7 @@ class EchoController(
     private var scene: SceneSummary? = null
     private var lastPoint: GeoPoint? = null
     private var lastNearbyFetchPoint: GeoPoint? = null
-    private var lastNearbyAttemptElapsedMs = 0L
+    private var nearbyRetryAtMs: Long? = null
     private var playedThisWalk: MutableSet<String> = mutableSetOf()
     private var nearbyJob: Job? = null
     private var playbackRequestJob: Job? = null
@@ -114,11 +114,13 @@ class EchoController(
 
     fun beginWalk(scene: SceneSummary, point: GeoPoint?) {
         nearbyJob?.cancel()
+        nearbyJob = null
+        walkPaused = false
         stopImmediately()
         this.scene = scene
         lastPoint = point
         lastNearbyFetchPoint = null
-        lastNearbyAttemptElapsedMs = 0L
+        nearbyRetryAtMs = null
         playedThisWalk = mutableSetOf()
         _uiState.update {
             it.copy(nearbyEchoes = emptyList(), nearestEchoDistanceM = null)
@@ -133,7 +135,7 @@ class EchoController(
         if (_uiState.value.recordPhase == RecordPhase.RECORDING) stopRecording()
         lastPoint = null
         lastNearbyFetchPoint = null
-        lastNearbyAttemptElapsedMs = 0L
+        nearbyRetryAtMs = null
         nearbyJob?.cancel()
         nearbyJob = null
         _uiState.update { it.copy(nearbyEchoes = emptyList(), nearestEchoDistanceM = null) }
@@ -151,7 +153,7 @@ class EchoController(
         nearbyJob = null
         lastPoint = null
         lastNearbyFetchPoint = null
-        lastNearbyAttemptElapsedMs = 0L
+        nearbyRetryAtMs = null
         if (_uiState.value.recordPhase == RecordPhase.RECORDING) {
             recorder.cancel()
             onEngineDuck?.invoke(1.0f)
@@ -178,10 +180,8 @@ class EchoController(
 
     fun refreshNearby(point: GeoPoint) {
         val currentScene = scene ?: return
+        if (walkPaused || nearbyJob?.isActive == true) return
         lastPoint = point
-        lastNearbyFetchPoint = point
-        lastNearbyAttemptElapsedMs = SystemClock.elapsedRealtime()
-        nearbyJob?.cancel()
         nearbyJob = scope.launch {
             try {
                 val echoes = client.listEchoes(
@@ -191,12 +191,16 @@ class EchoController(
                     limit = 50,
                 )
                 ensureActive()
+                lastNearbyFetchPoint = point
+                nearbyRetryAtMs = null
                 _uiState.update { it.copy(nearbyEchoes = echoes) }
                 reconcileMyEchoes(echoes)
                 updateNearestDistance()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                ensureActive()
+                nearbyRetryAtMs = SystemClock.elapsedRealtime() + NEARBY_RETRY_INTERVAL_MS
                 // A failed pull never interrupts the walk.
                 if (isActive && _uiState.value.nearbyEchoes.isEmpty()) {
                     _uiState.update { it.copy(statusMessage = "附近回声暂时不可用") }
@@ -237,14 +241,13 @@ class EchoController(
 
     /** Called on every throttled location fix while walking. */
     fun updateProximity(point: GeoPoint) {
+        if (walkPaused) return
         lastPoint = point
-        val fetchOrigin = lastNearbyFetchPoint
-        val retryDue = SystemClock.elapsedRealtime() - lastNearbyAttemptElapsedMs >=
-            NEARBY_RETRY_INTERVAL_MS
-        if (nearbyJob?.isActive != true && (fetchOrigin == null || retryDue ||
-            GeoMath.haversineMeters(fetchOrigin, point) >= NEARBY_REFRESH_DISTANCE_M)) {
-            refreshNearby(point)
-        }
+        val moved = lastNearbyFetchPoint?.let {
+            GeoMath.haversineMeters(it, point) >= NEARBY_REFRESH_DISTANCE_M
+        } ?: true
+        val canRetry = nearbyRetryAtMs?.let { SystemClock.elapsedRealtime() >= it } ?: true
+        if (moved && canRetry) refreshNearby(point)
         updateNearestDistance()
 
         val playingId = player.state.value.playingEchoId
