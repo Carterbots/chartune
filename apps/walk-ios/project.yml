@@ -41,6 +41,7 @@ targets:
       - UGCViewModel.swift
       - UGCViews.swift
       - WalkAppearance.swift
+      - WalkHistory.swift
       - WalkViewModel.swift
       - WeatherClient.swift
       - path: Assets.xcassets

@@ -682,6 +682,7 @@ private struct FinishedView: View {
             }
             .multilineTextAlignment(.center)
             summary
+            historySection
             Text(outcomeDescription)
                 .font(.footnote)
                 .foregroundStyle(Color.textMuted)
@@ -786,6 +787,62 @@ private struct FinishedView: View {
             summaryRow(title: "天光", value: viewModel.playback.sunPhaseName)
         }
         .modifier(WalkPanel())
+    }
+
+    private var historySection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("本次已保存 · 历史行走")
+                .font(.headline)
+                .foregroundStyle(Color.textPrimary)
+            if viewModel.walkHistory.isEmpty {
+                Text("本地历史暂不可用")
+                    .font(.footnote)
+                    .foregroundStyle(Color.textMuted)
+            } else {
+                ForEach(viewModel.walkHistory) { record in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(record.sceneTitle)
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Color.textPrimary)
+                            Spacer()
+                            Text(historyOutcomeTitle(record.outcome))
+                                .font(.caption)
+                                .foregroundStyle(Color.dawnAmber)
+                        }
+                        Text(record.endedAt, format: .dateTime.year().month().day().hour().minute())
+                            .font(.caption)
+                            .foregroundStyle(Color.textMuted)
+                        Text("\(formatDistance(record.distanceM)) · 环境事件 \(record.eventCount) · WAV：\(historyExportTitle(record))")
+                            .font(.caption)
+                            .foregroundStyle(Color.textMuted)
+                    }
+                    if record.id != viewModel.walkHistory.last?.id {
+                        Divider().overlay(Color.contourLine)
+                    }
+                }
+            }
+        }
+        .modifier(WalkPanel())
+    }
+
+    private func historyOutcomeTitle(_ outcome: String) -> String {
+        switch outcome {
+        case "completed": return "完走"
+        case "endedEarly": return "提前结束"
+        default: return "未验证"
+        }
+    }
+
+    private func historyExportTitle(_ record: WalkHistoryRecord) -> String {
+        switch record.exportStatus {
+        case .notRequested: return "未生成"
+        case .rendering: return "生成中"
+        case .ready: return "已生成（\(record.exportFileName ?? "WAV")）"
+        case .unavailable: return "不可用"
+        case .failed: return "失败"
+        case .expired: return "文件已清理"
+        }
     }
 
     private var shareText: String {

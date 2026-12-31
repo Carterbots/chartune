@@ -154,7 +154,7 @@ the sync base URL. Never store JWTs or other credentials in source,
 
 行走中，用时超过 60 秒、累计距离超过路线全长的一半，且定位落在终点半径内时，Walk 提示已到达，不自动停止播放。行走或驻足时点「结束」，本次已触发到达提示的显示「完走」，否则显示「提前结束」。结束页保留距离和用时，可分享文字摘要，或请求生成本次 WAV 并通过系统分享面板保存到「文件」/分享给其他 App。
 
-WAV 导出使用 libctune `ctune_bounce_to_wav`，在专用 worker 上对停止后的同一引擎进行 reset/replay；Swift bridge 在 bounce 期间保留事件缓冲与路径指针，并串行阻止其他引擎控制调用。记录行走开始时的初始环境（定位不可用时使用场景起点）和行走/驻足期间送入引擎的环境状态；偏移以单调时钟相对行走开始计，UTC 定位时间仍作为 SunCalc 输入。事件最多 65,536 条、行走最多 4 小时；超出时不提供不完整 WAV。取消通过 C progress callback 检查，核心删除部分 WAV；返回发现页会使结果失效并清理临时文件。核心 reset/replay 负责确定性恢复动态变奏。当前日志不含 Echo 音频、同伴位置、主增益变化或暂停/继续状态，WAV 为 16-bit PCM、短淡出；导出不是原始实时录音，且暂不持久化行走历史。
+WAV 导出使用 libctune `ctune_bounce_to_wav`，在专用 worker 上对停止后的同一引擎进行 reset/replay；Swift bridge 在 bounce 期间保留事件缓冲与路径指针，并串行阻止其他引擎控制调用。记录行走开始时的初始环境（定位不可用时使用场景起点）和行走/驻足期间送入引擎的环境状态；偏移以单调时钟相对行走开始计，UTC 定位时间仍作为 SunCalc 输入。事件最多 65,536 条、行走最多 4 小时；超出时不提供不完整 WAV。取消通过 C progress callback 检查，核心删除部分 WAV；返回发现页会使结果失效并清理临时文件。核心 reset/replay 负责确定性恢复动态变奏。结束时会在应用私有 Application Support 的 `ChartuneWalk/walk-history.json` 原子保存最多 100 条 Codable JSON 摘要：开始/结束 UTC、作品标题与 id、距离、完走/提前/未验证结果、环境事件数及 WAV 文件名/状态；结束页显示本次记录和历史摘要。磁盘不包含坐标或定位样本。旧/部分记录字段缺失时使用默认值；整体 JSON 损坏时安全显示空历史。WAV 文件仍是临时目录中的分享产物，不随记录持久保留，重启后记录中的文件名仅作状态摘要。当前日志不含 Echo 音频、同伴位置、主增益变化或暂停/继续状态，WAV 为 16-bit PCM、短淡出；导出不是原始实时录音。
 
 ## Echo 与轻量 UGC
 
