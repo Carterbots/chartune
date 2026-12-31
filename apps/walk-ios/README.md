@@ -11,6 +11,7 @@ rather than checked in as a machine-local `.xcodeproj`.
 | --- | --- |
 | `ChartuneWalkApp.swift` | `@main` SwiftUI app entry, dark appearance |
 | `ContentView.swift` | Discovery, preparation, walking and finish UI |
+| `WalkArrival.swift` | Ordered route checkpoints and in-memory finish confirmation |
 | `WalkHistory.swift` | Local walk summaries and serialized, atomic history writes |
 | `EngineBridge.swift` | Owns `ctune_engine_t`, wraps the C API and coordinates AVAudioSession |
 | `ChartuneWalk-Bridging-Header.h` | Imports the canonical `ctune_api.h` into Swift |
@@ -153,7 +154,9 @@ the sync base URL. Never store JWTs or other credentials in source,
 
 ## 行走结束与分享
 
-行走中，用时超过 60 秒、累计距离超过路线全长的一半，且定位落在终点半径内时，Walk 提示已到达，不自动停止播放。行走或驻足时点「结束」，本次已触发到达提示的显示「完走」，否则显示「提前结束」。结束页保留距离和用时，可分享文字摘要，或请求生成本次 WAV 并通过系统分享面板保存到「文件」/分享给其他 App。
+完走验证使用本次加载的乐谱：只有包含起点、终点和有序检查点的单一连通有向路线才可验证；有效节点间直线距离之和不足 30 米的路线也不参与验证。可验证时，从出发后可信的定位开始，依次通过检查点，确认至少 15 米且不少于路线距离一半的移动，并曾明确在终点圈外。只使用水平精度大于 0 且不超过 15 米、采样不超过 10 秒的定位；超过 30 秒的有效定位断档或异常跳点会重置未确认进度。需要连续在终点圈内至少 1.5 秒，并在 10 秒内由另一条合格定位确认。暂停期间不计进度，恢复后重新计终点停留。
+
+确认后提示已到达，但不自动停播。点「结束」时，已确认到达显示「完走」；路线可验证但本次证据不足显示「提前结束」；路线本身不支持验证则显示「路线无法验证」。检查点和完走定位证据仅用于当次内存判定，不写入行走历史。结束页保留距离和用时，可分享文字摘要，或生成本次 WAV 通过系统分享面板保存到「文件」或分享给其他 App。
 
 WAV 导出使用 libctune `ctune_bounce_to_wav`，在专用 worker 上对停止后的同一引擎进行 reset/replay；Swift bridge 在 bounce 期间持有事件快照和路径指针，并串行阻止其他引擎控制调用。记录行走开始时的初始环境（定位不可用时使用场景起点）和行走/驻足期间送入引擎的环境状态、同伴状态更新/清除及 Echo duck/恢复造成的实际 master gain 变化。各调用在主线程按提交顺序送引擎后立即追加日志；偏移以相对行走开始的单调时钟计，UTC 时间仅保留作 SunCalc/同伴时间字段。同伴清除使用核心 `CTUNE_BOUNCE_EVENT_CLEAR_PEER`（type 4），重放时执行清除而不是坐标哨兵。未记录坐标到行走历史 JSON。事件最多 65,536 条，WAV 最长 4 小时；若最后一条事件与结束同毫秒，保留该毫秒的音频，超限时拒绝导出。核心也会拒绝同帧输入超出队列容量的导出。取消通过 C progress callback 检查，核心删除部分 WAV；正在导出时事件快照不受后续清理影响。导出需要使用包含同伴清除事件的新版 libctune XCFramework；导出开始 master gain 为 1，随后重放已记录的 Echo 增益变化，结束时核心恢复引擎原 master gain。核心 reset 会清空待处理环境/同伴队列，回放事件按偏移和提交顺序重新投递；同偏移事件保留提交次序。暂停/继续本身仍未记录，且 Echo 音频不包含在 WAV 中。WAV 为 16-bit PCM、短淡出；导出不是原始实时录音。
 

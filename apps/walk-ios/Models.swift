@@ -135,55 +135,10 @@ struct WalkScene: Identifiable, Codable, Equatable, Sendable {
     var nodes: [SceneNode]
     var scoreJSONString: String
     var packageRevision: PackageRevision? = nil
-    // Filled from the loaded score; older cache indexes need no migration.
-    var verifiedEndNodeId: String? = nil
 
     var isLocalImport: Bool { id.hasPrefix(Self.localImportPrefix) }
     var hasPackage: Bool { isLocalImport || packageRevision != nil }
     var startNode: SceneNode? { nodes.first }
-    struct RouteEdge: Decodable {
-        let from: String
-        let to: String
-    }
-
-    var endNode: SceneNode? {
-        struct Score: Decodable {
-            struct Graph: Decodable { let edges: [RouteEdge] }
-            let route_graph: Graph
-        }
-        let id: String?
-        if hasPackage {
-            id = verifiedEndNodeId
-        } else if let score = try? JSONDecoder().decode(Score.self, from: Data(scoreJSONString.utf8)) {
-            id = Self.linearEndNodeId(edges: score.route_graph.edges, nodes: nodes)
-        } else {
-            id = nil
-        }
-        guard let id else { return nil }
-        return nodes.first { $0.id == id }
-    }
-
-    /// Only a single connected directed chain has a verified endpoint.
-    static func linearEndNodeId(edges: [RouteEdge], nodes: [SceneNode]) -> String? {
-        guard nodes.count > 1 else { return nil }
-        let ids = Set(nodes.map(\.id))
-        guard ids.count == nodes.count, edges.count == ids.count - 1 else { return nil }
-        var next: [String: String] = [:]
-        var incoming: Set<String> = []
-        for edge in edges {
-            guard edge.from != edge.to, ids.contains(edge.from), ids.contains(edge.to),
-                  next[edge.from] == nil, incoming.insert(edge.to).inserted
-            else { return nil }
-            next[edge.from] = edge.to
-        }
-        let starts = ids.subtracting(incoming)
-        guard starts.count == 1, var node = starts.first else { return nil }
-        for _ in edges {
-            guard let successor = next[node] else { return nil }
-            node = successor
-        }
-        return next[node] == nil ? node : nil
-    }
 
     var isDuo: Bool { maxPlayers >= 2 }
 

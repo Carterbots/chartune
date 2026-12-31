@@ -79,6 +79,7 @@ final class WalkViewModel: ObservableObject {
     private var playbackTask: Task<Void, Never>?
     private let walkClock = ContinuousClock()
     private var walkStartedAt: ContinuousClock.Instant?
+    private var arrival: WalkArrival?
     private var walkStartedAtUtc = Date()
     private let historyStore = WalkHistoryStore.shared
     private var currentHistoryRecordId: UUID?
@@ -315,7 +316,8 @@ final class WalkViewModel: ObservableObject {
             try bridge.loadScene(
                 scoreJSONString: scene.scoreJSONString,
                 assetDirectory: try assetDirectory(for: scene))
-            try beginWalk(scene: scene, bridge: bridge, roomId: roomId)
+            let route = SceneClient.embeddedArrivalRoute(scoreJSON: scene.scoreJSONString)
+            try beginWalk(scene: scene, arrivalRoute: route, bridge: bridge, roomId: roomId)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -335,7 +337,8 @@ final class WalkViewModel: ObservableObject {
             }
             do {
                 let bridge = try EngineBridge()
-                let ready = try await client.prepare(scene, using: bridge)
+                let prepared = try await client.prepare(scene, using: bridge)
+                let ready = prepared.scene
                 try Task.checkCancellation()
                 guard let self, self.phase == .preparing, self.selectedScene?.id == ready.id
                 else { return }
@@ -344,7 +347,8 @@ final class WalkViewModel: ObservableObject {
                 self.mapAdapter = MapAdapterFactory.make(for: ready.startNode?.coordinate)
                 self.publishCatalogue()
                 if startsWalk {
-                    try self.beginWalk(scene: ready, bridge: bridge, roomId: roomId)
+                    try self.beginWalk(scene: ready, arrivalRoute: prepared.arrivalRoute,
+                                       bridge: bridge, roomId: roomId)
                 }
             } catch is CancellationError {
                 return
@@ -354,7 +358,8 @@ final class WalkViewModel: ObservableObject {
         }
     }
 
-    private func beginWalk(scene: WalkScene, bridge: EngineBridge, roomId: String?) throws {
+    private func beginWalk(scene: WalkScene, arrivalRoute: ArrivalRoute?,
+                           bridge: EngineBridge, roomId: String?) throws {
         try bridge.start()
         engine = bridge
         playback = PlaybackSnapshot()
@@ -362,8 +367,10 @@ final class WalkViewModel: ObservableObject {
         walkedDistanceM = 0
         elapsedSeconds = 0
         hasArrived = false
-        walkStartedAt = walkClock.now
+        let startedAt = walkClock.now
+        walkStartedAt = startedAt
         walkStartedAtUtc = Date()
+        arrival = arrivalRoute.map { WalkArrival(route: $0, startedAt: startedAt) }
         currentHistoryRecordId = nil
         bounceDurationMs = 0
         bounceEvents.removeAll(keepingCapacity: true)
@@ -401,6 +408,7 @@ final class WalkViewModel: ObservableObject {
         guard phase == .paused else { return }
         do {
             try engine?.start()
+            arrival?.resume(at: walkClock.now)
             phase = .walking
         } catch {
             errorMessage = error.localizedDescription
@@ -412,7 +420,7 @@ final class WalkViewModel: ObservableObject {
         let outcome: WalkOutcome
         if hasArrived {
             outcome = .completed
-        } else if selectedScene?.endNode != nil {
+        } else if arrival != nil {
             outcome = .endedEarly
         } else {
             outcome = .unverified
@@ -443,6 +451,7 @@ final class WalkViewModel: ObservableObject {
     }
 
     private func stopWalk(releaseEngine: Bool) {
+        arrival = nil
         echoController.cancelRecording()
         engine?.stop()
         echoController.endWalk()
@@ -493,7 +502,10 @@ final class WalkViewModel: ObservableObject {
                 echoController.updateProximity(coordinate: sample.coordinate)
             }
         }
-        checkArrival(sample: sample)
+        // Only live walking fixes count. Initial and weather snapshots feed audio only.
+        if phase == .walking, !hasArrived, arrival?.onFix(sample, now: walkClock.now) == true {
+            hasArrived = true
+        }
     }
 
     private func pushEnvironment(sample: LocationSample, atStart: Bool = false) {
@@ -560,22 +572,6 @@ final class WalkViewModel: ObservableObject {
         syncClient.send(coordinate: sample.coordinate,
                         headingDeg: Double(sample.headingDeg),
                         timestampUtcMs: sample.timestampUtcMs)
-    }
-
-    /// Arrival is geographic, not musical completion. Keep playback
-    /// and sync running until the walker explicitly finishes.
-    private func checkArrival(sample: LocationSample) {
-        guard !hasArrived, phase == .walking,
-              let scene = selectedScene,
-              let endNode = scene.endNode,
-              elapsedSeconds > 60,
-              walkedDistanceM > scene.totalDistanceM * 0.5
-        else { return }
-        let distance = sample.coordinate.distanceMeters(
-            to: endNode.coordinate)
-        if distance <= endNode.radiusM {
-            hasArrived = true
-        }
     }
 
     // MARK: - Sync pipeline

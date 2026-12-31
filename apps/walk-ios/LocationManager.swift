@@ -11,6 +11,8 @@ struct LocationSample: Equatable {
     var speedMps: Float
     var headingDeg: Float
     var horizontalAccuracyM: Double
+    /// Estimated capture time before throttling. Future-dated fixes cannot prove arrival.
+    var fixInstant: ContinuousClock.Instant?
 }
 
 /// Background-capable location pipeline.
@@ -129,6 +131,7 @@ extension LocationManager: CLLocationManagerDelegate {
               location.horizontalAccuracy >= 0,
               location.horizontalAccuracy <= 65
         else { return }
+        let receivedAt = ContinuousClock().now
         let age = Date().timeIntervalSince(location.timestamp)
         guard age >= -1, age <= 15 else { return }
         if let latestFixTimestamp, location.timestamp == latestFixTimestamp { return }
@@ -149,7 +152,8 @@ extension LocationManager: CLLocationManagerDelegate {
             // Core Location reports a negative value when speed is unavailable.
             speedMps: location.speed.isFinite && location.speed >= 0 ? Float(location.speed) : -1,
             headingDeg: Float(heading),
-            horizontalAccuracyM: location.horizontalAccuracy)
+            horizontalAccuracyM: location.horizontalAccuracy,
+            fixInstant: age >= 0 ? receivedAt.advanced(by: .seconds(-age)) : nil)
         emitPendingIfDue()
     }
 

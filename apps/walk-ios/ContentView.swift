@@ -910,7 +910,7 @@ private struct FinishedView: View {
         case .endedEarly:
             return "我在 chartune 径音听着《\(title)》走了 \(stats)这次提前结束了行走。"
         case .unverified:
-            return "我在 chartune 径音听着《\(title)》走了 \(stats)因路线终点信息不足，无法确认是否完走。"
+            return "我在 chartune 径音听着《\(title)》走了 \(stats)这条路线无法验证是否完走。"
         }
     }
 
@@ -918,7 +918,7 @@ private struct FinishedView: View {
         switch outcome {
         case .completed: return "完走"
         case .endedEarly: return "提前结束"
-        case .unverified: return "行走已结束"
+        case .unverified: return "路线无法验证"
         }
     }
 
@@ -927,9 +927,9 @@ private struct FinishedView: View {
         case .completed:
             return "这条路已经有了自己的原声带。再走一遍，会听见不一样的声部。"
         case .endedEarly:
-            return "这次没有检测到你抵达终点。准备好后，可以再走一遍。"
+            return "这次定位未能确认你从起点依次经过沿途节点并抵达终点。"
         case .unverified:
-            return "乐谱没有可验证的单一路线终点，因此本次未计为完走。"
+            return "乐谱中的路线不满足完走验证条件，本次行走已结束。"
         }
     }
 

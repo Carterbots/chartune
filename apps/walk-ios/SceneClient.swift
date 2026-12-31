@@ -3,6 +3,11 @@ import Foundation
 /// Owns the app's offline catalogue and disk I/O. Network, unpacking and
 /// stem decoding stay off the UI actor.
 actor SceneClient {
+    struct PreparedScene: Sendable {
+        let scene: WalkScene
+        let arrivalRoute: ArrivalRoute?
+    }
+
     private enum CatalogueError: LocalizedError {
         case invalidURL
         case invalidResponse
@@ -133,18 +138,24 @@ actor SceneClient {
 
             let nodes: [Node]?
             // An unsupported topology is not a package load failure.
-            let edges: [WalkScene.RouteEdge]?
+            let edges: [ArrivalRoute.Edge]?
             private enum CodingKeys: String, CodingKey { case nodes, edges }
 
             init(from decoder: Decoder) throws {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
                 nodes = try container.decodeIfPresent([Node].self, forKey: .nodes)
-                edges = try? container.decode([WalkScene.RouteEdge].self, forKey: .edges)
+                edges = try? container.decode([ArrivalRoute.Edge].self, forKey: .edges)
             }
         }
 
         let meta: Meta?
         let routeGraph: RouteGraph?
+
+        func route() throws -> (nodes: [SceneNode], arrival: ArrivalRoute?) {
+            let nodes = try (routeGraph?.nodes ?? []).map { try $0.summary() }
+            let arrival = (routeGraph?.edges).flatMap { ArrivalRoute(nodes: nodes, edges: $0) }
+            return (arrival?.orderedNodes ?? nodes, arrival)
+        }
 
         enum CodingKeys: String, CodingKey {
             case meta
@@ -160,6 +171,12 @@ actor SceneClient {
     init(baseURL: URL, session: URLSession = .shared) {
         self.baseURL = baseURL
         self.session = session
+    }
+
+    static func embeddedArrivalRoute(scoreJSON: String) -> ArrivalRoute? {
+        guard let score = try? JSONDecoder().decode(Score.self, from: Data(scoreJSON.utf8))
+        else { return nil }
+        return try? score.route().arrival
     }
 
     func nearby(at coordinate: GeoCoordinate) async throws -> [WalkScene] {
@@ -215,10 +232,10 @@ actor SceneClient {
             subtitle: "本地导入", mode: metadata.mode.flatMap { SceneMode(rawValue: $0) } ?? .siteSpecific,
             totalDistanceM: 0, minPlayers: 1, maxPlayers: 1, recommendedTime: "—",
             nodes: [], scoreJSONString: "")
-        let scene = try enriched(summary, in: extracted)
+        let prepared = try enriched(summary, in: extracted)
         try Task.checkCancellation()
-        try save(scene, id: id, from: incoming, in: root)
-        return scene
+        try save(prepared.scene, id: id, from: incoming, in: root)
+        return prepared.scene
     }
 
     private static func copySelectedFile(from source: URL, to destination: URL) throws {
@@ -250,7 +267,7 @@ actor SceneClient {
 
     /// A private, stopped bridge is handed over by the caller. Persist a
     /// revision only after libctune has verified and decoded it successfully.
-    func prepare(_ scene: WalkScene, using bridge: EngineBridge) async throws -> WalkScene {
+    func prepare(_ scene: WalkScene, using bridge: EngineBridge) async throws -> PreparedScene {
         try Task.checkCancellation()
         let root = try offlineDirectory()
         let work = try makeWorkDirectory(in: root)
@@ -303,10 +320,10 @@ actor SceneClient {
         let incoming = work.appendingPathComponent("download.ctune")
         try fileManager.moveItem(at: temporaryFile, to: incoming)
         try bridge.loadPackage(at: incoming, extractingTo: extracted)
-        let summary = try enriched(scene, in: extracted)
+        let prepared = try enriched(scene, in: extracted)
         try Task.checkCancellation()
-        try save(summary, id: id, from: incoming, in: root)
-        return summary
+        try save(prepared.scene, id: id, from: incoming, in: root)
+        return prepared
     }
 
     private func endpoint(_ path: String, query: [URLQueryItem]) throws -> URL {
@@ -399,12 +416,13 @@ actor SceneClient {
         }
     }
 
-    private func enriched(_ summary: WalkScene, in directory: URL) throws -> WalkScene {
+    private func enriched(_ summary: WalkScene, in directory: URL) throws -> PreparedScene {
         let manifest = try decoder.decode(Manifest.self, from: Data(
             contentsOf: directory.appendingPathComponent("manifest.json")))
         let score = try decoder.decode(Score.self, from: Data(
             contentsOf: directory.appendingPathComponent("score.json")))
-        let nodes = try (score.routeGraph?.nodes ?? []).map { try $0.summary() }
+        // Preview/cache nodes never establish arrival. Use only this extracted score.
+        let (nodes, arrivalRoute) = try score.route()
         if nodes.isEmpty {
             if summary.isLocalImport { throw CatalogueError.invalidRoute }
         } else {
@@ -415,8 +433,6 @@ actor SceneClient {
         var result = summary
         if let author = manifest.author, !author.isEmpty { result.subtitle = author }
         if !nodes.isEmpty { result.nodes = nodes }
-        result.verifiedEndNodeId = WalkScene.linearEndNodeId(
-            edges: score.routeGraph?.edges ?? [], nodes: nodes)
         if let distance = score.meta?.totalDistanceM, distance.isFinite, distance >= 0 {
             result.totalDistanceM = distance
         }
@@ -429,6 +445,6 @@ actor SceneClient {
             result.maxPlayers = max(result.minPlayers, score.meta?.players?.max ?? result.minPlayers)
         }
         if let time = score.meta?.recommendedTime, !time.isEmpty { result.recommendedTime = time }
-        return result
+        return PreparedScene(scene: result, arrivalRoute: arrivalRoute)
     }
 }

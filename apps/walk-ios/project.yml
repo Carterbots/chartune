@@ -41,6 +41,7 @@ targets:
       - UGCViewModel.swift
       - UGCViews.swift
       - WalkAppearance.swift
+      - WalkArrival.swift
       - WalkHistory.swift
       - WalkViewModel.swift
       - WeatherClient.swift
