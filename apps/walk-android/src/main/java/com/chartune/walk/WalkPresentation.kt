@@ -249,17 +249,22 @@ internal fun FinishedScreen(
             fontSize = 14.sp,
             textAlign = TextAlign.Center,
         )
-        WalkOutlinedAction(
-            label = when {
-                state.exportingWav -> "正在生成 WAV…"
-                state.exportedWavUri != null -> "分享 / 保存 WAV"
-                else -> "生成 WAV 并保存"
-            },
-            onClick = { state.exportedWavUri?.let(onShareWav) ?: onExportWav() },
-            enabled = !state.exportingWav,
-            modifier = Modifier.fillMaxWidth(),
-            accent = AuroraCyan,
-        )
+        val wavUnavailableReason = state.wavExportUnavailableReason
+        if (wavUnavailableReason != null) {
+            Text(wavUnavailableReason, color = WalkError, fontSize = 14.sp, textAlign = TextAlign.Center)
+        } else {
+            WalkOutlinedAction(
+                label = when {
+                    state.exportingWav -> "正在生成 WAV…"
+                    state.exportedWavUri != null -> "分享 / 保存 WAV"
+                    else -> "生成 WAV 并保存"
+                },
+                onClick = { state.exportedWavUri?.let(onShareWav) ?: onExportWav() },
+                enabled = !state.exportingWav,
+                modifier = Modifier.fillMaxWidth(),
+                accent = AuroraCyan,
+            )
+        }
         if (state.selectedScene?.isLocalImport != true) {
             EchoActions(
                 recordLabel = "在此留一段回声",
@@ -300,13 +305,12 @@ private fun FinishedHistory(state: WalkUiState) {
                 WalkFinishResult.ENDED_EARLY -> "提前结束"
                 WalkFinishResult.UNVERIFIED -> "未验证"
             }
-            val duration = (entry.finishedAtUtcMs - entry.startedAtUtcMs).coerceAtLeast(0L)
             Text(entry.sceneTitle.ifBlank { entry.sceneId.ifBlank { "未知作品" } }, color = TextPrimary, fontSize = 15.sp)
             Text(
                 "${historyTimeFormatter.format(Instant.ofEpochMilli(entry.startedAtUtcMs))} UTC",
                 color = TextMuted, fontSize = 13.sp,
             )
-            val details = "$result · ${formatDistance(entry.distanceM)} · ${formatDuration(duration)} · ${entry.eventCount} 条事件"
+            val details = "$result · ${formatDistance(entry.distanceM)} · ${formatDuration(entry.displayDurationMs)} · ${entry.eventCount} 条事件"
             Text(
                 if (entry.exportedWavUri != null) "$details · 已导出 WAV" else details,
                 color = TextMuted, fontSize = 13.sp,
@@ -323,10 +327,9 @@ private val historyTimeFormatter = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm
 
 @Composable
 private fun FinishedSummary(state: WalkUiState) {
-    val elapsedMs = (state.walkFinishedAtUtcMs - state.walkStartedAtUtcMs).coerceAtLeast(0L)
     WalkPanel {
         SummaryRow("行走距离", formatDistance(state.walkedDistanceM))
-        SummaryRow("用时", formatDuration(elapsedMs))
+        SummaryRow("用时", formatDuration(state.walkDurationMs))
         SummaryRow("结束乐段", state.playback?.segmentId?.ifBlank { "—" } ?: "—")
     }
 }

@@ -54,11 +54,13 @@ data class WalkUiState(
     val authToken: String = "",
     val walkStartedAtUtcMs: Long = 0L,
     val walkFinishedAtUtcMs: Long = 0L,
+    val walkDurationMs: Long = 0L,
     val walkedDistanceM: Double = 0.0,
     val arrivalStatus: WalkArrivalStatus = WalkArrivalStatus.UNKNOWN_ENDPOINT,
     val finishResult: WalkFinishResult? = null,
     val exportingWav: Boolean = false,
     val exportedWavUri: android.net.Uri? = null,
+    val wavExportUnavailableReason: String? = null,
     val walkHistory: List<WalkHistoryEntry> = emptyList(),
     val walkHistoryLoading: Boolean = true,
     val walkHistoryError: String? = null,
@@ -122,14 +124,18 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<WalkUiState> = _uiState.asStateFlow()
 
     private var lastFix: LocationFix? = null
-    private var lastWeatherFetchUtcMs: Long = 0L
+    private var lastWeatherFetchElapsedMs: Long = 0L
     private var lastWeatherPoint: GeoPoint? = null
-    private var lastSyncSendUtcMs: Long = 0L
+    private var lastSyncSendElapsedMs: Long? = null
     private var catalogueFetchedFor: GeoPoint? = null
     private var playbackPollJob: Job? = null
     private var walkArrival: WalkArrival? = null
+    private var walkStartedElapsedRealtimeMs: Long? = null
+    private var walkSampleRate = 0
     private data class LoggedEnvironment(val offsetMs: Long, val state: EnvState)
+    // Main-thread only; export snapshots this log before switching to Dispatchers.IO.
     private val walkEvents = mutableListOf<LoggedEnvironment>()
+    private var walkEventCount = 0
 
     init {
         viewModelScope.launch {
@@ -276,7 +282,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         if (_uiState.value.screen == WalkScreen.FINISHED) {
             stopPlayback()
             finishedWalk = null
-            synchronized(walkEvents) { walkEvents.clear() }
+            walkEvents.clear()
         }
         preparationJob?.cancel()
         preparationJob = null
@@ -338,7 +344,8 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         preparationJob = viewModelScope.launch {
             var candidate: NativeEngine? = null
             try {
-                val player = NativeEngine(deviceSampleRate(), 2)
+                val sampleRate = deviceSampleRate()
+                val player = NativeEngine(sampleRate, WALK_CHANNELS)
                 candidate = player
                 val prepared = sceneClient.prepare(scene, player)
                 val ready = prepared.summary
@@ -351,23 +358,26 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val result = player.start()
                     check(result == NativeEngine.CTUNE_OK) { "音频引擎启动失败（$result）" }
+                    val startedElapsedMs = SystemClock.elapsedRealtime()
+                    val startedUtcMs = System.currentTimeMillis()
                     WalkForegroundService.start(appContext, ready.title)
                     engine = player
                     candidate = null
-                    walkArrival = prepared.arrivalRoute?.let { WalkArrival(it, SystemClock.elapsedRealtime()) }
-                    synchronized(walkEvents) { walkEvents.clear() }
+                    walkArrival = prepared.arrivalRoute?.let { WalkArrival(it, startedElapsedMs) }
+                    walkStartedElapsedRealtimeMs = startedElapsedMs
+                    walkSampleRate = sampleRate
+                    walkEvents.clear()
+                    walkEventCount = 0
                     _uiState.update {
                         it.copy(screen = WalkScreen.WALKING, selectedScene = ready, playback = null,
-                            walkStartedAtUtcMs = System.currentTimeMillis(),
-                            walkFinishedAtUtcMs = 0L, walkedDistanceM = 0.0,
+                            walkStartedAtUtcMs = startedUtcMs,
+                            walkFinishedAtUtcMs = 0L, walkDurationMs = 0L, walkedDistanceM = 0.0,
                             arrivalStatus = if (walkArrival != null) WalkArrivalStatus.EN_ROUTE
                                 else WalkArrivalStatus.UNKNOWN_ENDPOINT,
-                            finishResult = null, exportingWav = false, exportedWavUri = null)
+                            finishResult = null, exportingWav = false, exportedWavUri = null,
+                            wavExportUnavailableReason = null)
                     }
-                    lastFix?.let {
-                        logEnvironment(it)
-                        pushEnvironment(it)
-                    }
+                    lastFix?.let(::submitEnvironment)
                     if (!ready.isLocalImport) {
                         _uiState.value.peer?.let { player.updatePeer(it.latWgs84, it.lngWgs84, it.timestampMs) }
                         echoController.beginWalk(ready, lastFix?.point)
@@ -393,22 +403,29 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             WalkArrivalStatus.EN_ROUTE -> WalkFinishResult.ENDED_EARLY
             WalkArrivalStatus.UNKNOWN_ENDPOINT -> WalkFinishResult.UNVERIFIED
         }
+        val startedElapsedMs = walkStartedElapsedRealtimeMs ?: return
+        val durationMs = SystemClock.elapsedRealtime() - startedElapsedMs
+        val finishedUtcMs = System.currentTimeMillis()
+        walkStartedElapsedRealtimeMs = null
         echoController.endWalk()
         stopPlayback(closeEngine = false)
         val summary = WalkHistoryEntry(
             id = UUID.randomUUID().toString(),
             startedAtUtcMs = state.walkStartedAtUtcMs,
-            finishedAtUtcMs = System.currentTimeMillis(),
+            finishedAtUtcMs = finishedUtcMs,
+            durationMs = durationMs,
             sceneTitle = state.selectedScene?.title.orEmpty(),
             sceneId = state.selectedScene?.id.orEmpty(),
             distanceM = state.walkedDistanceM.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
             result = result,
-            eventCount = synchronized(walkEvents) { walkEvents.size },
+            eventCount = walkEventCount,
         )
+        val unavailableReason = wavExportUnavailableReason(durationMs)
         finishedWalk = summary
         _uiState.update {
             it.copy(screen = WalkScreen.FINISHED, finishResult = result,
-                walkFinishedAtUtcMs = summary.finishedAtUtcMs, walkedDistanceM = summary.distanceM)
+                walkFinishedAtUtcMs = summary.finishedAtUtcMs, walkDurationMs = durationMs,
+                walkedDistanceM = summary.distanceM, wavExportUnavailableReason = unavailableReason)
         }
         persistWalkSummary(summary)
     }
@@ -417,9 +434,9 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val player = engine ?: return
         val summary = finishedWalk ?: return
-        if (state.screen != WalkScreen.FINISHED || state.exportingWav) return
-        val duration = (summary.finishedAtUtcMs - summary.startedAtUtcMs).coerceIn(1L, MAX_BOUNCE_DURATION_MS)
-        val events = synchronized(walkEvents) { walkEvents.filter { it.offsetMs <= duration } }
+        if (state.screen != WalkScreen.FINISHED || state.exportingWav || state.wavExportUnavailableReason != null) return
+        val duration = wavRenderDurationMs(summary.durationMs ?: return)
+        val events = walkEvents.toList()
         _uiState.update { it.copy(exportingWav = true, errorMessage = null) }
         viewModelScope.launch {
             try {
@@ -469,6 +486,42 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+
+    // Native bounce does not apply an event at the exclusive end of the WAV.
+    // Include the last event's millisecond if it shares the finish timestamp.
+    private fun wavRenderDurationMs(durationMs: Long): Long =
+        maxOf(1L, durationMs, (walkEvents.lastOrNull()?.offsetMs ?: -1L) + 1L)
+
+    private fun wavExportUnavailableReason(durationMs: Long): String? {
+        val reasons = mutableListOf<String>()
+        val renderDurationMs = wavRenderDurationMs(durationMs)
+        if (durationMs > MAX_BOUNCE_DURATION_MS) {
+            reasons.add("行走超过 30 分钟")
+        } else if (renderDurationMs > MAX_BOUNCE_DURATION_MS) {
+            reasons.add("最后一条环境事件位于 30 分钟导出上限，无法完整重放")
+        }
+        if (renderDurationMs <= MAX_BOUNCE_DURATION_MS) {
+            val totalFrames = wavFrameAt(renderDurationMs)
+            // Native writes 16-bit PCM with a 36-byte RIFF size overhead.
+            if (totalFrames * WALK_CHANNELS * 2L > MAX_RIFF_DATA_BYTES) {
+                reasons.add("WAV 文件会超过 RIFF 4 GiB 容量上限")
+            }
+            if (totalFrames == 0L || walkEvents.lastOrNull()?.let { wavFrameAt(it.offsetMs) >= totalFrames } == true) {
+                reasons.add("以当前采样率无法为最后的行走时间或环境事件生成音频帧")
+            }
+        }
+        if (walkEventCount > MAX_BOUNCE_EVENTS) {
+            reasons.add("环境事件超过 $MAX_BOUNCE_EVENTS 条")
+        } else if (walkEvents.indices.any { index ->
+            index >= BOUNCE_ENV_QUEUE_CAPACITY && wavFrameAt(walkEvents[index].offsetMs) ==
+                wavFrameAt(walkEvents[index - BOUNCE_ENV_QUEUE_CAPACITY].offsetMs)
+        }) {
+            reasons.add("同一音频帧的环境事件超过引擎重放容量（$BOUNCE_ENV_QUEUE_CAPACITY 条）")
+        }
+        return if (reasons.isEmpty()) null else "无法导出完整 WAV：${reasons.joinToString("；")}。"
+    }
+
+    private fun wavFrameAt(offsetMs: Long): Long = offsetMs * walkSampleRate / 1_000L
 
     private fun persistWalkSummary(summary: WalkHistoryEntry, afterExport: Boolean = false) {
         viewModelScope.launch {
@@ -524,7 +577,6 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         val previous = lastFix
         lastFix = fix
         val state = _uiState.value
-        if (state.screen == WalkScreen.WALKING) logEnvironment(fix)
         val walkedDelta = if (state.screen == WalkScreen.WALKING && previous != null) {
             GeoMath.haversineMeters(previous.point, fix.point)
         } else {
@@ -541,7 +593,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                 arrivalStatus = if (arrived) WalkArrivalStatus.ARRIVED else it.arrivalStatus,
             )
         }
-        pushEnvironment(fix)
+        submitEnvironment(fix)
         if (state.screen == WalkScreen.WALKING && state.selectedScene?.isLocalImport != true) {
             echoController.updateProximity(fix.point)
         }
@@ -553,46 +605,37 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         if (catalogueFetchedFor == null) fetchCatalogue(fix.point)
     }
 
-    private fun logEnvironment(fix: LocationFix) {
-        val start = _uiState.value.walkStartedAtUtcMs
-        if (start <= 0L) return
-        val weather = _uiState.value.weather
-        val event = LoggedEnvironment(
-            (fix.timestampUtcMs - start).coerceAtLeast(0L),
-            EnvState(fix.point.latWgs84, fix.point.lngWgs84, fix.timestampUtcMs,
-                weather?.weatherCode ?: WeatherCode.UNKNOWN, weather?.temperatureC ?: 0f,
-                weather?.windSpeedMps ?: 0f, fix.speedMps, fix.headingDeg),
-        )
-        synchronized(walkEvents) {
-            val index = walkEvents.binarySearchBy(event.offsetMs) { it.offsetMs }
-            walkEvents.add(if (index < 0) -index - 1 else index, event)
-            if (walkEvents.size > MAX_BOUNCE_EVENTS) walkEvents.removeAt(1)
-        }
-    }
-
-    private fun pushEnvironment(fix: LocationFix) {
-        if (_uiState.value.screen != WalkScreen.WALKING) return
+    private fun submitEnvironment(fix: LocationFix) {
+        val ui = _uiState.value
+        if (ui.screen != WalkScreen.WALKING) return
         val player = engine ?: return
-        val weather = _uiState.value.weather
-        player.updateEnvironment(
-            EnvState(
-                latWgs84 = fix.point.latWgs84,
-                lngWgs84 = fix.point.lngWgs84,
-                timestampUtcMs = fix.timestampUtcMs,
-                weatherCode = weather?.weatherCode ?: WeatherCode.UNKNOWN,
-                temperatureC = weather?.temperatureC ?: 0f,
-                windSpeedMps = weather?.windSpeedMps ?: 0f,
-                speedMps = fix.speedMps,
-                headingDeg = fix.headingDeg,
-            )
+        val startedElapsedMs = walkStartedElapsedRealtimeMs ?: return
+        val weather = ui.weather
+        val state = EnvState(
+            latWgs84 = fix.point.latWgs84,
+            lngWgs84 = fix.point.lngWgs84,
+            timestampUtcMs = fix.timestampUtcMs, // SunCalc input, not a replay clock.
+            weatherCode = weather?.weatherCode ?: WeatherCode.UNKNOWN,
+            temperatureC = weather?.temperatureC ?: 0f,
+            windSpeedMps = weather?.windSpeedMps ?: 0f,
+            speedMps = fix.speedMps,
+            headingDeg = fix.headingDeg,
         )
+        val offsetMs = SystemClock.elapsedRealtime() - startedElapsedMs
+        player.updateEnvironment(state)
+        walkEventCount++
+        if (walkEvents.size < MAX_BOUNCE_EVENTS) {
+            // Appending preserves submission order even when multiple offsets are equal.
+            walkEvents.add(LoggedEnvironment(offsetMs, state))
+        }
     }
 
     private fun maybeSendPeerState(fix: LocationFix) {
         val state = _uiState.value
         if (!state.syncConnected || state.userId.isBlank()) return
-        if (fix.timestampUtcMs - lastSyncSendUtcMs < SYNC_SEND_INTERVAL_MS) return
-        lastSyncSendUtcMs = fix.timestampUtcMs
+        val now = SystemClock.elapsedRealtime()
+        if (lastSyncSendElapsedMs?.let { now - it < SYNC_SEND_INTERVAL_MS } == true) return
+        lastSyncSendElapsedMs = now
         syncClient.sendPeerState(
             PeerState(
                 userId = state.userId,
@@ -605,24 +648,21 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun refreshWeather(point: GeoPoint, force: Boolean) {
-        val now = System.currentTimeMillis()
+        val now = SystemClock.elapsedRealtime()
         val movedFar = lastWeatherPoint?.let {
             GeoMath.haversineMeters(it, point) > WEATHER_REFETCH_DISTANCE_M
         } ?: true
-        if (!force && !movedFar && now - lastWeatherFetchUtcMs < WEATHER_REFETCH_INTERVAL_MS) {
+        if (!force && !movedFar && now - lastWeatherFetchElapsedMs < WEATHER_REFETCH_INTERVAL_MS) {
             return
         }
-        lastWeatherFetchUtcMs = now
+        lastWeatherFetchElapsedMs = now
         lastWeatherPoint = point
         val region = _uiState.value.region
         viewModelScope.launch {
             runCatching { weatherClient.fetchWeather(point, region) }
                 .onSuccess { snapshot ->
                     _uiState.update { it.copy(weather = snapshot) }
-                    lastFix?.let {
-                        if (_uiState.value.screen == WalkScreen.WALKING) logEnvironment(it)
-                        pushEnvironment(it)
-                    }
+                    lastFix?.let(::submitEnvironment)
                 }
                 .onFailure {
                     // Weather is an enhancement layer; keep walking with
@@ -694,7 +734,11 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         const val WEATHER_REFETCH_DISTANCE_M = 1_000.0
         const val PLAYBACK_POLL_INTERVAL_MS = 500L
         const val MAX_BOUNCE_EVENTS = NativeEngine.MAX_BOUNCE_EVENTS
+        // Matches Scheduler::env_queue_: bounce submits a whole frame's events before rendering it.
+        const val BOUNCE_ENV_QUEUE_CAPACITY = 64
         const val MAX_BOUNCE_DURATION_MS = 30L * 60 * 1000
+        const val WALK_CHANNELS = 2
+        const val MAX_RIFF_DATA_BYTES = 0xFFFF_FFFFL - 36L
         const val BOUNCE_ENVIRONMENT_EVENT = 1
     }
 }

@@ -20,7 +20,11 @@ data class WalkHistoryEntry(
     val result: WalkFinishResult,
     val eventCount: Int,
     val exportedWavUri: String? = null,
-)
+    /** Monotonic duration for new walks; older records only have UTC labels. */
+    val durationMs: Long? = null,
+) {
+    val displayDurationMs: Long get() = durationMs ?: (finishedAtUtcMs - startedAtUtcMs).coerceAtLeast(0L)
+}
 
 /** All I/O is called off the main thread. The lock also covers overlapping ViewModels. */
 internal class WalkHistory(private val file: File) {
@@ -46,16 +50,19 @@ internal class WalkHistory(private val file: File) {
         if (file.length() > MAX_FILE_BYTES) throw IOException("Walk history exceeds size limit")
         val root = try {
             JSONObject(file.readText(Charsets.UTF_8))
-        } catch (_: JSONException) {
-            return emptyList()
+        } catch (error: JSONException) {
+            // Preserve corrupt bytes: returning an empty snapshot here would let
+            // the next save silently replace the user's only history copy.
+            throw IOException("Walk history JSON is corrupt", error)
         }
         // Accept unversioned legacy data; do not overwrite a file from a newer app.
         val version = if (root.isNull("version")) null else root.opt("version")?.toString()
         if (version != null && version != "0" && version != VERSION.toString()) {
             throw IOException("Unsupported walk history version")
         }
-        val rows = root.optJSONArray("records") ?: return emptyList()
-        return buildList {
+        val rows = root.optJSONArray("records")
+            ?: throw IOException("Walk history records are missing or malformed")
+        val decoded = buildList {
             val seen = mutableSetOf<String>()
             for (index in 0 until rows.length()) {
                 val entry = rows.optJSONObject(index)?.let { decode(it, index) } ?: continue
@@ -63,6 +70,10 @@ internal class WalkHistory(private val file: File) {
                 if (size == MAX_RECORDS) break
             }
         }
+        if (rows.length() > 0 && decoded.isEmpty()) {
+            throw IOException("Walk history contains no readable records")
+        }
+        return decoded
     }
 
     private fun writeFile(records: List<WalkHistoryEntry>): List<WalkHistoryEntry> {
@@ -98,8 +109,9 @@ internal class WalkHistory(private val file: File) {
             distanceM = value.optDouble("distance_m", 0.0).takeIf { it.isFinite() && it >= 0 } ?: 0.0,
             result = WalkFinishResult.entries.firstOrNull { it.name == value.optString("result") }
                 ?: WalkFinishResult.UNVERIFIED,
-            eventCount = value.optInt("event_count", 0).coerceIn(0, NativeEngine.MAX_BOUNCE_EVENTS),
+            eventCount = value.optLong("event_count", 0L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
             exportedWavUri = (value.opt("exported_wav_uri") as? String)?.let(::safeWavUri),
+            durationMs = value.opt("duration_ms")?.toString()?.toLongOrNull()?.takeIf { it >= 0L },
         )
     }
 
@@ -112,7 +124,10 @@ internal class WalkHistory(private val file: File) {
         .put("distance_m", distanceM)
         .put("result", result.name)
         .put("event_count", eventCount)
-        .also { json -> exportedWavUri?.let(::safeWavUri)?.let { json.put("exported_wav_uri", it) } }
+        .also { json ->
+            durationMs?.let { json.put("duration_ms", it) }
+            exportedWavUri?.let(::safeWavUri)?.let { json.put("exported_wav_uri", it) }
+        }
 
     private fun safeWavUri(uri: String): String? =
         uri.takeIf { it.length <= 96 && mediaAudioItem.matches(it) }

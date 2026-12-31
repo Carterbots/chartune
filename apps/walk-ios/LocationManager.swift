@@ -30,7 +30,8 @@ final class LocationManager: NSObject, ObservableObject {
 
     private let manager = CLLocationManager()
     private var isTracking = false
-    private var lastEmission: Date = .distantPast
+    private var lastEmission = -Double.infinity
+    private var latestFixTimestamp: Date?
     private var pendingSample: LocationSample?
     private var throttleTimer: Timer?
     private let throttleInterval: TimeInterval = 0.25
@@ -40,7 +41,8 @@ final class LocationManager: NSObject, ObservableObject {
         super.init()
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBest
-        manager.distanceFilter = 1 // meters
+        // Request new measurements even when a walker is standing still.
+        manager.distanceFilter = kCLDistanceFilterNone
         manager.activityType = .fitness
         manager.pausesLocationUpdatesAutomatically = false
         manager.allowsBackgroundLocationUpdates = true
@@ -72,7 +74,8 @@ final class LocationManager: NSObject, ObservableObject {
     func start() {
         guard !isTracking else { return }
         isTracking = true
-        lastEmission = .distantPast
+        lastEmission = -Double.infinity
+        latestFixTimestamp = nil
         requestAuthorization()
         manager.startUpdatingLocation()
         manager.startUpdatingHeading()
@@ -101,8 +104,8 @@ final class LocationManager: NSObject, ObservableObject {
 
     private func emitPendingIfDue() {
         guard let sample = pendingSample else { return }
-        let now = Date()
-        guard now.timeIntervalSince(lastEmission) >= throttleInterval
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - lastEmission >= throttleInterval
         else { return }
         pendingSample = nil
         lastEmission = now
@@ -126,6 +129,10 @@ extension LocationManager: CLLocationManagerDelegate {
               location.horizontalAccuracy >= 0,
               location.horizontalAccuracy <= 65
         else { return }
+        let age = Date().timeIntervalSince(location.timestamp)
+        guard age >= -1, age <= 15 else { return }
+        if let latestFixTimestamp, location.timestamp == latestFixTimestamp { return }
+        latestFixTimestamp = location.timestamp
         let heading: Double
         if location.course >= 0 {
             heading = location.course
@@ -139,7 +146,8 @@ extension LocationManager: CLLocationManagerDelegate {
                                       lng: location.coordinate.longitude),
             timestampUtcMs: Int64(
                 location.timestamp.timeIntervalSince1970 * 1000),
-            speedMps: Float(max(location.speed, 0)),
+            // Core Location reports a negative value when speed is unavailable.
+            speedMps: location.speed.isFinite && location.speed >= 0 ? Float(location.speed) : -1,
             headingDeg: Float(heading),
             horizontalAccuracyM: location.horizontalAccuracy)
         emitPendingIfDue()

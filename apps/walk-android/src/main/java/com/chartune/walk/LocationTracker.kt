@@ -8,6 +8,7 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 
 /**
@@ -23,15 +24,14 @@ import androidx.core.content.ContextCompat
 class LocationTracker(
     context: Context,
     private val minIntervalMs: Long = 500L,
-    private val minDistanceM: Float = 1f,
 ) {
     private val appContext = context.applicationContext
     private val locationManager =
         appContext.getSystemService(Context.LOCATION_SERVICE) as LocationManager
 
     private var listener: LocationListener? = null
-    private var lastEmittedUtcMs: Long = 0L
-    private var lastFix: LocationFix? = null
+    private var lastEmittedElapsedMs: Long? = null
+    private var lastGpsElapsedMs: Long? = null
 
     fun hasPermission(): Boolean =
         ContextCompat.checkSelfPermission(
@@ -58,7 +58,7 @@ class LocationTracker(
         stop()
         val locationListener = object : LocationListener {
             override fun onLocationChanged(location: Location) {
-                emit(location, onFix)
+                if (listener === this) emit(location, onFix)
             }
 
             @Deprecated("Required override on older API levels")
@@ -83,7 +83,7 @@ class LocationTracker(
                 locationManager.requestLocationUpdates(
                     LocationManager.GPS_PROVIDER,
                     minIntervalMs,
-                    minDistanceM,
+                    0f, // Request fresh fixes even when stationary.
                     locationListener,
                     Looper.getMainLooper(),
                 )
@@ -92,7 +92,7 @@ class LocationTracker(
                 locationManager.requestLocationUpdates(
                     LocationManager.NETWORK_PROVIDER,
                     minIntervalMs,
-                    minDistanceM,
+                    0f,
                     locationListener,
                     Looper.getMainLooper(),
                 )
@@ -103,7 +103,7 @@ class LocationTracker(
                     runCatching { locationManager.getLastKnownLocation(provider) }
                         .getOrNull()
                 }
-                .maxByOrNull { it.time }
+                .maxByOrNull { it.elapsedRealtimeNanos }
                 ?.let { emit(it, onFix, force = true) }
         } catch (e: SecurityException) {
             stop()
@@ -115,32 +115,41 @@ class LocationTracker(
     fun stop() {
         listener?.let { locationManager.removeUpdates(it) }
         listener = null
+        lastEmittedElapsedMs = null
+        lastGpsElapsedMs = null
     }
 
     private fun emit(location: Location, onFix: (LocationFix) -> Unit, force: Boolean = false) {
+        val sampledAtMs = location.elapsedRealtimeNanos / 1_000_000L
+        if (!force) {
+            if (SystemClock.elapsedRealtime() - sampledAtMs !in 0L..MAX_FIX_AGE_MS) return
+            if (location.provider == LocationManager.GPS_PROVIDER) {
+                if (sampledAtMs > (lastGpsElapsedMs ?: -1L)) lastGpsElapsedMs = sampledAtMs
+            } else if (lastGpsElapsedMs?.let { sampledAtMs - it < GPS_PRIORITY_MS } == true) {
+                // Do not interleave coarse fixes with a healthy GPS stream.
+                return
+            }
+            val previous = lastEmittedElapsedMs
+            if (previous != null && sampledAtMs - previous < minIntervalMs) return
+            lastEmittedElapsedMs = sampledAtMs
+        }
         val timestampUtcMs = if (location.time > 0) location.time else System.currentTimeMillis()
-        if (!force && timestampUtcMs - lastEmittedUtcMs < minIntervalMs) return
         val fix = LocationFix(
             point = GeoPoint(latWgs84 = location.latitude, lngWgs84 = location.longitude),
             timestampUtcMs = timestampUtcMs,
-            speedMps = if (location.hasSpeed()) location.speed else derivedSpeedMps(location),
+            // A cached fix or an unavailable speed is not evidence of a stop.
+            speedMps = if (!force && location.hasSpeed() && location.speed.isFinite() &&
+                location.speed >= 0f && location.hasAccuracy() && location.accuracy in 0f..65f
+            ) location.speed else -1f,
             headingDeg = if (location.hasBearing()) location.bearing else 0f,
             accuracyM = if (location.hasAccuracy()) location.accuracy else Float.MAX_VALUE,
-            elapsedRealtimeMs = if (force) null else location.elapsedRealtimeNanos / 1_000_000L,
+            elapsedRealtimeMs = if (force) null else sampledAtMs,
         )
-        lastEmittedUtcMs = timestampUtcMs
-        lastFix = fix
         onFix(fix)
     }
 
-    private fun derivedSpeedMps(location: Location): Float {
-        val previous = lastFix ?: return 0f
-        val elapsedMs = location.time - previous.timestampUtcMs
-        if (elapsedMs <= 0) return 0f
-        val distanceM = GeoMath.haversineMeters(
-            previous.point,
-            GeoPoint(location.latitude, location.longitude),
-        )
-        return (distanceM * 1000.0 / elapsedMs).toFloat()
+    companion object {
+        internal const val MAX_FIX_AGE_MS = 15_000L
+        private const val GPS_PRIORITY_MS = 3_000L
     }
 }
