@@ -183,8 +183,53 @@ void checkSimulatedRouteSpan() {
     fix.lat_wgs84 = 0.001;
     ctune_update_environment(engine, &fix);  // Leave both corridors.
     fix.lat_wgs84 = 0;
-    ctune_update_environment(engine, &fix);  // Ordinary matching uses the first tie.
-    CHECK(render() == "direct");
+    ctune_update_environment(engine, &fix);  // Ambiguous ordinary fix: no guessed branch.
+    CHECK(render() == "start");
+    ctune_destroy(engine);
+}
+
+void checkAmbiguousGpsRoute() {
+    // Both edges approach the same junction from different directions.
+    // No course at the junction: require a plausible approach to choose one.
+    constexpr const char* score = R"({
+      "meta":{"bpm":120,"time_signature":[1,4]},
+      "route_graph":{"nodes":[{"id":"west","lat":0,"lng":-0.001},
+        {"id":"south","lat":-0.001,"lng":0},{"id":"join","lat":0,"lng":0}],
+        "edges":[{"from":"west","to":"join","distance_m":100},
+                 {"from":"south","to":"join","distance_m":100}]},
+      "music_graph":{"initial_segment":"start","segments":{"start":{},"found":{}},
+        "transitions":[{"from":"start","to":"found","quantize":"immediate"}]},
+      "triggers":[{"id":"west","type":"route_progress",
+        "conditions":{"edge":{"from":"west","to":"join"},"progress_m":[99,101]},
+        "actions":[{"cmd":"goto_segment","segment":"found"}]}]})";
+    auto* engine = ctune_create(48000, 1);
+    CHECK(engine != nullptr);
+    if (!engine) return;
+    CHECK(ctune_load_scene_json(engine, score, "") == CTUNE_OK);
+    ctune_env_state_t fix{};
+    fix.timestamp_utc_ms = 1710000000000LL;
+    fix.speed_mps = 1.2f;
+    fix.heading_deg = -1.0f;
+    auto step = [&](double lng, int64_t delta_ms) {
+        fix.lng_wgs84 = lng;
+        fix.timestamp_utc_ms += delta_ms;
+        ctune_update_environment(engine, &fix);
+        float sample = 0;
+        ctune_render(engine, &sample, 1);
+        ctune_playback_state_t playback{};
+        ctune_get_playback_state(engine, &playback);
+        return std::string(playback.segment_id);
+    };
+    CHECK(step(0, 1000) == "start"); // No basis for preferring the first edge.
+    CHECK(step(-0.00008, 1000) == "start");
+    CHECK(step(0, 15001) == "start"); // Stale approach cannot resolve the tie.
+    CHECK(step(-0.00080, 1000) == "start");
+    CHECK(step(0, 1000) == "start"); // Nor can a jump of nearly 90 metres.
+    CHECK(step(-0.00008, 1000) == "start");
+    CHECK(step(0, 6000) == "found");
+    CHECK(ctune_reset_playback(engine) == CTUNE_OK);
+    fix.heading_deg = 90.0f;
+    CHECK(step(0, 1000) == "found"); // A clear course also resolves the fork.
     ctune_destroy(engine);
 }
 
@@ -258,6 +303,7 @@ void run_scene_tests() {
     checkStationaryZoneTrigger();
     checkRouteProgressCrossing();
     checkSimulatedRouteSpan();
+    checkAmbiguousGpsRoute();
     checkRouteAndOutro();
     const std::string json = R"({
       "schema_version": "1.0.0",

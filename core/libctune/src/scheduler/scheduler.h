@@ -124,6 +124,9 @@ private:
         double lat, lng;
         double east_m, north_m, lng_scale, length_m;
         double start_m, distance_scale;
+        // Projection scratch, owned by the render thread. Populated only
+        // for candidates in the corridor of the current fix.
+        double score = 0.0, along_m = 0.0;
     };
     struct EnvMessage {
         ctune_env_state_t state;
@@ -187,6 +190,8 @@ private:
     std::vector<RouteSpan> route_spans_;
     const SceneEdge* matched_edge_ = nullptr;
     double route_progress_m_ = 0.0;
+    double physical_progress_m_ = 0.0;
+    bool route_ambiguous_ = false;
     // Only valid while evaluating the newest fix, never for peer-only updates.
     double previous_progress_m_ = 0.0;
     bool can_interpolate_progress_ = false;

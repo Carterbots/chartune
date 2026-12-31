@@ -147,6 +147,7 @@ void Scheduler::pausePlayback() {
     has_peer_ = false;
     has_env_ = false;
     matched_edge_ = nullptr;
+    route_ambiguous_ = false;
     can_interpolate_progress_ = false;
     route_direction_ = 0;
     // Keep visit latches so a resume inside the same zone cannot fire
@@ -178,7 +179,8 @@ int32_t Scheduler::resetPlayback() {
     nearest_node_ = nullptr;
     matched_edge_ = nullptr;
     can_interpolate_progress_ = false;
-    route_progress_m_ = direction_anchor_m_ = 0.0;
+    route_ambiguous_ = false;
+    route_progress_m_ = physical_progress_m_ = direction_anchor_m_ = 0.0;
     route_direction_ = 0;
     has_env_ = false;
     has_peer_ = false;
@@ -478,13 +480,25 @@ void Scheduler::matchRoute(const EnvMessage& message) {
     double best_score = std::numeric_limits<double>::infinity();
     double best_progress = 0.0;
     int heading_direction = 0;
-    double best_distance_scale = 1.0;
+    double best_along_m = 0.0;
+    route_ambiguous_ = false;
+    // Give continuity weight only to a physically plausible pair of fixes.
+    // Weather refreshes can resubmit the same measurement at the same time.
+    const bool valid = validPoint({state.lat_wgs84, state.lng_wgs84});
+    const int64_t elapsed_ms = has_env_ && env_.timestamp_utc_ms > 0 &&
+        state.timestamp_utc_ms >= env_.timestamp_utc_ms
+        ? state.timestamp_utc_ms - env_.timestamp_utc_ms : -1;
+    const double limit_m = 10.0 + 6.0 * (elapsed_ms / 1000.0);
+    const bool continuous = valid && matched_edge_ && elapsed_ms >= 0 && elapsed_ms <= 15000 &&
+        geo::haversineMeters(env_.lat_wgs84, env_.lng_wgs84,
+                             state.lat_wgs84, state.lng_wgs84) <= limit_m;
     const bool heading_valid = state.speed_mps > 0.5f &&
                                state.heading_deg >= 0.0f && state.heading_deg <= 360.0f;
     const double course = heading_valid ? state.heading_deg * kPi / 180.0 : 0.0;
     const double heading_east = std::sin(course), heading_north = std::cos(course);
-    if (validPoint({state.lat_wgs84, state.lng_wgs84})) {
-        for (const auto& span : route_spans_) {
+    if (valid) {
+        for (auto& span : route_spans_) {
+            span.score = std::numeric_limits<double>::infinity();
             // A simulated walker knows its exact leg, even on coincident
             // forks and self-crossing polylines. Still check the corridor.
             if (message.simulation &&
@@ -499,42 +513,54 @@ void Scheduler::matchRoute(const EnvMessage& message) {
             const double alignment = heading_valid
                 ? (heading_east * span.east_m + heading_north * span.north_m) / span.length_m
                 : 0.0;
-            const bool same = &edge == matched_edge_;
+            span.along_m = span.start_m + t * span.length_m;
+            const bool same = continuous && &edge == matched_edge_ &&
+                std::abs(span.along_m - physical_progress_m_) <= limit_m;
             if (distance > (same ? 38.0 : 30.0)) continue;
-            // Prefer continuity, then course alignment. The small signed
-            // term breaks ties between coincident, oppositely directed edges.
-            const double score = distance - (same ? 5.0 : 0.0) -
-                                 6.0 * std::abs(alignment) - alignment;
-            if (score >= best_score) continue;
+            // The small signed term favors the matching course on opposite edges.
+            span.score = distance - (same ? 5.0 : 0.0) - 6.0 * std::abs(alignment) - alignment;
+            if (span.score >= best_score) continue;
             best = &edge;
-            best_score = score;
-            best_progress = (span.start_m + t * span.length_m) * span.distance_scale;
-            best_distance_scale = span.distance_scale;
+            best_score = span.score;
+            best_progress = span.along_m * span.distance_scale;
+            best_along_m = span.along_m;
             heading_direction = alignment > 0.5 ? 1 : alignment < -0.5 ? -1 : 0;
         }
     }
-    if (!best || best != matched_edge_) {
-        direction_anchor_m_ = best_progress;
+    if (best && !message.simulation) {
+        // Nearby spans around a bend can describe the same progress. A
+        // competing branch or distant pass on a folded edge cannot. Wait
+        // for a clearer fix instead of breaking those ties by JSON order.
+        constexpr double kAmbiguityMarginM = 1.5;
+        constexpr double kSameVisitM = 12.0;
+        for (const auto& span : route_spans_) {
+            if (span.score > best_score + kAmbiguityMarginM) continue;
+            if (&scene_.edges[span.edge_index] != best ||
+                std::abs(span.along_m - best_along_m) > kSameVisitM) {
+                route_ambiguous_ = true;
+                best = nullptr;
+                best_along_m = 0.0;
+                best_progress = 0.0;
+                heading_direction = 0;
+                break;
+            }
+        }
+    }
+    previous_progress_m_ = route_progress_m_;
+    const bool same_visit = continuous && best == matched_edge_ &&
+        std::abs(best_along_m - physical_progress_m_) <= limit_m;
+    can_interpolate_progress_ = same_visit && elapsed_ms > 0;
+    if (!same_visit) {
+        direction_anchor_m_ = best_along_m;
         route_direction_ = heading_direction;
-    } else if (std::abs(best_progress - direction_anchor_m_) >= 5.0) {
-        route_direction_ = best_progress > direction_anchor_m_ ? 1 : -1;
-        direction_anchor_m_ = best_progress;
+    } else if (std::abs(best_along_m - direction_anchor_m_) >= 5.0) {
+        route_direction_ = best_along_m > direction_anchor_m_ ? 1 : -1;
+        direction_anchor_m_ = best_along_m;
     } else if (heading_direction != 0) {
         route_direction_ = heading_direction;
     }
-    // Infer a missed interval only on a continuous edge. Compare physical
-    // distance (not the author's scaled progress) to reject GPS jumps.
-    previous_progress_m_ = route_progress_m_;
-    if (best && best == matched_edge_ && has_env_ && env_.timestamp_utc_ms > 0 &&
-        state.timestamp_utc_ms > env_.timestamp_utc_ms && best_distance_scale > 0.0) {
-        const auto delta_ms = state.timestamp_utc_ms - env_.timestamp_utc_ms;
-        const double limit_m = 10.0 + 6.0 * (delta_ms / 1000.0);
-        can_interpolate_progress_ = delta_ms <= 15000 &&
-            std::abs(best_progress - previous_progress_m_) / best_distance_scale <= limit_m &&
-            geo::haversineMeters(env_.lat_wgs84, env_.lng_wgs84,
-                                 state.lat_wgs84, state.lng_wgs84) <= limit_m;
-    }
     matched_edge_ = best;
+    physical_progress_m_ = best_along_m;
     route_progress_m_ = best_progress;
 }
 
@@ -651,6 +677,12 @@ void Scheduler::evaluateTriggers(bool evaluate_peer) {
             return now - state.stationary_since_ms >= trigger.stationary_ms;
         };
         if (trigger.type == "route_progress" && trigger.has_progress_range) {
+            if (route_ambiguous_) {
+                // Uncertainty interrupts a dwell, but is not proof that the
+                // walker left a progress interval that already fired.
+                state.stationary_since_ms = 0;
+                continue;
+            }
             const double margin = std::max(0.0, trigger.hysteresis_m);
             if (state.edge != matched_edge_) state.fired = false;
             const bool ready = dwellReady(allowed, matched_edge_);

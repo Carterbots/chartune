@@ -66,7 +66,7 @@ typedef struct {
     float temperature_c;
     float wind_speed_mps;
     float speed_mps;   /* ground speed, for idle-variation detection */
-    float heading_deg; /* course over ground, 0 = north, clockwise */
+    float heading_deg; /* course over ground, 0 = north, clockwise; -1 if unknown */
 } ctune_env_state_t;
 
 typedef struct {
