@@ -6,17 +6,17 @@
 
 namespace ctune {
 
-/* A decoded audio stem held in memory. Decoding happens at scene-load
- * time on the main thread; read() runs on the audio thread and must
- * not allocate, lock or perform I/O. Stems loop seamlessly: the score
- * guarantees integer-bar loop bodies. */
+/* Immutable decoded PCM shared by segment, tail and bridge playheads.
+ * Decoding is done during load; mixing never allocates or does I/O. */
 class StemSource {
 public:
     virtual ~StemSource() = default;
-    /* Add frames * channels interleaved samples into dst (not assign),
-     * scaled by gain. Advances the playhead, wrapping at the loop end. */
-    virtual void mixInto(float* dst, uint32_t frames, float gain) = 0;
-    virtual void restart() = 0;
+    virtual uint64_t frameCount() const = 0;
+    /* Add samples into dst, advancing the caller's playhead. At end_frame
+     * wrap to loop_start only if loop_start < end_frame, otherwise stop. */
+    virtual void mixInto(float* dst, uint32_t frames, float gain,
+                         uint64_t& position, uint64_t end_frame,
+                         uint64_t loop_start, float gain_step = 0.0f) const = 0;
 };
 
 /* Implemented by the audio layer (miniaudio decoder for .ogg/.wav).

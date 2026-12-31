@@ -1,0 +1,75 @@
+name: ChartuneWalk
+options:
+  minimumXcodeGenVersion: "2.42.0"
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  developmentLanguage: zh-Hans
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    CLANG_CXX_LANGUAGE_STANDARD: c++20
+    CLANG_CXX_LIBRARY: libc++
+    INFOPLIST_FILE: Info.plist
+    GENERATE_INFOPLIST_FILE: YES
+    INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+    CODE_SIGN_STYLE: Automatic
+    TARGETED_DEVICE_FAMILY: "1,2"
+
+targets:
+  ChartuneWalk:
+    type: application
+    platform: iOS
+    sources:
+      - ChartuneWalkApp.swift
+      - ContentView.swift
+      - EchoClient.swift
+      - EchoController.swift
+      - EchoModels.swift
+      - EchoPlayer.swift
+      - EchoRecorder.swift
+      - EchoViews.swift
+      - EngineBridge.swift
+      - LocationManager.swift
+      - MapAdapter.swift
+      - Models.swift
+      - SceneClient.swift
+      - SyncClient.swift
+      - UGCModels.swift
+      - UGCViewModel.swift
+      - UGCViews.swift
+      - WalkAppearance.swift
+      - WalkViewModel.swift
+      - WeatherClient.swift
+      - path: Assets.xcassets
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.chartune.walk
+        PRODUCT_NAME: ChartuneWalk
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_OBJC_BRIDGING_HEADER: $(SRCROOT)/ChartuneWalk-Bridging-Header.h
+        HEADER_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/../../core/libctune/include"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lc++"
+    dependencies:
+      - framework: Frameworks/libctune.xcframework
+        embed: false
+      - sdk: CoreAudio.framework
+      - sdk: AudioToolbox.framework
+      - sdk: CoreFoundation.framework
+
+schemes:
+  ChartuneWalk:
+    build:
+      targets:
+        ChartuneWalk: all
+    run:
+      config: Debug
+    archive:
+      config: Release

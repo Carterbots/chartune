@@ -10,7 +10,7 @@ chartune 是空间音乐创作与播放工具。Studio 编辑和检查空间乐�
 | --- | --- | --- |
 | Studio | Qt 6/QML 桌面创作原型；[`src/main.cpp`](apps/studio-desktop/src/main.cpp) 是启动入口，`qml/Main.qml` 为主界面。 | [Studio README](apps/studio-desktop/README.md) |
 | Walk Android | Kotlin/Compose 客户端；[`MainActivity.kt`](apps/walk-android/src/main/java/com/chartune/walk/MainActivity.kt) 是入口，`src/main/cpp/jni_bridge.c` 桥接 libctune。 | [Android README](apps/walk-android/README.md) |
-| Walk iOS | SwiftUI 客户端；[`ChartuneWalkApp.swift`](apps/walk-ios/ChartuneWalkApp.swift) 是入口，EngineBridge 通过纯 C API 接入引擎。没有已提交 Xcode 工程。 | [iOS README](apps/walk-ios/README.md) |
+| Walk iOS | SwiftUI 客户端；[`ChartuneWalkApp.swift`](apps/walk-ios/ChartuneWalkApp.swift) 是入口，EngineBridge 通过纯 C API 接入引擎。提供 [`project.yml`](apps/walk-ios/project.yml) 以生成 Xcode 工程；引擎 XCFramework 需在本地准备。 | [iOS README](apps/walk-ios/README.md) |
 | libctune | C++20 空间音频核心，公开接口为 [`ctune_api.h`](core/libctune/include/ctune_api.h)。 | [libctune README](core/libctune/README.md) |
 | Server | Go HTTP API 与独立 WebSocket Sync 服务；入口位于 `cmd/api/` 和 `cmd/sync/`。 | [Server README](server/README.md) |
 
@@ -22,6 +22,7 @@ chartune 是空间音乐创作与播放工具。Studio 编辑和检查空间乐�
 - [产品愿景、市场与路线图](docs/product.md)
 - [产品架构与体验设计](docs/architecture.md)
 - [空间乐谱与 `.ctune` 兼容格式](docs/ctune-format.md)
+- [功能待办与已知缺口](TODO.md)
 - [手动构建与发布及本地验证命令](docs/build-and-release.md)
 - [Walk iOS 本地 Xcode 接入](apps/walk-ios/README.md)
 

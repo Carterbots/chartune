@@ -40,21 +40,94 @@ class SceneClient(
     suspend fun downloadedScenes(): List<SceneSummary> = withContext(Dispatchers.IO) {
         catalogueAccess.withLock {
             directory.listFiles().orEmpty().mapNotNull { file ->
-                if (file.extension != "json") return@mapNotNull null
-                readIndex(file)
+                val index = when {
+                    file.extension == "json" -> file
+                    file.name.endsWith(".local") -> File(file, "${file.nameWithoutExtension}.json")
+                    else -> return@mapNotNull null
+                }
+                readIndex(index)
                     ?.takeIf { Files.isRegularFile(archive(it).toPath(), NOFOLLOW_LINKS) }
                     ?.copy(downloaded = true)
             }
         }
     }
 
+    /** Validate an imported archive with the same native loader as downloads, then publish it to the private cache. */
+    suspend fun importLocal(packageFile: File, work: File, engine: NativeEngine): SceneSummary =
+        withContext(Dispatchers.IO) {
+            val extracted = File(work, "extracted")
+            val result = engine.loadPackage(packageFile.absolutePath, extracted.absolutePath)
+            currentCoroutineContext().ensureActive()
+            check(result == NativeEngine.CTUNE_OK) {
+                when (result) {
+                    NativeEngine.CTUNE_ERR_CHECKSUM_MISMATCH -> "离线包校验失败"
+                    NativeEngine.CTUNE_ERR_UNSUPPORTED_PACKAGE -> "暂不支持此离线包格式"
+                    NativeEngine.CTUNE_ERR_ASSET_NOT_FOUND -> "分轨音频无法解码"
+                    NativeEngine.CTUNE_ERR_IO -> "离线包读写失败，请检查可用空间"
+                    else -> "离线包无效（$result）"
+                }
+            }
+            val manifest = JSONObject(File(extracted, "manifest.json").readText())
+            val score = JSONObject(File(extracted, "score.json").readText())
+            val meta = score.optJSONObject("meta") ?: JSONObject()
+            // Use a fresh client-side identity. The package id is creator metadata,
+            // not a server key, and must not collide with an online scene or a
+            // previous import of the same archive.
+            require(manifest.optString("id").isNotBlank()) { "manifest 缺少作品 id" }
+            val id = UUID.randomUUID().toString()
+            val title = manifest.optString("title").ifBlank {
+                meta.optString("title").ifBlank { "未命名作品" }
+            }
+            val nodes = score.optJSONObject("route_graph")?.optJSONArray("nodes") ?: JSONArray()
+            val nodeIds = HashSet<String>()
+            val route = List(nodes.length()) { index ->
+                val node = nodes.getJSONObject(index)
+                val nodeId = node.optString("id")
+                val lat = node.getDouble("lat")
+                val lng = node.getDouble("lng")
+                val radius = node.optDouble("radius_m", 25.0)
+                require(nodeId.isNotBlank() && nodeIds.add(nodeId)) { "路线节点 id 无效或重复" }
+                require(lat.isFinite() && lat in -90.0..90.0 &&
+                    lng.isFinite() && lng in -180.0..180.0 &&
+                    radius.isFinite() && radius > 0.0) { "路线节点坐标或触发半径无效" }
+                GeoPoint(lat, lng)
+            }
+            require(route.isNotEmpty()) { "乐谱没有可用路线节点" }
+            val local = SceneSummary(
+                id = id, title = title,
+                artist = manifest.optString("author").ifBlank { "本地作品" },
+                lengthM = manifest.optDouble("total_distance_m", meta.optDouble("total_distance_m", 0.0))
+                    .takeIf { it.isFinite() && it >= 0 } ?: 0.0,
+                playersMin = 1,
+                playersMax = 1,
+                weatherTag = meta.optString("weather_tag"), mood = meta.optString("mood"),
+                accessible = meta.optBoolean("accessible"), startPoint = route.first(), routePoints = route,
+                packageObjectKey = "local:$id", updatedAtMs = manifest.optLong("created_at_ms", 0L), downloaded = true,
+            )
+            currentCoroutineContext().ensureActive()
+            val destination = File(directory.canonicalFile, "$id.local")
+            val staged = File(work, "publish")
+            Files.createDirectory(staged.toPath())
+            File(staged, "$id.json").writeText(catalogueEntry(local, manifest, score).toString())
+            Files.move(packageFile.toPath(), File(staged, "package.ctune").toPath())
+            catalogueAccess.withLock {
+                Files.createDirectories(directory.toPath())
+                currentCoroutineContext().ensureActive()
+                // A single rename publishes the archive and its index together.
+                Files.move(staged.toPath(), destination.toPath(), ATOMIC_MOVE)
+            }
+            local
+        }
+
     /** The caller owns a stopped, private engine until preparation completes.
      * libctune holds the decoded samples in memory, so only the archive needs
      * to survive the walk. Never publish partial or undecodable downloads. */
-    suspend fun prepare(scene: SceneSummary, engine: NativeEngine): SceneSummary =
+    internal suspend fun prepare(scene: SceneSummary, engine: NativeEngine): PreparedScene =
         withContext(Dispatchers.IO) {
             val id = UUID.fromString(scene.id).toString()
-            val index = File(directory.canonicalFile, "$id.json")
+            val localIndex = File(directory.canonicalFile, "$id.local/$id.json")
+            val index = if (scene.isLocalImport && localIndex.isFile) localIndex
+                        else File(directory.canonicalFile, "$id.json")
             val preparation = synchronized(preparations) {
                 preparations.getOrPut(index) { ScenePreparation() }.also { it.users++ }
             }
@@ -71,10 +144,14 @@ class SceneClient(
         requested: SceneSummary,
         engine: NativeEngine,
         index: File,
-    ): SceneSummary {
+    ): PreparedScene {
         currentCoroutineContext().ensureActive()
         Files.createDirectories(directory.toPath())
-        val oldScene = readIndex(index)
+        val indexed = readIndex(index)
+        val oldScene = indexed?.takeIf { it.isLocalImport == requested.isLocalImport }
+        if (requested.isLocalImport && oldScene == null) {
+            throw IOException("本地离线包已丢失，请重新导入")
+        }
         // A queued request may predate a revision that another request just saved.
         val scene = oldScene?.takeIf {
             it.updatedAtMs > requested.updatedAtMs ||
@@ -92,16 +169,34 @@ class SceneClient(
                 currentCoroutineContext().ensureActive()
                 val result = engine.loadPackage(cached.absolutePath, offline.absolutePath)
                 currentCoroutineContext().ensureActive()
-                if (result == NativeEngine.CTUNE_OK) return oldScene.copy(downloaded = true)
+                if (result == NativeEngine.CTUNE_OK) {
+                    // Cache indexes may only have preview nodes. Use the score just
+                    // extracted by libctune, without migrating or rewriting the index.
+                    val arrivalRoute = try {
+                        ArrivalRoute.fromScore(JSONObject(File(offline, "score.json").readText()))
+                    } catch (_: IOException) {
+                        null
+                    } catch (_: JSONException) {
+                        null
+                    }
+                    return PreparedScene(oldScene.copy(downloaded = true), arrivalRoute)
+                }
                 if (result == NativeEngine.CTUNE_ERR_IO) {
                     throw IOException("离线包读取失败，请检查可用空间")
                 }
                 offline.deleteRecursively()
             }
 
+            if (requested.isLocalImport) {
+                throw IOException("本地离线包已损坏，请重新导入")
+            }
             val incoming = File(work, "download.ctune")
-            val summary = downloadAndLoad(scene, engine, incoming, File(work, "extracted"))
-            val prepared = parseScene(summary).copy(downloaded = true)
+            val extracted = File(work, "extracted")
+            downloadAndLoad(scene, engine, incoming, extracted)
+            val score = JSONObject(File(extracted, "score.json").readText())
+            val manifest = JSONObject(File(extracted, "manifest.json").readText())
+            val summary = catalogueEntry(scene, manifest, score)
+            val prepared = PreparedScene(parseScene(summary).copy(downloaded = true), ArrivalRoute.fromScore(score))
             val incomingIndex = File(work, "scene.json").apply { writeText(summary.toString()) }
             catalogueAccess.withLock<Unit> {
                 // Once publication starts, finish both moves or roll back without suspending.
@@ -126,7 +221,7 @@ class SceneClient(
         engine: NativeEngine,
         incoming: File,
         extracted: File,
-    ): JSONObject {
+    ) {
         currentCoroutineContext().ensureActive()
         val key = BackendHttp.encodeQueryValue(scene.packageObjectKey)
         val response = JSONObject(BackendHttp.get("$apiBaseUrl/api/v1/storage/download-url?object_key=$key"))
@@ -149,9 +244,6 @@ class SceneClient(
                 else -> "离线包无效（$result）"
             }
         }
-        val score = JSONObject(File(extracted, "score.json").readText())
-        val manifest = JSONObject(File(extracted, "manifest.json").readText())
-        return catalogueEntry(scene, manifest, score)
     }
 
     private fun readIndex(file: File): SceneSummary? {
@@ -172,6 +264,11 @@ class SceneClient(
 
     private fun archive(scene: SceneSummary): File {
         val id = UUID.fromString(scene.id)
+        if (scene.isLocalImport) {
+            val entry = File(directory, "$id.local")
+            return if (entry.isDirectory) File(entry, "package.ctune")
+                   else File(directory, "$id-local.ctune")
+        }
         val revision = UUID.nameUUIDFromBytes(scene.packageObjectKey.toByteArray())
         return File(directory, "$id-${scene.updatedAtMs}-$revision.ctune")
     }
@@ -210,17 +307,22 @@ class SceneClient(
     private fun catalogueEntry(scene: SceneSummary, manifest: JSONObject, score: JSONObject): JSONObject {
         val meta = score.optJSONObject("meta")
         val players = meta?.optJSONObject("players")
+        val playersMin = if (scene.isLocalImport) 1
+            else players?.optInt("min", scene.playersMin) ?: scene.playersMin
+        val playersMax = if (scene.isLocalImport) 1
+            else players?.optInt("max", scene.playersMax) ?: scene.playersMax
         return JSONObject()
             .put("id", scene.id)
             .put("title", scene.title)
             .put("creator_id", manifest.optString("author").ifBlank { scene.artist })
-            .put("total_distance_m", meta?.optDouble("total_distance_m", scene.lengthM) ?: scene.lengthM)
+            .put("total_distance_m", if (scene.isLocalImport) scene.lengthM
+                else meta?.optDouble("total_distance_m", scene.lengthM) ?: scene.lengthM)
             .put("lat", scene.startPoint.latWgs84)
             .put("lng", scene.startPoint.lngWgs84)
             .put("package_object_key", scene.packageObjectKey)
             .put("updated_at_ms", scene.updatedAtMs)
-            .put("players_min", players?.optInt("min", scene.playersMin) ?: scene.playersMin)
-            .put("players_max", players?.optInt("max", scene.playersMax) ?: scene.playersMax)
+            .put("players_min", playersMin)
+            .put("players_max", playersMax)
             .put("weather_tag", meta?.optString("weather_tag", scene.weatherTag) ?: scene.weatherTag)
             .put("mood", meta?.optString("mood", scene.mood) ?: scene.mood)
             .put("accessible", meta?.optBoolean("accessible", scene.accessible) ?: scene.accessible)
@@ -259,6 +361,8 @@ class SceneClient(
             updatedAtMs = item.getLong("updated_at_ms"),
         )
     }
+
+    internal data class PreparedScene(val summary: SceneSummary, val arrivalRoute: ArrivalRoute?)
 
     private class ScenePreparation {
         val lock = Mutex()

@@ -37,7 +37,8 @@ qt_add_qml_module(chartune-studio
     QML_FILES qml/Main.qml
 )
 
-target_include_directories(chartune-studio PRIVATE src)
+# The editor uses libctune's order-preserving JSON parser for legacy scores.
+target_include_directories(chartune-studio PRIVATE src ../../core/libctune/src)
 target_link_libraries(chartune-studio PRIVATE
     Qt6::Quick
     Qt6::QuickControls2

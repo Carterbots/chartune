@@ -1,3 +1,4 @@
+import Combine
 import CoreLocation
 import Foundation
 
@@ -28,6 +29,7 @@ final class LocationManager: NSObject, ObservableObject {
     var onError: ((Error) -> Void)?
 
     private let manager = CLLocationManager()
+    private var isTracking = false
     private var lastEmission: Date = .distantPast
     private var pendingSample: LocationSample?
     private var throttleTimer: Timer?
@@ -68,6 +70,9 @@ final class LocationManager: NSObject, ObservableObject {
     }
 
     func start() {
+        guard !isTracking else { return }
+        isTracking = true
+        lastEmission = .distantPast
         requestAuthorization()
         manager.startUpdatingLocation()
         manager.startUpdatingHeading()
@@ -75,6 +80,7 @@ final class LocationManager: NSObject, ObservableObject {
     }
 
     func stop() {
+        isTracking = false
         manager.stopUpdatingLocation()
         manager.stopUpdatingHeading()
         throttleTimer?.invalidate()
@@ -108,7 +114,7 @@ final class LocationManager: NSObject, ObservableObject {
 extension LocationManager: CLLocationManagerDelegate {
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         authorizationStatus = manager.authorizationStatus
-        if isAuthorized {
+        if isTracking && isAuthorized {
             manager.startUpdatingLocation()
             manager.startUpdatingHeading()
         }
@@ -116,7 +122,7 @@ extension LocationManager: CLLocationManagerDelegate {
 
     func locationManager(_ manager: CLLocationManager,
                          didUpdateLocations locations: [CLLocation]) {
-        guard let location = locations.last,
+        guard isTracking, let location = locations.last,
               location.horizontalAccuracy >= 0,
               location.horizontalAccuracy <= 65
         else { return }

@@ -126,6 +126,7 @@ class LocationTracker(
             speedMps = if (location.hasSpeed()) location.speed else derivedSpeedMps(location),
             headingDeg = if (location.hasBearing()) location.bearing else 0f,
             accuracyM = if (location.hasAccuracy()) location.accuracy else Float.MAX_VALUE,
+            elapsedRealtimeMs = if (force) null else location.elapsedRealtimeNanos / 1_000_000L,
         )
         lastEmittedUtcMs = timestampUtcMs
         lastFix = fix

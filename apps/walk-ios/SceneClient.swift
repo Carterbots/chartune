@@ -8,6 +8,8 @@ actor SceneClient {
         case invalidResponse
         case httpStatus(Int)
         case missingPackage
+        case missingLocalPackage
+        case invalidLocalFile
         case invalidArchiveSize
         case invalidRoute
 
@@ -17,6 +19,8 @@ actor SceneClient {
             case .invalidResponse: return "作品服务返回的数据无效"
             case .httpStatus(let code): return "作品下载返回 HTTP \(code)"
             case .missingPackage: return "作品没有可下载的离线包"
+            case .missingLocalPackage: return "本地离线包已丢失，请从文件重新导入"
+            case .invalidLocalFile: return "请选择一个 .ctune 文件"
             case .invalidArchiveSize: return "离线包为空或超过 1 GiB"
             case .invalidRoute: return "离线包的路线信息无效"
             }
@@ -80,6 +84,11 @@ actor SceneClient {
         let author: String?
     }
 
+    private struct LocalMetadata: Decodable {
+        let title: String?
+        let mode: String?
+    }
+
     private struct Score: Decodable {
         struct Meta: Decodable {
             struct Players: Decodable {
@@ -123,6 +132,15 @@ actor SceneClient {
             }
 
             let nodes: [Node]?
+            // An unsupported topology is not a package load failure.
+            let edges: [WalkScene.RouteEdge]?
+            private enum CodingKeys: String, CodingKey { case nodes, edges }
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                nodes = try container.decodeIfPresent([Node].self, forKey: .nodes)
+                edges = try? container.decode([WalkScene.RouteEdge].self, forKey: .edges)
+            }
         }
 
         let meta: Meta?
@@ -158,32 +176,106 @@ actor SceneClient {
         let root = try offlineDirectory()
         return try fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
             .compactMap { file in
-                guard file.pathExtension == "json",
-                      let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
-                      let saved = readSavedScene(id: id, in: root) else { return nil }
+                guard file.pathExtension == "json" else { return nil }
+                let key = file.deletingPathExtension().lastPathComponent
+                let local = key.hasPrefix(WalkScene.localImportPrefix)
+                let rawId = local ? String(key.dropFirst(WalkScene.localImportPrefix.count)) : key
+                guard let id = UUID(uuidString: rawId),
+                      let saved = readSavedScene(id: id, in: root, local: local) else { return nil }
                 return saved.scene
             }
+    }
+
+    /// Keep a private copy; the selected URL is needed only during this import.
+    func importPackage(at source: URL) throws -> WalkScene {
+        guard source.isFileURL, source.pathExtension.lowercased() == "ctune"
+        else { throw CatalogueError.invalidLocalFile }
+        try Task.checkCancellation()
+        let root = try offlineDirectory()
+        let work = try makeWorkDirectory(in: root)
+        defer { try? fileManager.removeItem(at: work) }
+        let incoming = work.appendingPathComponent("import.ctune")
+        try Self.copySelectedFile(from: source, to: incoming)
+        try Self.checkArchiveFile(incoming)
+        try Task.checkCancellation()
+
+        let bridge = try EngineBridge()
+        let extracted = work.appendingPathComponent("extracted", isDirectory: true)
+        try bridge.loadPackage(at: incoming, extractingTo: extracted)
+        try Task.checkCancellation()
+        let metadata = try decoder.decode(LocalMetadata.self, from: Data(
+            contentsOf: extracted.appendingPathComponent("manifest.json")))
+        let title = metadata.title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Never use a package-supplied ID as a catalogue key or server scene ID.
+        let id = UUID()
+        let summary = WalkScene(
+            id: Self.sceneID(id, local: true),
+            title: title.flatMap { $0.isEmpty ? nil : $0 }
+                ?? source.deletingPathExtension().lastPathComponent,
+            subtitle: "本地导入", mode: metadata.mode.flatMap { SceneMode(rawValue: $0) } ?? .siteSpecific,
+            totalDistanceM: 0, minPlayers: 1, maxPlayers: 1, recommendedTime: "—",
+            nodes: [], scoreJSONString: "")
+        let scene = try enriched(summary, in: extracted)
+        try Task.checkCancellation()
+        try save(scene, id: id, from: incoming, in: root)
+        return scene
+    }
+
+    private static func copySelectedFile(from source: URL, to destination: URL) throws {
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        // Coordinate the read so a Files provider can materialize the document.
+        var coordinationError: NSError?
+        var copyError: Error?
+        NSFileCoordinator().coordinate(readingItemAt: source, options: [],
+                                       error: &coordinationError) { readable in
+            do {
+                try Self.checkArchiveFile(readable)
+                try Task.checkCancellation()
+                try FileManager.default.copyItem(at: readable, to: destination)
+            } catch {
+                copyError = error
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        if let copyError { throw copyError }
+    }
+
+    private static func checkArchiveFile(_ file: URL) throws {
+        let values = try file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard values.isRegularFile == true else { throw CatalogueError.invalidLocalFile }
+        let size = values.fileSize ?? 0
+        guard size > 0, size <= (1 << 30) else { throw CatalogueError.invalidArchiveSize }
     }
 
     /// A private, stopped bridge is handed over by the caller. Persist a
     /// revision only after libctune has verified and decoded it successfully.
     func prepare(_ scene: WalkScene, using bridge: EngineBridge) async throws -> WalkScene {
-        guard let revision = scene.packageRevision, let id = UUID(uuidString: scene.id)
-        else { throw CatalogueError.missingPackage }
         try Task.checkCancellation()
         let root = try offlineDirectory()
-        let work = root.appendingPathComponent("prepare-\(UUID().uuidString)", isDirectory: true)
-        try fileManager.createDirectory(at: work, withIntermediateDirectories: false)
+        let work = try makeWorkDirectory(in: root)
         defer { try? fileManager.removeItem(at: work) }
+        let extracted = work.appendingPathComponent("extracted", isDirectory: true)
 
+        if scene.isLocalImport {
+            let rawId = String(scene.id.dropFirst(WalkScene.localImportPrefix.count))
+            guard let id = UUID(uuidString: rawId),
+                  let saved = readSavedScene(id: id, in: root, local: true)
+            else { throw CatalogueError.missingLocalPackage }
+            try bridge.loadPackage(at: archiveURL(saved.archiveId, in: root), extractingTo: extracted)
+            try Task.checkCancellation()
+            return try enriched(saved.scene, in: extracted)
+        }
+
+        guard let revision = scene.packageRevision, let id = UUID(uuidString: scene.id)
+        else { throw CatalogueError.missingPackage }
         if let saved = readSavedScene(id: id, in: root),
            let savedRevision = saved.scene.packageRevision,
            savedRevision == revision || savedRevision.updatedAtMs > revision.updatedAtMs {
             do {
-                try bridge.loadPackage(at: archiveURL(saved.archiveId, in: root),
-                                       extractingTo: work.appendingPathComponent("offline", isDirectory: true))
+                try bridge.loadPackage(at: archiveURL(saved.archiveId, in: root), extractingTo: extracted)
                 try Task.checkCancellation()
-                return saved.scene
+                return try enriched(saved.scene, in: extracted)
             } catch EngineBridge.EngineError.invalidPackage {
                 // A damaged archive can be repaired from the CDN.
             } catch EngineBridge.EngineError.checksumMismatch {
@@ -210,7 +302,6 @@ actor SceneClient {
 
         let incoming = work.appendingPathComponent("download.ctune")
         try fileManager.moveItem(at: temporaryFile, to: incoming)
-        let extracted = work.appendingPathComponent("extracted", isDirectory: true)
         try bridge.loadPackage(at: incoming, extractingTo: extracted)
         let summary = try enriched(scene, in: extracted)
         try Task.checkCancellation()
@@ -261,31 +352,44 @@ actor SceneClient {
         return root
     }
 
-    private func indexURL(_ id: UUID, in root: URL) -> URL {
-        root.appendingPathComponent("\(id.uuidString).json")
+    private func makeWorkDirectory(in root: URL) throws -> URL {
+        let work = root.appendingPathComponent("prepare-\(UUID().uuidString)", isDirectory: true)
+        try fileManager.createDirectory(at: work, withIntermediateDirectories: false)
+        return work
+    }
+
+    private static func sceneID(_ id: UUID, local: Bool) -> String {
+        (local ? WalkScene.localImportPrefix : "") + id.uuidString.lowercased()
+    }
+
+    private func indexURL(_ id: UUID, in root: URL, local: Bool) -> URL {
+        // Keep existing server index filenames; imports have their own namespace.
+        let key = (local ? WalkScene.localImportPrefix : "") + id.uuidString
+        return root.appendingPathComponent("\(key).json")
     }
 
     private func archiveURL(_ id: UUID, in root: URL) -> URL {
         root.appendingPathComponent("\(id.uuidString).ctune")
     }
 
-    private func readSavedScene(id: UUID, in root: URL) -> SavedScene? {
-        guard let data = try? Data(contentsOf: indexURL(id, in: root)),
+    private func readSavedScene(id: UUID, in root: URL, local: Bool = false) -> SavedScene? {
+        guard let data = try? Data(contentsOf: indexURL(id, in: root, local: local)),
               let saved = try? decoder.decode(SavedScene.self, from: data),
-              saved.scene.id == id.uuidString.lowercased(), saved.scene.packageRevision != nil,
+              saved.scene.id == Self.sceneID(id, local: local), saved.scene.hasPackage,
               fileManager.fileExists(atPath: archiveURL(saved.archiveId, in: root).path)
         else { return nil }
         return saved
     }
 
     private func save(_ scene: WalkScene, id: UUID, from incoming: URL, in root: URL) throws {
-        let previous = readSavedScene(id: id, in: root)
+        let local = scene.isLocalImport
+        let previous = readSavedScene(id: id, in: root, local: local)
         let saved = SavedScene(scene: scene, archiveId: UUID())
         let archive = archiveURL(saved.archiveId, in: root)
         let data = try JSONEncoder().encode(saved)
         try fileManager.moveItem(at: incoming, to: archive)
         do {
-            try data.write(to: indexURL(id, in: root), options: .atomic)
+            try data.write(to: indexURL(id, in: root, local: local), options: .atomic)
         } catch {
             try? fileManager.removeItem(at: archive)
             throw error
@@ -301,15 +405,29 @@ actor SceneClient {
         let score = try decoder.decode(Score.self, from: Data(
             contentsOf: directory.appendingPathComponent("score.json")))
         let nodes = try (score.routeGraph?.nodes ?? []).map { try $0.summary() }
-        guard Set(nodes.map(\.id)).count == nodes.count else { throw CatalogueError.invalidRoute }
+        if nodes.isEmpty {
+            if summary.isLocalImport { throw CatalogueError.invalidRoute }
+        } else {
+            guard Set(nodes.map(\.id)).count == nodes.count else {
+                throw CatalogueError.invalidRoute
+            }
+        }
         var result = summary
         if let author = manifest.author, !author.isEmpty { result.subtitle = author }
         if !nodes.isEmpty { result.nodes = nodes }
+        result.verifiedEndNodeId = WalkScene.linearEndNodeId(
+            edges: score.routeGraph?.edges ?? [], nodes: nodes)
         if let distance = score.meta?.totalDistanceM, distance.isFinite, distance >= 0 {
             result.totalDistanceM = distance
         }
-        result.minPlayers = max(1, score.meta?.players?.min ?? 1)
-        result.maxPlayers = max(result.minPlayers, score.meta?.players?.max ?? result.minPlayers)
+        if summary.isLocalImport {
+            // A locally imported package has no room/sync lifecycle in Walk.
+            result.minPlayers = 1
+            result.maxPlayers = 1
+        } else {
+            result.minPlayers = max(1, score.meta?.players?.min ?? 1)
+            result.maxPlayers = max(result.minPlayers, score.meta?.players?.max ?? result.minPlayers)
+        }
         if let time = score.meta?.recommendedTime, !time.isEmpty { result.recommendedTime = time }
         return result
     }

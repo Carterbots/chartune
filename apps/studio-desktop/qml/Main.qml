@@ -117,6 +117,124 @@ ApplicationWindow {
     }
 
     FileDialog {
+        id: newScoreFileDialog
+        title: "保存新乐谱（分轨路径相对此文件）"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "json"
+        nameFilters: ["空间乐谱 (*.json)"]
+        onAccepted: scoreEditor.save(selectedFile)
+    }
+
+    Dialog {
+        id: scoreEditor
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(780, parent.width - 24)
+        height: Math.min(600, parent.height - 24)
+        modal: true
+        closePolicy: Popup.NoAutoClose
+        title: creating ? "新建乐谱" : "编辑乐谱"
+
+        property bool creating: false
+        property var drafts: ({})
+        property int activeSection: 0
+        readonly property var keys: ["meta", "route_graph", "music_graph", "triggers"]
+        readonly property var hints: [
+            "作品 ID、标题、速度和拍号",
+            "nodes：id、name、lat、lng、radius_m；edges：from、to、distance_m",
+            "segments：以乐段 ID 为键；填写 bars、loop_mode、stems 或 pool。音频文件路径相对乐谱。",
+            '例：[{"id":"enter","type":"zone_enter","target_node":"start","actions":[{"cmd":"goto_segment","segment":"intro"}]}]'
+        ]
+
+        function begin(newScore) {
+            creating = newScore
+            const sections = studio.scoreEditorSections(newScore)
+            const editable = {}
+            for (const key of keys)
+                editable[key] = sections[key]
+            drafts = editable
+            activeSection = 0
+            sectionPicker.currentIndex = 0
+            sectionText.text = drafts[keys[0]]
+            sectionText.cursorPosition = 0
+            saveError.text = ""
+            open()
+        }
+
+        function selectSection(index) {
+            drafts[keys[activeSection]] = sectionText.text
+            activeSection = index
+            sectionText.text = drafts[keys[index]]
+            sectionText.cursorPosition = 0
+        }
+
+        function save(fileUrl) {
+            drafts[keys[activeSection]] = sectionText.text
+            const error = studio.saveScoreSections(drafts, creating, fileUrl)
+            if (error === "")
+                close()
+            else
+                saveError.text = error
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 6
+            ComboBox {
+                id: sectionPicker
+                Layout.fillWidth: true
+                model: ["作品信息 · meta", "路线节点与边 · route_graph",
+                        "乐段与分轨 · music_graph", "基础触发器 · triggers"]
+                onActivated: function(index) { scoreEditor.selectSection(index) }
+            }
+            Label {
+                Layout.fillWidth: true
+                text: scoreEditor.hints[scoreEditor.activeSection]
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+                color: window.textDim
+            }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                TextArea {
+                    id: sectionText
+                    Accessible.name: sectionPicker.currentText + " JSON"
+                    textFormat: TextEdit.PlainText
+                    wrapMode: TextEdit.WrapAnywhere
+                    font.family: "monospace"
+                    selectByMouse: true
+                }
+            }
+            Label {
+                id: saveError
+                Layout.fillWidth: true
+                visible: text.length > 0
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+                color: window.errorColor
+            }
+        }
+        footer: DialogButtonBox {
+            Button {
+                text: "放弃编辑"
+                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                onClicked: scoreEditor.close()
+            }
+            Button {
+                text: scoreEditor.creating ? "选择保存位置…" : "保存"
+                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+                onClicked: {
+                    if (scoreEditor.creating)
+                        newScoreFileDialog.open()
+                    else
+                        scoreEditor.save("")
+                }
+            }
+        }
+    }
+
+    FileDialog {
         id: exportDialog
         title: "导出 .ctune 空间乐谱包"
         fileMode: FileDialog.SaveFile
@@ -213,7 +331,8 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     Layout.preferredWidth: lintAction.implicitWidth + exportAction.implicitWidth
-                                           + openAction.implicitWidth + 2 * spacing
+                                           + openAction.implicitWidth + newAction.implicitWidth
+                                           + editAction.implicitWidth + 4 * spacing
                     spacing: 8
                     Button {
                         id: lintAction
@@ -226,6 +345,17 @@ ApplicationWindow {
                         text: "导出 .ctune"
                         enabled: studio.scoreOpen
                         onClicked: exportDialog.open()
+                    }
+                    Button {
+                        id: newAction
+                        text: "新建乐谱"
+                        onClicked: scoreEditor.begin(true)
+                    }
+                    Button {
+                        id: editAction
+                        text: "编辑乐谱"
+                        enabled: studio.scoreOpen
+                        onClicked: scoreEditor.begin(false)
                     }
                     Button {
                         id: openAction
@@ -574,6 +704,18 @@ ApplicationWindow {
                             from: 0; to: 12; stepSize: 0.1
                             value: studio.walkerSpeedKmh
                             onMoved: studio.walkerSpeedKmh = value
+                        }
+                    }
+                    RowLayout {
+                        id: routeChoice
+                        width: Math.min(implicitWidth, simulationControls.width)
+                        spacing: 8
+                        Text { text: "分支"; color: window.textDim; font.pixelSize: 12 }
+                        ComboBox {
+                            enabled: studio.routeChoices.length > 1
+                            model: studio.routeChoices
+                            currentIndex: studio.routeChoiceIndex
+                            onActivated: studio.selectRouteChoice(currentIndex)
                         }
                     }
                     RowLayout {

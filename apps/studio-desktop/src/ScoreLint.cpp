@@ -444,6 +444,13 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
     }
     QSet<QString> segment_ids;
     QHash<QString, QString> segment_loop_mode;
+    const QJsonValue initial = music.value("initial_segment");
+    const QString initial_segment = initial.toString();
+    if (!initial.isUndefined() &&
+        (initial_segment.isEmpty() || !segments.contains(initial_segment))) {
+        addError(report, QStringLiteral("music.initial_segment"), initial_segment,
+                 QStringLiteral("music_graph.initial_segment 必须精确指向一个已定义乐段"));
+    }
     for (auto it = segments.begin(); it != segments.end(); ++it) {
         const QString id = it.key();
         const QJsonObject segment = it.value().toObject();
@@ -545,9 +552,11 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
     /* ---- Triggers ----------------------------------------------------- */
     QSet<QString> trigger_ids;
     QSet<QString> known_stems;
+    QSet<QString> packaged_stems;
     for (const QString& stem : referencedAudioFiles(root)) {
-        known_stems.insert(QFileInfo(stem).completeBaseName());
         known_stems.insert(stem);
+        const QString path = packageAudioPath(stem);
+        if (!path.isEmpty()) packaged_stems.insert(path);
     }
     for (const QJsonValue& value : root.value("triggers").toArray()) {
         const QJsonObject trigger = value.toObject();
@@ -570,6 +579,13 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
             addError(report, QStringLiteral("trigger.type"), id,
                      QStringLiteral("触发器 %1 type 不合法：%2")
                          .arg(id, type));
+        }
+        const QJsonValue conditions = trigger.value("conditions");
+        if (!conditions.isUndefined() && !conditions.isNull() &&
+            (!conditions.isObject() || !conditions.toObject().isEmpty())) {
+            addWarning(report, QStringLiteral("trigger.ignored_conditions"), id,
+                       QStringLiteral("触发器 %1 的 conditions 当前不会被引擎执行")
+                           .arg(id));
         }
         const QString target = trigger.value("target_node").toString();
         if (!target.isEmpty() && !nodes.contains(target)) {
@@ -614,11 +630,13 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
                 }
             } else if (cmd == QStringLiteral("set_stem_gain")) {
                 const QString stem = action.value("stem").toString();
-                if (!stem.isEmpty() && !known_stems.contains(stem)) {
-                    addWarning(report,
-                               QStringLiteral("trigger.unknown_stem"), id,
-                               QStringLiteral("触发器 %1 调节的分轨 %2 "
-                                              "不在任何乐段中，可能拼写有误")
+                if (!packaged_stems.contains(packageAudioPath(stem))) {
+                    addWarning(report, QStringLiteral("trigger.unknown_stem"), id,
+                               QStringLiteral("触发器 %1 的分轨引用「%2」无法解析；请填写含扩展名的完整相对路径")
+                                   .arg(id, stem));
+                } else if (!known_stems.contains(stem)) {
+                    addWarning(report, QStringLiteral("trigger.preview_stem_path"), id,
+                               QStringLiteral("触发器 %1 的分轨「%2」仅在包内路径归一化后匹配；请与乐段中的引用写法一致")
                                    .arg(id, stem));
                 }
             } else if (cmd != QStringLiteral("set_reverb_wet") &&
@@ -641,6 +659,11 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
             check_action(trigger.value("action").toObject());
         }
         if (type == QStringLiteral("rtpc_continuous")) {
+            if (trigger.value("source").toString() != QStringLiteral("peer_distance_m")) {
+                addWarning(report, QStringLiteral("trigger.rtpc_source"), id,
+                           QStringLiteral("触发器 %1 的 RTPC 只支持 peer_distance_m 数据源")
+                               .arg(id));
+            }
             const QJsonArray range = trigger.value("range").toArray();
             if (range.size() >= 2 &&
                 range[0].toDouble() <= range[1].toDouble()) {

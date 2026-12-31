@@ -2,6 +2,9 @@
 
 #include "json.h"
 
+#include <algorithm>
+#include <limits>
+
 namespace ctune {
 namespace {
 
@@ -13,6 +16,10 @@ std::string strField(const json::Value& obj, const char* key,
 double numField(const json::Value& obj, const char* key, double fallback) {
     const json::Value* v = obj.find(key);
     return v ? v->numberOr(fallback) : fallback;
+}
+int32_t nonnegativeInt(const json::Value& obj, const char* key) {
+    return static_cast<int32_t>(std::clamp(numField(obj, key, 0.0), 0.0,
+        static_cast<double>(std::numeric_limits<int32_t>::max())));
 }
 std::vector<std::string> stringArray(const json::Value* v) {
     std::vector<std::string> out;
@@ -114,6 +121,7 @@ bool parseSceneJson(const std::string& json_text, Scene& out,
                     edge.from = strField(e, "from");
                     edge.to = strField(e, "to");
                     edge.distance_m = numField(e, "distance_m", 0.0);
+                    edge.polyline = strField(e, "polyline");
                     scene.edges.push_back(std::move(edge));
                 }
             }
@@ -121,6 +129,13 @@ bool parseSceneJson(const std::string& json_text, Scene& out,
     }
 
     if (const json::Value* music = root.find("music_graph")) {
+        if (const auto* initial = music->find("initial_segment")) {
+            if (!initial->isString() || initial->str.empty()) {
+                error = "music_graph.initial_segment must be a non-empty string";
+                return false;
+            }
+            scene.initial_segment = initial->str;
+        }
         if (const json::Value* segments = music->find("segments")) {
             if (segments->isObject()) {
                 for (const auto& member : segments->object) {
@@ -131,10 +146,8 @@ bool parseSceneJson(const std::string& json_text, Scene& out,
                     segment.loop_mode = strField(s, "loop_mode", "loop");
                     segment.stems = stringArray(s.find("stems"));
                     segment.pool = stringArray(s.find("pool"));
-                    segment.pickup_beats =
-                        static_cast<int32_t>(numField(s, "pickup_beats", 0.0));
-                    segment.tail_ms =
-                        static_cast<int32_t>(numField(s, "tail_ms", 0.0));
+                    segment.pickup_beats = nonnegativeInt(s, "pickup_beats");
+                    segment.tail_ms = nonnegativeInt(s, "tail_ms");
                     scene.segments.push_back(std::move(segment));
                 }
             }
@@ -158,6 +171,10 @@ bool parseSceneJson(const std::string& json_text, Scene& out,
         error = "music_graph.segments must define at least one segment";
         return false;
     }
+    if (!scene.initial_segment.empty() && !scene.findSegment(scene.initial_segment)) {
+        error = "music_graph.initial_segment references an unknown segment";
+        return false;
+    }
 
     if (const json::Value* triggers = root.find("triggers")) {
         if (triggers->isArray()) {
@@ -167,6 +184,25 @@ bool parseSceneJson(const std::string& json_text, Scene& out,
                 trigger.type = strField(t, "type");
                 trigger.target_node = strField(t, "target_node");
                 trigger.hysteresis_m = numField(t, "hysteresis_m", 8.0);
+                if (const auto* conditions = t.find("conditions")) {
+                    trigger.direction = strField(*conditions, "direction");
+                    trigger.weather = stringArray(conditions->find("weather"));
+                    if (const auto* edge = conditions->find("edge")) {
+                        trigger.requires_edge = true;
+                        trigger.edge_from = strField(*edge, "from");
+                        trigger.edge_to = strField(*edge, "to");
+                    }
+                    if (const auto* progress = conditions->find("progress_m")) {
+                        trigger.has_progress_range = true;
+                        // Present but malformed ranges never match.
+                        trigger.progress_min_m = 1.0;
+                        trigger.progress_max_m = 0.0;
+                        if (progress->isArray() && progress->array.size() == 2) {
+                            trigger.progress_min_m = progress->array[0].numberOr(-1.0);
+                            trigger.progress_max_m = progress->array[1].numberOr(-1.0);
+                        }
+                    }
+                }
                 trigger.source = strField(t, "source");
                 trigger.max_peer_distance_m =
                     numField(t, "max_peer_distance_m", 25.0);

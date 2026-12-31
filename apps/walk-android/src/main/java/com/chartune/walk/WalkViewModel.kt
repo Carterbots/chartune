@@ -3,20 +3,28 @@ package com.chartune.walk
 import android.app.Application
 import android.content.Context
 import android.media.AudioManager
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class WalkScreen { DISCOVER, PREPARE, WALKING, FINISHED }
+enum class WalkArrivalStatus { UNKNOWN_ENDPOINT, EN_ROUTE, ARRIVED }
+enum class WalkFinishResult { COMPLETED, ENDED_EARLY, UNVERIFIED }
 
 data class WalkUiState(
     val screen: WalkScreen = WalkScreen.DISCOVER,
@@ -43,6 +51,8 @@ data class WalkUiState(
     val walkStartedAtUtcMs: Long = 0L,
     val walkFinishedAtUtcMs: Long = 0L,
     val walkedDistanceM: Double = 0.0,
+    val arrivalStatus: WalkArrivalStatus = WalkArrivalStatus.UNKNOWN_ENDPOINT,
+    val finishResult: WalkFinishResult? = null,
     val errorMessage: String? = null,
 )
 
@@ -105,6 +115,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     private var lastSyncSendUtcMs: Long = 0L
     private var catalogueFetchedFor: GeoPoint? = null
     private var playbackPollJob: Job? = null
+    private var walkArrival: WalkArrival? = null
 
     init {
         echoController.onEngineDuck = { gain -> engine?.setMasterGain(gain) }
@@ -154,6 +165,10 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val scene = state.selectedScene
         val point = state.location
+        if (scene?.isLocalImport == true) {
+            setError("本地导入作品不支持 Echo 回声")
+            return
+        }
         if (scene == null || point == null) {
             setError("需要先选一部作品并获得定位，才能留下回声")
             return
@@ -168,7 +183,60 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun importLocalPackage(uri: android.net.Uri) {
+        if (_uiState.value.screen != WalkScreen.DISCOVER || _uiState.value.preparing) return
+        _uiState.update { it.copy(preparing = true, errorMessage = null) }
+        preparationJob = viewModelScope.launch {
+            try {
+                val imported = withContext(Dispatchers.IO) {
+                    val work = Files.createTempDirectory(appContext.noBackupFilesDir.toPath(),
+                        "chartune-import-").toFile()
+                    try {
+                        val input = appContext.contentResolver.openInputStream(uri)
+                            ?: throw java.io.IOException("无法读取所选文件")
+                        val packageFile = File(work, "import.ctune")
+                        input.use { source ->
+                            packageFile.outputStream().use { target ->
+                                val buffer = ByteArray(64 * 1024)
+                                var total = 0L
+                                while (true) {
+                                    currentCoroutineContext().ensureActive()
+                                    val count = source.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    check(total <= (1L shl 30)) { "离线包超过 1 GiB" }
+                                    target.write(buffer, 0, count)
+                                }
+                                check(total > 0) { "所选文件为空" }
+                            }
+                        }
+                        NativeEngine(deviceSampleRate(), 2).use { player ->
+                            sceneClient.importLocal(packageFile, work, player)
+                        }
+                    } finally {
+                        work.deleteRecursively()
+                    }
+                }
+                downloaded[imported.id] = imported
+                publishCatalogue()
+                if (_uiState.value.screen == WalkScreen.DISCOVER) {
+                    _uiState.update {
+                        it.copy(selectedScene = imported, screen = WalkScreen.PREPARE,
+                            updateAvailable = false, errorMessage = null)
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (isActive) setError(error.message ?: "本地作品导入失败")
+            } finally {
+                if (isActive) _uiState.update { it.copy(preparing = false) }
+            }
+        }
+    }
+
     fun selectScene(scene: SceneSummary) {
+        if (_uiState.value.preparing) return
         _uiState.update {
             it.copy(selectedScene = scene, screen = WalkScreen.PREPARE,
                 updateAvailable = hasUpdate(scene), errorMessage = null)
@@ -182,6 +250,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         echoController.reset()
         _uiState.update {
             it.copy(screen = WalkScreen.DISCOVER, selectedScene = null,
+                arrivalStatus = WalkArrivalStatus.UNKNOWN_ENDPOINT, finishResult = null,
                 preparing = false, updateAvailable = false, errorMessage = null)
         }
     }
@@ -198,6 +267,10 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     /** Join a duo/multiplayer room. [token] is the backend-issued JWT. */
     fun joinRoom(token: String) {
         val state = _uiState.value
+        if (state.selectedScene?.isLocalImport == true) {
+            setError("本地导入作品仅支持单人离线播放")
+            return
+        }
         if (state.roomId.isBlank() || state.userId.isBlank()) {
             setError("双人模式需要房间口令和你的用户 ID")
             return
@@ -233,7 +306,8 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val player = NativeEngine(deviceSampleRate(), 2)
                 candidate = player
-                val ready = sceneClient.prepare(scene, player)
+                val prepared = sceneClient.prepare(scene, player)
+                val ready = prepared.summary
                 downloaded[ready.id] = ready
                 publishCatalogue()
                 if (start) {
@@ -246,14 +320,20 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                     WalkForegroundService.start(appContext, ready.title)
                     engine = player
                     candidate = null
+                    walkArrival = prepared.arrivalRoute?.let { WalkArrival(it, SystemClock.elapsedRealtime()) }
                     _uiState.update {
-                        it.copy(screen = WalkScreen.WALKING, playback = null,
+                        it.copy(screen = WalkScreen.WALKING, selectedScene = ready, playback = null,
                             walkStartedAtUtcMs = System.currentTimeMillis(),
-                            walkFinishedAtUtcMs = 0L, walkedDistanceM = 0.0)
+                            walkFinishedAtUtcMs = 0L, walkedDistanceM = 0.0,
+                            arrivalStatus = if (walkArrival != null) WalkArrivalStatus.EN_ROUTE
+                                else WalkArrivalStatus.UNKNOWN_ENDPOINT,
+                            finishResult = null)
                     }
                     lastFix?.let { pushEnvironment(it) }
-                    _uiState.value.peer?.let { player.updatePeer(it.latWgs84, it.lngWgs84, it.timestampMs) }
-                    echoController.beginWalk(ready, lastFix?.point)
+                    if (!ready.isLocalImport) {
+                        _uiState.value.peer?.let { player.updatePeer(it.latWgs84, it.lngWgs84, it.timestampMs) }
+                        echoController.beginWalk(ready, lastFix?.point)
+                    }
                     startPlaybackPolling(player)
                 }
             } catch (cancelled: CancellationException) {
@@ -268,15 +348,23 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun finishWalk() {
-        if (_uiState.value.screen != WalkScreen.WALKING) return
+        val state = _uiState.value
+        if (state.screen != WalkScreen.WALKING) return
+        val result = when (state.arrivalStatus) {
+            WalkArrivalStatus.ARRIVED -> WalkFinishResult.COMPLETED
+            WalkArrivalStatus.EN_ROUTE -> WalkFinishResult.ENDED_EARLY
+            WalkArrivalStatus.UNKNOWN_ENDPOINT -> WalkFinishResult.UNVERIFIED
+        }
         echoController.endWalk()
         stopPlayback()
         _uiState.update {
-            it.copy(screen = WalkScreen.FINISHED, walkFinishedAtUtcMs = System.currentTimeMillis())
+            it.copy(screen = WalkScreen.FINISHED, finishResult = result,
+                walkFinishedAtUtcMs = System.currentTimeMillis())
         }
     }
 
     private fun stopPlayback() {
+        walkArrival = null
         leaveRoom()
         playbackPollJob?.cancel()
         playbackPollJob = null
@@ -314,21 +402,26 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             0.0
         }
+        val arrived = state.screen == WalkScreen.WALKING &&
+            walkArrival?.onFix(fix, SystemClock.elapsedRealtime()) == true
         _uiState.update {
             it.copy(
                 location = fix.point,
                 speedMps = fix.speedMps,
                 headingDeg = fix.headingDeg,
                 walkedDistanceM = it.walkedDistanceM + walkedDelta,
+                arrivalStatus = if (arrived) WalkArrivalStatus.ARRIVED else it.arrivalStatus,
             )
         }
         pushEnvironment(fix)
-        if (state.screen == WalkScreen.WALKING) {
+        if (state.screen == WalkScreen.WALKING && state.selectedScene?.isLocalImport != true) {
             echoController.updateProximity(fix.point)
         }
         ugcViewModel.onLocationFix(fix)
-        maybeSendPeerState(fix)
-        refreshWeather(fix.point, force = false)
+        if (state.selectedScene?.isLocalImport != true) {
+            maybeSendPeerState(fix)
+            refreshWeather(fix.point, force = false)
+        }
         if (catalogueFetchedFor == null) fetchCatalogue(fix.point)
     }
 

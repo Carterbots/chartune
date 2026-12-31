@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>$(DEVELOPMENT_LANGUAGE)</string>
+    <key>CFBundleDisplayName</key>
+    <string>Chartune Walk</string>
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleName</key>
+    <string>$(PRODUCT_NAME)</string>
+    <key>CFBundleIdentifier</key>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0</string>
+    <key>LSRequiresIPhoneOS</key>
+    <true/>
+    <key>UILaunchScreen</key>
+    <dict/>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>根据你的位置播放沿途音乐并显示路线。</string>
+    <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+    <string>允许在锁屏和后台行走时继续根据位置播放音乐。</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>录制时空回声，把你的声音留在这条路上，给未来的旅人听。</string>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>location</string>
+        <string>audio</string>
+    </array>
+    <key>CHARTUNE_API_BASE_URL</key>
+    <string>https://api.chartune.app</string>
+    <key>CHARTUNE_SYNC_BASE_URL</key>
+    <string>wss://api.chartune.app</string>
+    <key>CHARTUNE_USER_ID</key>
+    <string>anonymous</string>
+</dict>
+</plist>

@@ -1,0 +1,28 @@
+# chartune 功能待办
+
+基于 `2ae72e0` 的源码与配置静态核查整理。未勾选项是尚未实现或尚未接通的功能，不代表已经过运行验证。当前 Studio 能导入乐谱、检查、模拟和打包；Walk 能从已配置的服务下载作品，以离线音频按位置播放。以下优先级按用户能否完成一次完整行走排序，不等同于[产品路线图](docs/product.md#9-产品路线图mvp-验证与团队配置)的交付承诺。
+
+## P0 · 跑通单人行走闭环
+
+- [ ] **提供可播放的样例和本地 `.ctune` 导入。** Android、iOS 均已接通从系统文件选择器导入 Studio 导出的 `.ctune`，复制到应用私有离线目录，并复用 libctune 校验包结构、checksum 与分轨解码；成功后进入现有准备和播放流程。导入条目与在线作品隔离，iOS 仅按单人离线流程播放。仓库仍未附带音频样例，因此样例交付尚未完成；本地导入源码已接通，尚未运行验证。参见 [Studio 导出](apps/studio-desktop/src/StudioController.cpp#L310)、[Android 本地导入](apps/walk-android/src/main/java/com/chartune/walk/SceneClient.kt#L51)、[iOS 本地导入](apps/walk-ios/SceneClient.swift#L170)。
+- [x] **让 Studio 能新建、编辑和保存乐谱。** 可以从模板新建，在界面内按 JSON 分区编辑路线节点和边、乐段与分轨、基础触发器；保存后重新载入并刷新体检。乐谱编辑器会保留/写入 `music_graph.initial_segment`，避免 JSON 重排后改变开场乐段。源码已接通，尚未运行验证；当前不是可视化编排器。参见 [乐谱编辑器](apps/studio-desktop/qml/Main.qml#L128)。
+- [ ] **让 Studio 的地图和模拟遵循真实路线。** Studio 现在按 `route_graph.edges` 的有向拓扑枚举可行分支，支持边上的 `[lat, lng]` 或 `{lat, lng}` 折线，并可在模拟栏选择分支；仍使用内置矢量画布，尚未接入真实底图和路线服务。参见 [地图入口](apps/studio-desktop/src/main.cpp#L15)、[路线构建与插值](apps/studio-desktop/src/StudioController.cpp#L338)。
+- [x] **导出前验证音频可解码。** 导出会把暂存包加载到独立的停止状态引擎，由 `ctune_load_package` 统一执行结构、校验和与分轨解码检查；解码失败可报告未能加载的包内音频路径，失败前不会覆盖已有导出文件。源码已接通，尚未运行验证。参见 [资源体检](apps/studio-desktop/src/ScoreLint.cpp#L713)、[导出校验](apps/studio-desktop/src/PackageExporter.cpp#L457)。
+- [ ] **让路线和环境条件实际驱动引擎。** 当前已有围栏进出、迟滞、同伴距离混音和本地节拍量化，但触发器不使用路线边、分支、行进方向或沿线进度；天气、太阳时段、驻足等条件也未参与乐段切换。体检现会提示被忽略的条件、不支持的 RTPC 数据源和无法解析的分轨引用；路线匹配和条件触发仍待实现。参见 [乐谱解析](core/libctune/src/scheduler/scene.cpp#L95)、[触发调度](core/libctune/src/scheduler/scheduler.cpp#L265)。
+- [ ] **补齐切段和变奏语义。** 本轮已补 `random_variation` 的可重放随机选择、连续循环避免重复上一池条目，以及普通池顺序轮换；仍未实现 `play_once_then_outro` 和 `bridge_clip` 播放，弱起与尾音字段也未执行。目标：让实际播放遵循乐谱声明的循环、变奏和过渡规则。源码已修改，尚未运行验证。参见 [乐段解析](core/libctune/src/scheduler/scene.cpp#L123)、[切段与量化](core/libctune/src/scheduler/scheduler.cpp#L188)、[变奏循环](core/libctune/src/scheduler/scheduler.cpp#L425)。
+- [ ] **区分提前结束与真正完走，保存本次演奏。** Android、iOS 现有结束页已区分确认完走、提前结束和终点未知；Android 仅对无分支且拓扑完整的路线使用有序检查点与多次定位确认，iOS 沿用既有到达判断。尚未记录可重放的行走事件，也未接入 WAV 导出、持久化记录和历史足迹。目标：保存路线、用时和触发记录，先支持将本次演奏导出为 WAV，再补历史足迹与更丰富的分享产物。参见 [Android 结束流程](apps/walk-android/src/main/java/com/chartune/walk/WalkViewModel.kt#L350)、[iOS 结束与到达](apps/walk-ios/WalkViewModel.swift#L369)、[iOS 分享](apps/walk-ios/ContentView.swift#L667)、[WAV 渲染接口](core/libctune/include/ctune_api.h#L210)。
+- [ ] **提交可复现的 Walk iOS 工程。** 已新增 XcodeGen `project.yml`、应用 Info.plist 和资源目录，定义 Swift 源码成员、系统框架及 XCFramework 接入方式；实际 XCFramework 仍需在本地按 README 提供的命令生成，未提交二进制，也未运行工程生成、构建或真机验证。
+
+## P1 · 完善线上分发、户外体验和互动
+
+- [ ] **打通普通作品发布和身份入口。** 服务端可以查询和分发已发布作品，但没有作品登记、上传正式作品包、发布或版本管理接口，Studio 也没有发布入口。鉴权只验证外部提供的 JWT，没有用户可用的登录和令牌获取流程；Android 默认 API/WSS 地址是 `.example` 占位值。目标：创作者能用正式身份从 Studio 发布，听众能在配置好的 Walk 中发现和下载作品。参见 [API 路由](server/cmd/api/main.go#L175)、[Android 服务配置](apps/walk-android/README.md#L31)、[iOS 身份配置](apps/walk-ios/README.md#L84)。
+- [ ] **补齐导航、离线地图和自由锚定。** 目前离线的是作品音频，不是街道地图；iOS 海外地图也只是路线示意。目标：支持前往起点的导航、偏航听觉提示、自由锚定作品的本地落位，以及断网时可用的路线地图。参见 [iOS 地图实现](apps/walk-ios/MapAdapter.swift#L294)、[地图与导航体验目标](docs/architecture.md#L79)。
+- [ ] **完善锁屏行走和中断恢复。** Android 有前台服务，但进程被系统终止之后没有恢复行走会话的流程；iOS 从发现时启动高精度定位，结束行走没有停止定位更新。目标：按发现、行走、录轨等用途管理定位，给进程重启或系统音频中断提供明确的恢复行为，并在真机上验证。长作品还需要有界的分轨缓存：当前核心会在加载时把全部引用分轨解码进内存。参见 [Android 前台服务](apps/walk-android/src/main/java/com/chartune/walk/WalkForegroundService.kt#L16)、[iOS 定位](apps/walk-ios/LocationManager.swift#L36)、[iOS 停止行走](apps/walk-ios/WalkViewModel.swift#L339)、[分轨解码](core/libctune/src/audio/stem_source_miniaudio.cpp#L39)。
+- [ ] **把双人位置交换升级为同步演奏。** 现在能交换 `peer_state`、显示同伴距离，并各自在本地触发相遇乐段；没有完整的房间生命周期、角色与就绪大厅、共享起始时钟或预约副歌指令。目标：双方就绪后在同一节拍网格开始，不依赖各自收到位置消息的时刻决定副歌。参见 [Sync 消息](server/internal/ws/ws.go#L41)、[本地相遇调度](core/libctune/src/scheduler/scheduler.cpp#L331)。
+- [ ] **完善 Echo 沿途发现、音乐融合和审核。** 录制、上传、近距离播放、私密自听和审核接口已存在，但正常行走时不会随位移刷新附近回声；回放不会对齐乐谱 Echo 插槽或小节。举报能提交，但没有处理工作台。目标：长路线也能发现沿途回声；符合条件的回声能在指定乐段混入；审核结果和举报能被跟踪、处理。参见 [iOS 附近回声](apps/walk-ios/EchoController.swift#L102)、[Android 距离触发](apps/walk-android/src/main/java/com/chartune/walk/EchoController.kt#L213)、[Echo 插槽解析](core/libctune/src/scheduler/scene.cpp#L200)、[Echo 路由](server/cmd/api/main.go#L193)。
+- [ ] **让 UGC 草稿变成可试听、可交付的作品。** 两端已支持录轨、打点、保存草稿，但模板分轨没有随安装提供，也没有内置下载。提交只上传 `score.json` 和 `manifest.json`，语音、照片不会随分享传递，也不会生成可播放的 `.ctune` 或进入发现目录。目标：提供模板素材，按明确的分享范围包含标记媒体，并让收件人打开可播放作品。参见 [UGC 试听与提交](apps/walk-ios/README.md#L123)、[Android 草稿上传](apps/walk-android/src/main/java/com/chartune/walk/UGCViewModel.kt#L551)、[服务端可上传文件](server/cmd/api/ugc.go#L38)。
+- [ ] **把行走统计接入 Walk 和创作者后台。** 服务端已有会话、事件和聚合分析接口，两端尚未接入实际行走的创建、事件上报和结束，仓库也没有创作者 Web 后台。目标：在用户知情选择后上报必要事件，区分完走与提前结束，并提供创作者可查看的统计结果。参见 [会话及统计路由](server/cmd/api/main.go#L202)、[服务端接入边界](server/README.md#L60)。
+
+## 后续规划
+
+付费专辑、Studio Pro 订阅、跨城共创、头部追踪和手表独立播放等保留在[产品路线图](docs/product.md#9-产品路线图mvp-验证与团队配置)，不作为当前单人闭环的阻塞项。`.ctune` 的当前兼容格式以[格式说明](docs/ctune-format.md#当前兼容范围)为准。

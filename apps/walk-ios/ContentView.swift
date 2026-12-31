@@ -1,5 +1,6 @@
 import CoreLocation
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @StateObject private var viewModel: WalkViewModel
@@ -22,8 +23,8 @@ struct ContentView: View {
                     }
                 case .walking, .paused:
                     WalkingView(viewModel: viewModel)
-                case .finished:
-                    FinishedView(viewModel: viewModel)
+                case .finished(let outcome):
+                    FinishedView(viewModel: viewModel, outcome: outcome)
                 }
             }
             .navigationBarHidden(true)
@@ -45,12 +46,21 @@ struct ContentView: View {
 private struct DiscoveryView: View {
     @ObservedObject var viewModel: WalkViewModel
     @State private var showsUGC = false
+    @State private var showsPackagePicker = false
+
+    // Host projects need not declare a custom UTI. Files providers may
+    // report an unregistered .ctune as generic data or a ZIP archive.
+    private static var packageType: UTType {
+        guard let type = UTType(filenameExtension: "ctune"), !type.isDynamic else { return .data }
+        return type
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: WalkLayout.sectionSpacing) {
                 header
                 mapCard
+                localImportControl
                 ugcCard
                 catalogueHeader
                 if let message = viewModel.discoveryMessage {
@@ -66,6 +76,7 @@ private struct DiscoveryView: View {
                                   distanceM: scene.distanceMeters(from: viewModel.userCoordinate))
                     }
                     .buttonStyle(.plain)
+                    .disabled(viewModel.isImportingPackage)
                 }
                 if !viewModel.locationManager.isAuthorized {
                     authorizationNotice
@@ -74,10 +85,38 @@ private struct DiscoveryView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(WalkLayout.pagePadding)
         }
+        .fileImporter(isPresented: $showsPackagePicker, allowedContentTypes: [Self.packageType]) { result in
+            switch result {
+            case .success(let url):
+                viewModel.importPackage(at: url)
+            case .failure(let error):
+                let fileError = error as NSError
+                guard fileError.domain != NSCocoaErrorDomain
+                        || fileError.code != NSUserCancelledError else { return }
+                viewModel.errorMessage = "无法选择文件：\(error.localizedDescription)"
+            }
+        }
         .fullScreenCover(isPresented: $showsUGC) {
             UGCView(viewModel: viewModel.ugcViewModel,
                     mapAdapter: viewModel.currentMapAdapter(),
                     userCoordinate: viewModel.userCoordinate)
+        }
+    }
+
+    @ViewBuilder
+    private var localImportControl: some View {
+        if viewModel.isImportingPackage {
+            ProgressView("正在导入并校验离线包…")
+                .tint(Color.dawnAmber)
+                .foregroundStyle(Color.textPrimary)
+        } else {
+            Button {
+                showsPackagePicker = true
+            } label: {
+                WalkActionLabel(title: "导入 .ctune 文件", symbol: "doc.badge.plus")
+            }
+            .buttonStyle(.bordered)
+            .tint(Color.auroraTeal)
         }
     }
 
@@ -96,7 +135,7 @@ private struct DiscoveryView: View {
     }
 
     private var catalogueTitle: some View {
-        Text("附近与已下载作品")
+        Text("附近与离线作品")
             .font(.headline)
             .foregroundStyle(Color.textPrimary)
     }
@@ -138,6 +177,7 @@ private struct DiscoveryView: View {
             .modifier(WalkPanel(borderColor: Color.echoViolet.opacity(0.45)))
         }
         .buttonStyle(.plain)
+        .disabled(viewModel.isImportingPackage)
     }
 
     private var header: some View {
@@ -220,7 +260,8 @@ private struct SceneCard: View {
                 .font(.subheadline)
                 .foregroundStyle(Color.textMuted)
             if isDownloaded {
-                Label("已下载", systemImage: "arrow.down.circle.fill")
+                Label(scene.isLocalImport ? "本地导入" : "已下载",
+                      systemImage: scene.isLocalImport ? "doc.fill" : "arrow.down.circle.fill")
                     .font(.caption)
                     .foregroundStyle(Color.auroraTeal)
             }
@@ -294,7 +335,7 @@ private struct PreparationView: View {
                 nodeList
                 safetyNotice
                 offlinePackageControls
-                if scene.isDuo {
+                if scene.isDuo && !scene.isLocalImport {
                     duoRoomField
                 }
                 startButton
@@ -372,7 +413,7 @@ private struct PreparationView: View {
 
     @ViewBuilder
     private var offlinePackageControls: some View {
-        if scene.packageRevision != nil {
+        if scene.hasPackage {
             let downloaded = viewModel.isDownloaded(scene)
             let hasUpdate = viewModel.packageUpdate(for: scene) != nil
             if viewModel.isPreparingPackage {
@@ -389,7 +430,8 @@ private struct PreparationView: View {
                 .buttonStyle(.bordered)
                 .tint(Color.auroraTeal)
             } else {
-                Label("乐谱和音频已下载，可离线播放", systemImage: "checkmark.circle")
+                Label(scene.isLocalImport ? "已导入，可离线单人出发"
+                      : "乐谱和音频已下载，可离线播放", systemImage: "checkmark.circle")
                     .font(.subheadline)
                     .foregroundStyle(Color.auroraTeal)
             }
@@ -400,7 +442,7 @@ private struct PreparationView: View {
         Button {
             viewModel.startWalk(roomId: roomId.isEmpty ? nil : roomId)
         } label: {
-            Text(scene.packageRevision != nil && !viewModel.isDownloaded(scene)
+            Text(!scene.isLocalImport && scene.hasPackage && !viewModel.isDownloaded(scene)
                  ? "下载并出发" : "出发 · 前往第一小节")
                 .font(.headline)
                 .multilineTextAlignment(.center)
@@ -443,11 +485,11 @@ private struct WalkingView: View {
                         .foregroundStyle(Color.textMuted)
                         .multilineTextAlignment(.center)
                 }
-                if viewModel.selectedScene?.isDuo == true {
+                if let scene = viewModel.selectedScene, scene.isDuo, !scene.isLocalImport {
                     let peerDistance = viewModel.peerCoordinate == nil ? -1 : viewModel.playback.peerDistanceM
                     PeerRadar(peerDistanceM: peerDistance)
                 }
-                echoBar
+                if viewModel.selectedScene?.isLocalImport != true { echoBar }
             }
             controls
                 .padding(.horizontal, WalkLayout.activePadding)
@@ -622,13 +664,14 @@ private struct PeerRadar: View {
 
 private struct FinishedView: View {
     @ObservedObject var viewModel: WalkViewModel
+    let outcome: WalkViewModel.WalkOutcome
     @State private var showsEchoRecord = false
     @State private var showsEchoList = false
 
     var body: some View {
         WalkSessionScroll {
             VStack(spacing: 8) {
-                Text("完走")
+                Text(outcomeTitle)
                     .font(.largeTitle.weight(.semibold))
                     .foregroundStyle(Color.textPrimary)
                     .accessibilityAddTraits(.isHeader)
@@ -639,14 +682,16 @@ private struct FinishedView: View {
             }
             .multilineTextAlignment(.center)
             summary
-            Text("这条路已经有了自己的原声带。再走一遍，会听见不一样的声部。")
+            Text(outcomeDescription)
                 .font(.footnote)
                 .foregroundStyle(Color.textMuted)
                 .multilineTextAlignment(.center)
-            WalkEchoActions(recordTitle: "在此留一段回声", listTitle: "我的回声",
-                            onRecord: {
-                                showsEchoRecord = viewModel.beginEchoRecording()
-                            }, onList: { showsEchoList = true })
+            if viewModel.selectedScene?.isLocalImport != true {
+                WalkEchoActions(recordTitle: "在此留一段回声", listTitle: "我的回声",
+                                onRecord: {
+                                    showsEchoRecord = viewModel.beginEchoRecording()
+                                }, onList: { showsEchoList = true })
+            }
             ShareLink(item: shareText) {
                 WalkActionLabel(title: "分享这次演奏", symbol: "square.and.arrow.up")
             }
@@ -687,10 +732,34 @@ private struct FinishedView: View {
 
     private var shareText: String {
         let title = viewModel.selectedScene?.title ?? "chartune"
-        return "我在 chartune 径音走完了《\(title)》，"
-            + "\(formatDistance(viewModel.walkedDistanceM))，"
-            + "用时 \(formatDuration(viewModel.elapsedSeconds))。"
-            + "每一条路，都有自己的原声带。"
+        let stats = "\(formatDistance(viewModel.walkedDistanceM))，用时 \(formatDuration(viewModel.elapsedSeconds))。"
+        switch outcome {
+        case .completed:
+            return "我在 chartune 径音走完了《\(title)》，\(stats)每一条路，都有自己的原声带。"
+        case .endedEarly:
+            return "我在 chartune 径音听着《\(title)》走了 \(stats)这次提前结束了行走。"
+        case .unverified:
+            return "我在 chartune 径音听着《\(title)》走了 \(stats)因路线终点信息不足，无法确认是否完走。"
+        }
+    }
+
+    private var outcomeTitle: String {
+        switch outcome {
+        case .completed: return "完走"
+        case .endedEarly: return "提前结束"
+        case .unverified: return "行走已结束"
+        }
+    }
+
+    private var outcomeDescription: String {
+        switch outcome {
+        case .completed:
+            return "这条路已经有了自己的原声带。再走一遍，会听见不一样的声部。"
+        case .endedEarly:
+            return "这次没有检测到你抵达终点。准备好后，可以再走一遍。"
+        case .unverified:
+            return "乐谱没有可验证的单一路线终点，因此本次未计为完走。"
+        }
     }
 
     private func summaryRow(title: String, value: String) -> some View {

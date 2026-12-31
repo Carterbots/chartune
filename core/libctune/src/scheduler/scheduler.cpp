@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 #include "geo.h"
@@ -18,30 +19,80 @@ std::string joinPath(const std::string& dir, const std::string& name) {
     return dir.back() == '/' ? dir + name : dir + "/" + name;
 }
 
+// Leave room for additions while converting score timing to sample indices.
+constexpr int64_t kMaxFrames = std::numeric_limits<int64_t>::max() / 4;
+int64_t roundedFrames(double frames) {
+    return static_cast<int64_t>(std::clamp(std::ceil(frames), 0.0,
+                                           static_cast<double>(kMaxFrames - 1023)));
+}
+
+struct RoutePoint { double lat, lng; };
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kMetersPerDegree = 6371008.8 * kPi / 180.0;
+
+bool validPoint(RoutePoint point) {
+    return std::abs(point.lat) <= 90.0 && std::abs(point.lng) <= 180.0;
+}
+
+// Conventional E5 encoded polyline. Invalid strings (including the
+// format example's placeholder) fall back to a node-to-node chord.
+std::vector<RoutePoint> decodePolyline(std::string_view text) {
+    std::vector<RoutePoint> points;
+    size_t offset = 0;
+    auto readDelta = [&](int64_t& value) {
+        uint64_t bits = 0;
+        for (int shift = 0; shift <= 30 && offset < text.size(); shift += 5) {
+            const int c = static_cast<unsigned char>(text[offset++]) - 63;
+            if (c < 0 || c > 63) return false;
+            bits |= static_cast<uint64_t>(c & 31) << shift;
+            if (c < 32) {
+                const auto magnitude = static_cast<int64_t>(bits >> 1);
+                value += bits & 1 ? -magnitude - 1 : magnitude;
+                return true;
+            }
+        }
+        return false;
+    };
+    int64_t lat = 0, lng = 0;
+    while (offset < text.size()) {
+        if (!readDelta(lat) || !readDelta(lng)) return {};
+        const RoutePoint point{lat / 100000.0, lng / 100000.0};
+        if (!validPoint(point)) return {};
+        points.push_back(point);
+    }
+    return points;
+}
+
 } // namespace
 
 Scheduler::Scheduler(int32_t sample_rate, int32_t channels)
     : sample_rate_(sample_rate), channels_(channels) {
     /* ~90 ms feedback comb; allocated once, never resized in render. */
     reverb_buffer_.assign(
-        static_cast<size_t>(sample_rate_ * 0.09) * static_cast<size_t>(channels_),
+        std::max<size_t>(1, static_cast<size_t>(sample_rate_ * 0.09)) * channels_,
         0.0f);
 }
 
 int32_t Scheduler::loadScene(const std::string& json_text,
                              const std::string& asset_dir,
-                             ctune_asset_resolver_t resolver, void* resolver_data) {
+                             ctune_asset_resolver_t resolver, void* resolver_data,
+                             std::string* failed_stem) {
     Scene scene;
     std::string error;
     if (!parseSceneJson(json_text, scene, error)) {
         return CTUNE_ERR_INVALID_SCENE;
     }
-    return loadScene(std::move(scene), asset_dir, resolver, resolver_data);
+    return loadScene(std::move(scene), asset_dir, resolver, resolver_data,
+                     failed_stem);
 }
 
 int32_t Scheduler::loadScene(Scene scene, const std::string& asset_dir,
-                             ctune_asset_resolver_t resolver, void* resolver_data) {
-    if (scene.segments.empty()) {
+                             ctune_asset_resolver_t resolver, void* resolver_data,
+                             std::string* failed_stem) {
+    if (failed_stem) failed_stem->clear();
+    if (scene.segments.empty() ||
+        (!scene.initial_segment.empty() && !scene.findSegment(scene.initial_segment)) ||
+        !(scene.bpm > 0.0) || scene.beats_per_bar <= 0) {
         return CTUNE_ERR_INVALID_SCENE;
     }
     std::unordered_map<std::string, StemChannel> stems;
@@ -49,15 +100,24 @@ int32_t Scheduler::loadScene(Scene scene, const std::string& asset_dir,
         if (name.empty() || stems.count(name) > 0) return true;
         std::string path;
         if (resolver) {
-            if (name.find('\0') != std::string::npos) return false;
+            if (name.find('\0') != std::string::npos) {
+                if (failed_stem) *failed_stem = name;
+                return false;
+            }
             const char* resolved = resolver(name.c_str(), resolver_data);
-            if (!resolved || resolved[0] == '\0') return false;
+            if (!resolved || resolved[0] == '\0') {
+                if (failed_stem) *failed_stem = name;
+                return false;
+            }
             path = resolved;
         } else {
             path = joinPath(asset_dir, name);
         }
         auto source = loadStemSource(path, sample_rate_, channels_);
-        if (!source) return false;
+        if (!source) {
+            if (failed_stem) *failed_stem = name;
+            return false;
+        }
         StemChannel channel;
         channel.source = std::move(source);
         stems.emplace(name, std::move(channel));
@@ -77,20 +137,16 @@ int32_t Scheduler::loadScene(Scene scene, const std::string& asset_dir,
         }
     }
 
-    /* Stage the trigger maps before replacing the active scene, so no
-     * fallible allocations remain once the scheduler adopts it. */
-    decltype(zone_inside_) zone_inside;
-    decltype(rendezvous_fired_) rendezvous_fired;
-    for (const auto& trigger : scene.triggers) {
-        zone_inside.emplace(trigger.id, false);
-        rendezvous_fired.emplace(trigger.id, false);
-    }
+    // Stage all allocations before replacing the active scene.
+    std::vector<TriggerState> triggers(scene.triggers.size());
+    auto route_spans = buildRouteSpans(scene);
     scene_ = std::move(scene);
     stems_ = std::move(stems);
-    zone_inside_ = std::move(zone_inside);
-    rendezvous_fired_ = std::move(rendezvous_fired);
+    trigger_state_ = std::move(triggers);
+    route_spans_ = std::move(route_spans);
     scene_loaded_ = true;
-    samples_per_beat_ = sample_rate_ * 60.0 / scene_.bpm;
+    samples_per_beat_ = std::clamp(sample_rate_ * 60.0 / scene_.bpm, 1.0,
+                                    static_cast<double>(kMaxFrames / 2));
     return resetPlayback();
 }
 
@@ -109,11 +165,18 @@ int32_t Scheduler::resetPlayback() {
     }
     discardPendingInput();
     sample_position_ = 0;
-    segment_start_bar_ = 0;
+    next_variation_sample_ = 0.0;
     pool_index_ = 0;
-    pending_at_sample_ = -1;
-    pending_segment_ = nullptr;
+    // Fixed seed so reset + event replay makes the same choices in WAV bounce.
+    variation_state_ = 0x4d595df4d0f33173ULL;
+    current_segment_ = nullptr;
+    pending_ = {};
+    bridge_ = nullptr;
+    bridge_position_ = 0;
     nearest_node_ = nullptr;
+    matched_edge_ = nullptr;
+    route_progress_m_ = direction_anchor_m_ = 0.0;
+    route_direction_ = 0;
     has_env_ = false;
     has_peer_ = false;
     reverb_wet_ = 0.0f;
@@ -121,15 +184,13 @@ int32_t Scheduler::resetPlayback() {
     reverb_ramp_coeff_ = 0.0f;
     reverb_index_ = 0;
     std::fill(reverb_buffer_.begin(), reverb_buffer_.end(), 0.0f);
-    for (auto& entry : zone_inside_) entry.second = false;
-    for (auto& entry : rendezvous_fired_) entry.second = false;
-    /* Zero every gain before the opening crossfade so a bounce does
-     * not inherit levels from a previous live session. */
+    std::fill(trigger_state_.begin(), trigger_state_.end(), TriggerState{});
+    // Preserve only the immutable PCM across playback resets.
     for (auto& entry : stems_) {
-        entry.second.gain = 0.0f;
-        entry.second.gain_target = 0.0f;
-        entry.second.ramp_coeff = 0.0f;
-        entry.second.source->restart();
+        auto source = std::move(entry.second.source);
+        entry.second = {};
+        entry.second.body_end = source->frameCount();
+        entry.second.source = std::move(source);
     }
     published_bar_.store(0, std::memory_order_relaxed);
     published_beat_.store(0, std::memory_order_relaxed);
@@ -141,7 +202,10 @@ int32_t Scheduler::resetPlayback() {
     sun_azimuth_deg_.store(0.0, std::memory_order_relaxed);
     sunrise_utc_ms_.store(0, std::memory_order_relaxed);
     sunset_utc_ms_.store(0, std::memory_order_relaxed);
-    switchSegment(scene_.segments.front(), 500);
+    const SceneSegment* initial = scene_.initial_segment.empty()
+                                      ? &scene_.segments.front()
+                                      : scene_.findSegment(scene_.initial_segment);
+    switchSegment(*initial, 500, pickupFrames(*initial));
     return CTUNE_OK;
 }
 
@@ -168,7 +232,7 @@ int64_t Scheduler::currentBar() const {
 
 float Scheduler::rampCoeff(int32_t ramp_ms) const {
     if (ramp_ms <= 0) return 1.0f;
-    const double tau_samples = sample_rate_ * ramp_ms / 1000.0;
+    const double tau_samples = sample_rate_ * (ramp_ms / 1000.0);
     return static_cast<float>(1.0 - std::exp(-1.0 / tau_samples));
 }
 
@@ -182,32 +246,90 @@ void Scheduler::setStemGainDb(const std::string& stem, double db,
                               int32_t ramp_ms) {
     auto it = stems_.find(stem);
     if (it == stems_.end()) return;
-    setStemGainLinear(it->second, dbToLinear(db), ramp_ms);
+    if (!it->second.ended) setStemGainLinear(it->second, dbToLinear(db), ramp_ms);
+}
+
+int64_t Scheduler::pickupFrames(const SceneSegment& segment) const {
+    if (segment.pickup_beats <= 0) return 0;
+    return roundedFrames(samples_per_beat_ * segment.pickup_beats);
+}
+
+void Scheduler::releaseStem(StemChannel& stem, uint64_t tail_frames) {
+    const uint64_t eof = stem.source->frameCount();
+    if (tail_frames) {
+        // Prefer an authored post-body tail. Otherwise continue through any
+        // remaining PCM, but never loop it as part of the release.
+        stem.tail_position = stem.body_end < eof ? stem.body_end : stem.position;
+        stem.tail_end = stem.tail_position + std::min(tail_frames, eof - stem.tail_position);
+        stem.tail_gain = stem.gain;
+        const auto length = stem.tail_end - stem.tail_position;
+        stem.tail_release_per_frame = length ? stem.gain / length : 0.0f;
+    }
+    stem.gain = stem.gain_target = 0.0f;
+    stem.in_segment = false;
+    stem.ended = true;
+}
+
+size_t Scheduler::chooseVariation(const SceneSegment& segment,
+                                  bool repeat_cycle) {
+    const size_t count = segment.pool.size();
+    if (count <= 1) return 0;
+    if (segment.loop_mode != "random_variation") {
+        return repeat_cycle ? (pool_index_ + 1) % count : 0;
+    }
+    // An audio-thread-local PRNG avoids allocations and system calls.
+    variation_state_ ^= variation_state_ >> 12;
+    variation_state_ ^= variation_state_ << 25;
+    variation_state_ ^= variation_state_ >> 27;
+    const uint64_t draw = variation_state_ * 0x2545f4914f6cdd1dULL;
+    if (!repeat_cycle) return static_cast<size_t>(draw % count);
+    // Select from every index except the one that just played.
+    const size_t index = static_cast<size_t>(draw % (count - 1));
+    return index >= pool_index_ ? index + 1 : index;
 }
 
 void Scheduler::switchSegment(const SceneSegment& segment,
-                              int32_t crossfade_ms) {
+                              int32_t crossfade_ms, double downbeat, bool repeat_cycle) {
+    const uint64_t tail = current_segment_ && !repeat_cycle
+        ? static_cast<uint64_t>(sample_rate_) * std::max(0, current_segment_->tail_ms) / 1000
+        : 0;
     for (auto& entry : stems_) {
-        setStemGainLinear(entry.second, 0.0f, crossfade_ms);
-    }
-    for (const auto& stem : segment.stems) {
-        auto it = stems_.find(stem);
-        if (it != stems_.end()) {
-            it->second.source->restart();
-            setStemGainLinear(it->second, 1.0f, crossfade_ms);
+        auto& stem = entry.second;
+        if (stem.in_segment && tail) releaseStem(stem, tail);
+        else {
+            stem.in_segment = false;
+            setStemGainLinear(stem, 0.0f, crossfade_ms);
         }
     }
-    if (!segment.pool.empty()) {
-        const std::string& chosen =
-            segment.pool[pool_index_ % segment.pool.size()];
-        auto it = stems_.find(chosen);
-        if (it != stems_.end()) {
-            it->second.source->restart();
-            setStemGainLinear(it->second, 1.0f, crossfade_ms);
-        }
-    }
+    const uint64_t pickup = pickupFrames(segment);
+    const auto lead = std::max<int64_t>(0, roundedFrames(downbeat) - sample_position_);
+    const uint64_t skip = pickup - std::min<uint64_t>(pickup, lead);
+    const double cycle = segment.bars > 0
+        ? std::max(1.0, samples_per_beat_ * scene_.beats_per_bar * segment.bars) : 0.0;
+    const bool once = segment.loop_mode == "play_once_then_outro";
+    double pcm_duration = 1.0;
+    pool_index_ = chooseVariation(segment, repeat_cycle);
+    auto start = [&](const std::string& name) {
+        const auto found = stems_.find(name);
+        if (found == stems_.end()) return;
+        auto& stem = found->second;
+        const uint64_t eof = stem.source->frameCount();
+        stem.body_end = cycle > 0.0 && (once || pickup || segment.tail_ms > 0)
+            ? std::min<uint64_t>(eof, pickup + roundedFrames(downbeat + cycle) -
+                                                roundedFrames(downbeat)) : eof;
+        const uint64_t body_start = std::min(pickup, stem.body_end);
+        stem.position = std::min(skip, stem.body_end);
+        stem.loop_start = once ? stem.body_end : body_start;
+        stem.in_segment = true;
+        stem.ended = false;
+        pcm_duration = std::max(pcm_duration, static_cast<double>(stem.body_end - body_start));
+        setStemGainLinear(stem, 1.0f, crossfade_ms);
+    };
+    for (const auto& stem : segment.stems) start(stem);
+    if (!segment.pool.empty()) start(segment.pool[pool_index_]);
+    next_variation_sample_ = once || (!segment.pool.empty() && cycle > 0.0)
+        ? downbeat + (cycle > 0.0 ? cycle : pcm_duration) : 0.0;
     current_segment_ = &segment;
-    segment_start_bar_ = currentBar();
     publishIds();
 }
 
@@ -215,31 +337,72 @@ void Scheduler::requestSegment(const std::string& segment_id) {
     if (!current_segment_ || segment_id == current_segment_->id) return;
     const SceneSegment* target = scene_.findSegment(segment_id);
     if (!target) return;
-    std::string_view quantize = "next_bar";
-    int32_t crossfade_ms = 150;
-    if (const SceneTransition* transition =
-            scene_.findTransition(current_segment_->id, segment_id)) {
-        quantize = transition->quantize;
-        crossfade_ms = transition->crossfade_ms;
+    const auto* transition = scene_.findTransition(current_segment_->id, segment_id);
+    scheduleSwitch(*target, transition);
+}
+
+void Scheduler::scheduleSwitch(const SceneSegment& target,
+                               const SceneTransition* transition, bool at_body_end) {
+    const std::string_view quantize = transition
+        ? std::string_view(transition->quantize) : std::string_view("next_bar");
+    const int32_t crossfade = transition ? std::max(0, transition->crossfade_ms) : 150;
+    const int64_t pickup = pickupFrames(target);
+    double quantum = samples_per_beat_ * scene_.beats_per_bar;
+    if (at_body_end || quantize == "immediate") quantum = 0.0;
+    else if (quantize == "next_beat") quantum = samples_per_beat_;
+    else if (quantize == "next_phrase") quantum *= 4.0;
+    // A transition's grid is anchored to the scene clock, not request time.
+    const int64_t earliest = sample_position_ + std::max<int64_t>(1, pickup);
+    const int64_t downbeat = quantum == 0.0 ? sample_position_ + pickup :
+        roundedFrames(std::ceil(earliest / quantum) * quantum);
+    const StemSource* bridge = nullptr;
+    if (transition && !transition->bridge_clip.empty()) {
+        const auto found = stems_.find(transition->bridge_clip);
+        if (found != stems_.end()) bridge = found->second.source.get();
     }
-    double boundary_samples = samples_per_beat_ * scene_.beats_per_bar;
-    if (quantize == "immediate") {
-        pending_segment_ = nullptr;
-        pending_at_sample_ = -1;
-        pool_index_ = 0;
-        switchSegment(*target, crossfade_ms);
-        return;
+    // Start the fill before the incoming pickup when there is room. A late
+    // fill starts now and may overlap the incoming segment rather than loop.
+    const int64_t pickup_at = std::max(sample_position_, downbeat - pickup);
+    const int64_t bridge_at = bridge ? pickup_at - static_cast<int64_t>(
+        std::min<uint64_t>(bridge->frameCount(), pickup_at - sample_position_)) : -1;
+    pending_ = {&target, bridge, bridge_at, pickup_at, downbeat, crossfade};
+    applyScheduledSwitch();
+}
+
+void Scheduler::applyScheduledSwitch() {
+    if (pending_.bridge_at >= 0 && sample_position_ >= pending_.bridge_at) {
+        bridge_ = pending_.bridge;
+        bridge_position_ = 0;
+        pending_.bridge_at = -1;
     }
-    if (quantize == "next_beat") {
-        boundary_samples = samples_per_beat_;
-    } else if (quantize == "next_phrase") {
-        boundary_samples = samples_per_beat_ * scene_.beats_per_bar * 4.0;
+    if (!pending_.target || sample_position_ < pending_.pickup_at) return;
+    const PendingSwitch next = pending_;
+    pending_ = {};
+    switchSegment(*next.target, next.crossfade_ms, next.downbeat);
+}
+
+void Scheduler::finishOneShot() {
+    next_variation_sample_ = 0.0;
+    const uint64_t tail = static_cast<uint64_t>(sample_rate_) *
+                          std::max(0, current_segment_->tail_ms) / 1000;
+    for (auto& entry : stems_) {
+        if (entry.second.in_segment) releaseStem(entry.second, tail);
     }
-    const double next = std::ceil((sample_position_ + 1) / boundary_samples) *
-                        boundary_samples;
-    pending_segment_ = target;
-    pending_at_sample_ = static_cast<int64_t>(next);
-    pending_crossfade_ms_ = crossfade_ms;
+    if (pending_.target) return; // explicit trigger wins
+    // No outro reference is defined by the score. Only a unique valid
+    // outgoing transition is an unambiguous continuation.
+    const SceneTransition* exit = nullptr;
+    const SceneSegment* target = nullptr;
+    for (const auto& transition : scene_.transitions) {
+        if (transition.from != current_segment_->id || transition.to == transition.from)
+            continue;
+        const auto* candidate = scene_.findSegment(transition.to);
+        if (!candidate) continue;
+        if (exit) return;
+        exit = &transition;
+        target = candidate;
+    }
+    if (target) scheduleSwitch(*target, exit, /*at_body_end=*/true);
 }
 
 void Scheduler::runActions(const std::vector<TriggerAction>& actions) {
@@ -260,6 +423,113 @@ double Scheduler::peerDistanceMeters() const {
     if (!has_env_ || !has_peer_) return -1.0;
     return geo::haversineMeters(env_.lat_wgs84, env_.lng_wgs84, peer_lat_,
                                 peer_lng_);
+}
+
+std::vector<Scheduler::RouteSpan> Scheduler::buildRouteSpans(const Scene& scene) {
+    std::vector<RouteSpan> spans;
+    for (size_t i = 0; i < scene.edges.size(); ++i) {
+        const auto& edge = scene.edges[i];
+        const auto* from = scene.findNode(edge.from);
+        const auto* to = scene.findNode(edge.to);
+        if (!from || !to || from == to) continue;
+        const RoutePoint first{from->lat_wgs84, from->lng_wgs84};
+        const RoutePoint last{to->lat_wgs84, to->lng_wgs84};
+        if (!validPoint(first) || !validPoint(last)) continue;
+        auto points = decodePolyline(edge.polyline);
+        if (points.size() < 2 ||
+            geo::haversineMeters(first.lat, first.lng, points.front().lat, points.front().lng) > 25.0 ||
+            geo::haversineMeters(last.lat, last.lng, points.back().lat, points.back().lng) > 25.0) {
+            points = {first, last};
+        } else {
+            points.front() = first;
+            points.back() = last;
+        }
+        const size_t begin = spans.size();
+        double length = 0.0;
+        for (size_t j = 1; j < points.size(); ++j) {
+            const auto a = points[j - 1];
+            const auto b = points[j];
+            const double scale = kMetersPerDegree * std::cos((a.lat + b.lat) * kPi / 360.0);
+            const double east = std::remainder(b.lng - a.lng, 360.0) * scale;
+            const double north = (b.lat - a.lat) * kMetersPerDegree;
+            const double span_length = std::hypot(east, north);
+            if (span_length < 0.01) continue;
+            spans.push_back({i, a.lat, a.lng, east, north, scale, span_length, length, 1.0});
+            length += span_length;
+        }
+        if (length > 0.0 && std::isfinite(edge.distance_m) && edge.distance_m > 0.0) {
+            for (size_t j = begin; j < spans.size(); ++j)
+                spans[j].distance_scale = edge.distance_m / length;
+        }
+    }
+    return spans;
+}
+
+void Scheduler::matchRoute(const ctune_env_state_t& state) {
+    const SceneEdge* best = nullptr;
+    double best_score = std::numeric_limits<double>::infinity();
+    double best_progress = 0.0;
+    int heading_direction = 0;
+    const bool heading_valid = state.speed_mps > 0.5f &&
+                               state.heading_deg >= 0.0f && state.heading_deg <= 360.0f;
+    const double course = heading_valid ? state.heading_deg * kPi / 180.0 : 0.0;
+    const double heading_east = std::sin(course), heading_north = std::cos(course);
+    if (validPoint({state.lat_wgs84, state.lng_wgs84})) {
+        for (const auto& span : route_spans_) {
+            const auto& edge = scene_.edges[span.edge_index];
+            const double east = std::remainder(state.lng_wgs84 - span.lng, 360.0) * span.lng_scale;
+            const double north = (state.lat_wgs84 - span.lat) * kMetersPerDegree;
+            const double t = std::clamp((east * span.east_m + north * span.north_m) /
+                (span.length_m * span.length_m), 0.0, 1.0);
+            const double distance = std::hypot(east - t * span.east_m, north - t * span.north_m);
+            const double alignment = heading_valid
+                ? (heading_east * span.east_m + heading_north * span.north_m) / span.length_m
+                : 0.0;
+            const bool same = &edge == matched_edge_;
+            if (distance > (same ? 38.0 : 30.0)) continue;
+            const double score = distance - (same ? 5.0 : 0.0) - 6.0 * std::abs(alignment);
+            if (score >= best_score) continue;
+            best = &edge;
+            best_score = score;
+            best_progress = (span.start_m + t * span.length_m) * span.distance_scale;
+            heading_direction = alignment > 0.5 ? 1 : alignment < -0.5 ? -1 : 0;
+        }
+    }
+    if (!best || best != matched_edge_) {
+        direction_anchor_m_ = best_progress;
+        route_direction_ = heading_direction;
+    } else if (std::abs(best_progress - direction_anchor_m_) >= 5.0) {
+        route_direction_ = best_progress > direction_anchor_m_ ? 1 : -1;
+        direction_anchor_m_ = best_progress;
+    } else if (heading_direction != 0) {
+        route_direction_ = heading_direction;
+    }
+    matched_edge_ = best;
+    route_progress_m_ = best_progress;
+}
+
+bool Scheduler::matchesConditions(const SceneTrigger& trigger) const {
+    if (trigger.requires_edge && (!matched_edge_ ||
+        trigger.edge_from != matched_edge_->from || trigger.edge_to != matched_edge_->to))
+        return false;
+    if (trigger.has_progress_range && (!matched_edge_ || trigger.progress_min_m < 0.0 ||
+        route_progress_m_ < trigger.progress_min_m || route_progress_m_ > trigger.progress_max_m))
+        return false;
+    if (!trigger.direction.empty() && trigger.direction != "any" &&
+        (!matched_edge_ || !((trigger.direction == "forward" && route_direction_ > 0) ||
+          (trigger.direction == "reverse" && route_direction_ < 0))))
+        return false;
+    if (!trigger.weather.empty()) {
+        constexpr std::string_view names[] = {"unknown", "clear", "cloudy", "overcast",
+                                              "rain", "snow", "fog", "thunderstorm"};
+        const int weather = env_.weather_code >= 0 && env_.weather_code <= 7
+            ? env_.weather_code : CTUNE_WEATHER_UNKNOWN;
+        for (const auto& name : trigger.weather) {
+            if (name == "any" || name == names[weather]) return true;
+        }
+        return false;
+    }
+    return true;
 }
 
 void Scheduler::applyEnvironment(const ctune_env_state_t& state) {
@@ -298,25 +568,44 @@ void Scheduler::evaluateTriggers() {
     published_peer_distance_m_.store(peer_distance,
                                      std::memory_order_relaxed);
 
-    for (const auto& trigger : scene_.triggers) {
-        if (trigger.type == "zone_enter" || trigger.type == "zone_exit") {
+    for (size_t i = 0; i < scene_.triggers.size(); ++i) {
+        const auto& trigger = scene_.triggers[i];
+        auto& state = trigger_state_[i];
+        const bool allowed = matchesConditions(trigger);
+        if (trigger.type == "route_progress" && trigger.has_progress_range) {
+            // Fire once per visit to the range. Direction or weather changes
+            // alone do not rearm it until the walker leaves the margin.
+            const double margin = std::max(0.0, trigger.hysteresis_m);
+            if (state.fired && (state.edge != matched_edge_ ||
+                route_progress_m_ < trigger.progress_min_m - margin ||
+                route_progress_m_ > trigger.progress_max_m + margin)) {
+                state.fired = false;
+            }
+            if (!state.fired && allowed) {
+                state.fired = true;
+                state.edge = matched_edge_;
+                runActions(trigger.actions);
+            }
+        } else if (trigger.type == "zone_enter" || trigger.type == "zone_exit") {
             const SceneNode* node = scene_.findNode(trigger.target_node);
             if (!node) continue;
             const double d = geo::haversineMeters(
                 env_.lat_wgs84, env_.lng_wgs84, node->lat_wgs84,
                 node->lng_wgs84);
-            bool& inside = zone_inside_[trigger.id];
-            /* Schmitt trigger: enter at radius, leave only beyond
-             * radius + hysteresis, so GPS drift on the boundary does
-             * not flap the music. */
-            if (!inside && d <= node->radius_m) {
-                inside = true;
-                if (trigger.type == "zone_enter") runActions(trigger.actions);
-            } else if (inside && d > node->radius_m + trigger.hysteresis_m) {
-                inside = false;
-                if (trigger.type == "zone_exit") runActions(trigger.actions);
+            // Track geometry independently of conditions. A zone_enter can
+            // still fire once on this visit when its conditions become true.
+            if (!state.inside && d <= node->radius_m) {
+                state.inside = true;
+            } else if (state.inside && d > node->radius_m + trigger.hysteresis_m) {
+                state.inside = false;
+                state.fired = false;
+                if (allowed && trigger.type == "zone_exit") runActions(trigger.actions);
             }
-        } else if (trigger.type == "rtpc_continuous" &&
+            if (state.inside && !state.fired && allowed && trigger.type == "zone_enter") {
+                state.fired = true;
+                runActions(trigger.actions);
+            }
+        } else if (allowed && trigger.type == "rtpc_continuous" &&
                    trigger.source == "peer_distance_m") {
             const double span = trigger.range_far_m - trigger.range_near_m;
             double t = 0.0;
@@ -328,17 +617,16 @@ void Scheduler::evaluateTriggers() {
                               (trigger.rtpc_db_near - trigger.rtpc_db_far) *
                                   t * t;
             setStemGainDb(trigger.rtpc_stem, db, 250);
-        } else if (trigger.type == "multiplayer_rendezvous" &&
+        } else if (allowed && trigger.type == "multiplayer_rendezvous" &&
                    peer_distance >= 0.0) {
             const SceneNode* node = scene_.findNode(trigger.target_node);
             if (!node) continue;
             const double d = geo::haversineMeters(
                 env_.lat_wgs84, env_.lng_wgs84, node->lat_wgs84,
                 node->lng_wgs84);
-            bool& fired = rendezvous_fired_[trigger.id];
-            if (!fired && d <= node->radius_m &&
+            if (!state.fired && d <= node->radius_m &&
                 peer_distance <= trigger.max_peer_distance_m) {
-                fired = true;
+                state.fired = true;
                 runActions(trigger.actions);
             }
         }
@@ -352,6 +640,7 @@ void Scheduler::render(float* interleaved_out, uint32_t frames) {
     EnvMessage env_message;
     bool env_changed = false;
     while (env_queue_.pop(env_message)) {
+        if (!route_spans_.empty()) matchRoute(env_message.state);
         env_ = env_message.state;
         env_changed = true;
     }
@@ -383,29 +672,30 @@ void Scheduler::render(float* interleaved_out, uint32_t frames) {
 
     uint32_t rendered = 0;
     while (rendered < frames) {
-        if (pending_at_sample_ >= 0 &&
-            sample_position_ >= pending_at_sample_) {
-            if (const SceneSegment* target = pending_segment_) {
-                pool_index_ = 0;
-                switchSegment(*target, pending_crossfade_ms_);
-            }
-            pending_at_sample_ = -1;
-            pending_segment_ = nullptr;
-        }
-        /* Variation pool rotation at the segment's bar cycle end. */
-        if (const SceneSegment* current = current_segment_) {
-            if (!current->pool.empty() && current->bars > 0 &&
-                currentBar() - segment_start_bar_ >= current->bars) {
-                pool_index_ = (pool_index_ + 1) % current->pool.size();
-                switchSegment(*current, 300);
+        applyScheduledSwitch();
+        if (next_variation_sample_ > 0.0 &&
+            static_cast<double>(sample_position_) >= next_variation_sample_) {
+            if (current_segment_->loop_mode == "play_once_then_outro") {
+                finishOneShot();
+            } else {
+                switchSegment(*current_segment_, 300, next_variation_sample_,
+                              /*repeat_cycle=*/true);
             }
         }
 
         uint32_t chunk = std::min<uint32_t>(128, frames - rendered);
-        if (pending_at_sample_ > sample_position_) {
-            chunk = std::min<uint32_t>(
-                chunk,
-                static_cast<uint32_t>(pending_at_sample_ - sample_position_));
+        const auto splitAt = [&](int64_t frame) {
+            if (frame > sample_position_ && frame - sample_position_ < chunk)
+                chunk = static_cast<uint32_t>(frame - sample_position_);
+        };
+        splitAt(pending_.bridge_at);
+        splitAt(pending_.pickup_at);
+        if (next_variation_sample_ > 0.0) {
+            const double until_cycle = std::ceil(next_variation_sample_) -
+                                       static_cast<double>(sample_position_);
+            if (until_cycle > 0.0 && until_cycle < chunk) {
+                chunk = static_cast<uint32_t>(until_cycle);
+            }
         }
         float* dst = interleaved_out + rendered * channels_;
         for (auto& entry : stems_) {
@@ -416,9 +706,25 @@ void Scheduler::render(float* interleaved_out, uint32_t frames) {
                     ? 1.0f
                     : 1.0f - std::pow(1.0f - alpha, static_cast<float>(chunk));
             channel.gain += (channel.gain_target - channel.gain) * factor;
-            if (channel.gain > 0.0001f || channel.gain_target > 0.0001f) {
-                channel.source->mixInto(dst, chunk, channel.gain);
+            const bool audible = channel.gain > 0.0001f || channel.gain_target > 0.0001f;
+            if (!channel.ended && (audible || channel.in_segment)) {
+                channel.source->mixInto(dst, chunk, audible ? channel.gain : 0.0f,
+                    channel.position, channel.body_end, channel.loop_start);
             }
+            if (channel.tail_position < channel.tail_end) {
+                const auto count = static_cast<uint32_t>(std::min<uint64_t>(
+                    chunk, channel.tail_end - channel.tail_position));
+                channel.source->mixInto(dst, count, channel.tail_gain,
+                    channel.tail_position, channel.tail_end, channel.tail_end,
+                    channel.tail_release_per_frame);
+                channel.tail_gain = std::max(0.0f, channel.tail_gain -
+                                                   channel.tail_release_per_frame * count);
+            }
+        }
+        if (bridge_) {
+            const auto end = bridge_->frameCount();
+            bridge_->mixInto(dst, chunk, 1.0f, bridge_position_, end, end);
+            if (bridge_position_ == end) bridge_ = nullptr;
         }
         /* Reverb: single feedback comb per channel, wet smoothed. */
         const float wet_factor =

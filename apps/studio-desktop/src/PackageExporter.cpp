@@ -11,6 +11,7 @@
 #include <QJsonObject>
 #include <QSaveFile>
 #include <QSet>
+#include <QTemporaryDir>
 #include <QTemporaryFile>
 #include <QtEndian>
 
@@ -301,6 +302,7 @@ QByteArray buildManifest(const QJsonObject& root, const QString& version,
 
 ExportResult PackageExporter::exportPackage(const QString& score_path,
                                             const QString& output_path,
+                                            const QByteArray& expected_score_bytes,
                                             const QString& version,
                                             const QString& author) {
     ExportResult result;
@@ -313,6 +315,10 @@ ExportResult PackageExporter::exportPackage(const QString& score_path,
         return result;
     }
     const QByteArray score_bytes = score_file.readAll();
+    if (score_file.error() != QFileDevice::NoError || score_bytes != expected_score_bytes) {
+        result.error = QStringLiteral("无法读取当前版本的乐谱；请重新打开后再导出");
+        return result;
+    }
     QJsonParseError parse_error;
     const QJsonDocument document =
         QJsonDocument::fromJson(score_bytes, &parse_error);
@@ -453,25 +459,66 @@ ExportResult PackageExporter::exportPackage(const QString& score_path,
         result.error = QStringLiteral("临时离线包写入失败：%1").arg(staged.errorString());
         return result;
     }
+    const QString staged_name = staged.fileName();
+    const qint64 staged_size = staged.size();
+    /* Close the writer before another reader opens the ZIP. This matters on
+     * platforms that do not allow a second handle while the temporary file is
+     * still open for writing. QTemporaryFile keeps the path until destruction. */
+    staged.close();
 
-    /* Validate before replacing a previously exported package. */
-    ctune_package_info_t info{};
-    const int32_t inspected = ctune_inspect_package(
-        staged.fileName().toUtf8().constData(), &info);
-    if (inspected != CTUNE_OK) {
-        result.error = QStringLiteral("导出包未通过 libctune 校验"
-                                      "（错误码 %1）")
-                           .arg(inspected);
+    /* Load into a fresh, stopped engine before touching the destination.
+     * ctune_load_package validates structure/checksums and decodes stems,
+     * with the engine's detailed asset error available to the creator. */
+    QTemporaryDir validation_dir;
+    if (!validation_dir.isValid()) {
+        result.error = QStringLiteral("无法创建临时目录以验证分轨解码");
+        return result;
+    }
+    ctune_engine_t* validation_engine = ctune_create(48000, 2);
+    if (!validation_engine) {
+        result.error = QStringLiteral("无法初始化音频引擎以验证分轨解码");
+        return result;
+    }
+    const QByteArray staged_path = staged_name.toUtf8();
+    const QByteArray extracted_path = validation_dir.path().toUtf8();
+    const int32_t loaded = ctune_load_package(
+        validation_engine, staged_path.constData(), extracted_path.constData(),
+        nullptr);
+    QString detail;
+    if (loaded != CTUNE_OK) {
+        const int32_t detail_length = ctune_get_last_error(nullptr, 0);
+        if (detail_length > 0) {
+            QByteArray buffer(detail_length + 1, '\0');
+            ctune_get_last_error(buffer.data(), buffer.size());
+            detail = QString::fromUtf8(buffer.constData()).trimmed();
+        }
+    }
+    ctune_stop(validation_engine);
+    ctune_destroy(validation_engine);
+    if (loaded != CTUNE_OK) {
+        const bool audio_failure = loaded == CTUNE_ERR_ASSET_NOT_FOUND;
+        const QString prefix = audio_failure
+                                   ? QStringLiteral("导出包分轨解码失败")
+                                   : QStringLiteral("导出包验证失败");
+        result.error = detail.isEmpty()
+                           ? QStringLiteral("%1（错误码 %2）").arg(prefix).arg(loaded)
+                           : QStringLiteral("%1：%2").arg(prefix, detail);
         return result;
     }
 
+    QFile staged_reader(staged_name);
+    if (staged_size <= 0 || !staged_reader.open(QIODevice::ReadOnly) ||
+        staged_reader.size() != staged_size) {
+        result.error = QStringLiteral("无法读取已验证的临时导出包");
+        return result;
+    }
     QSaveFile out(output_path);
-    if (!staged.seek(0) || !out.open(QIODevice::WriteOnly)) {
+    if (!out.open(QIODevice::WriteOnly)) {
         result.error = QStringLiteral("无法保存导出包：%1").arg(output_path);
         return result;
     }
-    for (qint64 remaining = staged.size(); remaining > 0;) {
-        const QByteArray chunk = staged.read(std::min(remaining, kChunkBytes));
+    for (qint64 remaining = staged_size; remaining > 0;) {
+        const QByteArray chunk = staged_reader.read(std::min(remaining, kChunkBytes));
         if (chunk.isEmpty() || out.write(chunk) != chunk.size()) {
             out.cancelWriting();
             result.error = QStringLiteral("写入导出包失败：%1").arg(output_path);

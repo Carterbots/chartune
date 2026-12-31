@@ -5,6 +5,10 @@
 /apps/walk-android/.cxx/
 /apps/walk-android/build/
 
+# Walk iOS: generated project and locally built engine
+/apps/walk-ios/ChartuneWalk.xcodeproj/
+/apps/walk-ios/Frameworks/libctune.xcframework/
+
 # Out-of-source CMake builds and release staging
 /build/
 /apps/studio-desktop/build/

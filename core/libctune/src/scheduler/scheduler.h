@@ -32,7 +32,7 @@ namespace ctune {
  * to the next beat/bar/phrase boundary (horizontal re-sequencing),
  * micro emotion changes apply immediately through smoothed stem gains
  * and reverb wet (vertical re-orchestration). Playback speed is never
- * time-stretched; segments loop integer bars until the walker moves.
+ * time-stretched; body loops, pickups and transitions share the musical clock.
  */
 class Scheduler {
 public:
@@ -43,12 +43,14 @@ public:
     int32_t loadScene(const std::string& json_text,
                       const std::string& asset_dir,
                       ctune_asset_resolver_t resolver = nullptr,
-                      void* resolver_data = nullptr);
+                      void* resolver_data = nullptr,
+                      std::string* failed_stem = nullptr);
     /* Adopt an already-parsed score (the package reader parses it once
      * during validation) and decode every referenced stem. */
     int32_t loadScene(Scene scene, const std::string& asset_dir,
                       ctune_asset_resolver_t resolver = nullptr,
-                      void* resolver_data = nullptr);
+                      void* resolver_data = nullptr,
+                      std::string* failed_stem = nullptr);
 
     void updateEnvironment(const ctune_env_state_t& state);
     void updatePeer(double lat_wgs84, double lng_wgs84,
@@ -83,6 +85,34 @@ private:
         float gain = 0.0f;        /* current, audio thread only */
         float gain_target = 0.0f; /* audio thread only */
         float ramp_coeff = 0.0f;  /* per-sample one-pole coefficient */
+        uint64_t position = 0;
+        uint64_t body_end = 0;
+        uint64_t loop_start = 0;
+        bool in_segment = false;
+        bool ended = false;
+        uint64_t tail_position = 0;
+        uint64_t tail_end = 0;
+        float tail_gain = 0.0f;
+        float tail_release_per_frame = 0.0f;
+    };
+    struct PendingSwitch {
+        const SceneSegment* target = nullptr;
+        const StemSource* bridge = nullptr;
+        int64_t bridge_at = -1;
+        int64_t pickup_at = -1;
+        int64_t downbeat = 0;
+        int32_t crossfade_ms = 150;
+    };
+    struct TriggerState {
+        bool inside = false;
+        bool fired = false;
+        const SceneEdge* edge = nullptr;
+    };
+    struct RouteSpan {
+        size_t edge_index;
+        double lat, lng;
+        double east_m, north_m, lng_scale, length_m;
+        double start_m, distance_scale;
     };
     struct EnvMessage {
         ctune_env_state_t state;
@@ -96,9 +126,20 @@ private:
 
     void applyEnvironment(const ctune_env_state_t& state);
     void evaluateTriggers();
+    static std::vector<RouteSpan> buildRouteSpans(const Scene& scene);
+    void matchRoute(const ctune_env_state_t& state);
+    bool matchesConditions(const SceneTrigger& trigger) const;
     void runActions(const std::vector<TriggerAction>& actions);
     void requestSegment(const std::string& segment_id);
-    void switchSegment(const SceneSegment& segment, int32_t crossfade_ms);
+    void scheduleSwitch(const SceneSegment& target, const SceneTransition* transition,
+                        bool at_body_end = false);
+    void applyScheduledSwitch();
+    void finishOneShot();
+    void releaseStem(StemChannel& stem, uint64_t tail_frames);
+    void switchSegment(const SceneSegment& segment, int32_t crossfade_ms,
+                       double downbeat, bool repeat_cycle = false);
+    int64_t pickupFrames(const SceneSegment& segment) const;
+    size_t chooseVariation(const SceneSegment& segment, bool repeat_cycle);
     void setStemGainDb(const std::string& stem, double db, int32_t ramp_ms);
     void setStemGainLinear(StemChannel& channel, float linear,
                            int32_t ramp_ms);
@@ -127,16 +168,21 @@ private:
     double peer_lng_ = 0.0;
     /* Pointers into scene_, valid until the next stopped scene load. */
     const SceneSegment* current_segment_ = nullptr;
-    const SceneSegment* pending_segment_ = nullptr;
     const SceneNode* nearest_node_ = nullptr;
-    int64_t pending_at_sample_ = -1; /* absolute sample of the switch */
-    int32_t pending_crossfade_ms_ = 150;
+    PendingSwitch pending_;
+    const StemSource* bridge_ = nullptr;
+    uint64_t bridge_position_ = 0;
+    std::vector<RouteSpan> route_spans_;
+    const SceneEdge* matched_edge_ = nullptr;
+    double route_progress_m_ = 0.0;
+    double direction_anchor_m_ = 0.0;
+    int route_direction_ = 0;
     int64_t sample_position_ = 0;
     double samples_per_beat_ = 0.0;
-    int64_t segment_start_bar_ = 0;
+    double next_variation_sample_ = 0.0;
     size_t pool_index_ = 0;
-    std::unordered_map<std::string, bool> zone_inside_;
-    std::unordered_map<std::string, bool> rendezvous_fired_;
+    uint64_t variation_state_ = 0;
+    std::vector<TriggerState> trigger_state_;
     float reverb_wet_ = 0.0f;
     float reverb_wet_target_ = 0.0f;
     float reverb_ramp_coeff_ = 0.0f;

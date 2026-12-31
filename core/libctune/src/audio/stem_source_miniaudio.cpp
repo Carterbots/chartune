@@ -1,6 +1,7 @@
 /* Stem decoding via miniaudio (.ogg Vorbis and .wav). Stems are
  * decoded fully into memory at scene-load time so the audio thread
  * only ever reads a flat float buffer. */
+#include <algorithm>
 #include <vector>
 
 #include "miniaudio.h"
@@ -15,23 +16,37 @@ public:
     MemoryStemSource(std::vector<float> samples, int32_t channels)
         : samples_(std::move(samples)), channels_(channels) {}
 
-    void mixInto(float* dst, uint32_t frames, float gain) override {
-        const size_t total_frames = samples_.size() / channels_;
-        if (total_frames == 0) return;
-        for (uint32_t frame = 0; frame < frames; ++frame) {
-            const float* src = &samples_[position_ * channels_];
-            for (int32_t ch = 0; ch < channels_; ++ch) {
-                dst[frame * channels_ + ch] += src[ch] * gain;
+    uint64_t frameCount() const override { return samples_.size() / channels_; }
+
+    void mixInto(float* dst, uint32_t frames, float gain, uint64_t& position,
+                 uint64_t end_frame, uint64_t loop_start,
+                 float gain_step) const override {
+        if (gain == 0.0f) {
+            // Muted segment layers still follow the musical clock.
+            if (position < end_frame) position += frames;
+            if (position >= end_frame) {
+                position = loop_start < end_frame
+                    ? loop_start + (position - end_frame) % (end_frame - loop_start)
+                    : end_frame;
             }
-            position_ = (position_ + 1) % total_frames;
+            return;
+        }
+        for (uint32_t frame = 0; frame < frames; ++frame) {
+            if (position >= end_frame) {
+                if (loop_start >= end_frame) break;
+                position = loop_start;
+            }
+            const float* src = &samples_[position++ * channels_];
+            const float frame_gain = std::max(0.0f, gain - gain_step * frame);
+            for (int32_t ch = 0; ch < channels_; ++ch) {
+                dst[frame * channels_ + ch] += src[ch] * frame_gain;
+            }
         }
     }
-    void restart() override { position_ = 0; }
 
 private:
     std::vector<float> samples_;
     int32_t channels_;
-    size_t position_ = 0;
 };
 
 } // namespace

@@ -236,6 +236,14 @@ void checkAudioReferences(const std::filesystem::path& dir) {
         writeFile(path, scorePackage(invalid, "test"));
         CHECK(ctune_inspect_package(path.c_str(), nullptr) == CTUNE_ERR_INVALID_PACKAGE);
     }
+    writeFile(path, scorePackage(score, "not audio"));
+    auto* invalid_audio_engine = ctune_create(48000, 2);
+    CHECK(ctune_load_package(invalid_audio_engine, path.c_str(), target.c_str(),
+                             nullptr) == CTUNE_ERR_ASSET_NOT_FOUND);
+    char error_detail[256]{};
+    ctune_get_last_error(error_detail, static_cast<int32_t>(sizeof(error_detail)));
+    CHECK(std::string(error_detail).find("audio/piano.ogg") != std::string::npos);
+    ctune_destroy(invalid_audio_engine);
 #ifdef CTUNE_TEST_VORBIS_FILE
     std::ifstream input(CTUNE_TEST_VORBIS_FILE, std::ios::binary);
     const std::string ogg{std::istreambuf_iterator<char>(input), {}};
@@ -252,6 +260,67 @@ void checkAudioReferences(const std::filesystem::path& dir) {
     ctune_destroy(engine);
 #endif
 }
+
+#ifdef CTUNE_TEST_VORBIS_FILE
+// Constant PCM levels distinguish pickup/body/tail without bundled music.
+void writeTestWav(const std::filesystem::path& path, const std::vector<int16_t>& pcm) {
+    const auto bytes = static_cast<uint32_t>(2 * pcm.size());
+    std::string wav = "RIFF";
+    append32(wav, 36 + bytes);
+    wav += "WAVEfmt ";
+    append32(wav, 16);
+    append16(wav, 1); // integer PCM
+    append16(wav, 1); // mono
+    append32(wav, 8000);
+    append32(wav, 16000);
+    append16(wav, 2);
+    append16(wav, 16);
+    wav += "data";
+    append32(wav, bytes);
+    for (const auto value : pcm) append16(wav, static_cast<uint16_t>(value));
+    writeFile(path, wav);
+}
+
+void checkTransitionAudio(const std::filesystem::path& dir) {
+    writeTestWav(dir / "fill.wav", std::vector<int16_t>(160, 8192));
+    std::vector<int16_t> once(8000, 8192);
+    std::fill(once.begin(), once.begin() + 4000, 4096);
+    once.resize(8160, 16384);
+    writeTestWav(dir / "once.wav", once);
+    const auto assets = dir.string();
+    constexpr const char* score = R"({
+        "meta":{"bpm":120,"time_signature":[1,4]},
+        "route_graph":{"nodes":[{"id":"gate","lat":0,"lng":0}]},
+        "music_graph":{"segments":{"intro":{},"once":{
+          "bars":1,"loop_mode":"play_once_then_outro","stems":["once.wav"],
+          "pickup_beats":1,"tail_ms":20}},"transitions":[
+          {"from":"intro","to":"once","quantize":"next_bar",
+           "crossfade_ms":0,"bridge_clip":"fill.wav"}]},
+        "triggers":[{"id":"gate","type":"zone_enter","target_node":"gate",
+                     "actions":[{"cmd":"goto_segment","segment":"once"}]}]})";
+    auto* engine = ctune_create(8000, 1);
+    CHECK(engine != nullptr);
+    if (!engine) return;
+    CHECK(ctune_load_scene_json(engine, score, assets.c_str()) == CTUNE_OK);
+    float first = 0;
+    ctune_render(engine, &first, 1);
+    ctune_env_state_t fix{};
+    fix.timestamp_utc_ms = 1710000000000LL;
+    ctune_update_environment(engine, &fix);
+    std::vector<float> samples(12200);
+    ctune_render(engine, samples.data(), static_cast<uint32_t>(samples.size()));
+    auto at = [&](size_t frame) { return samples.at(frame - 1); };
+    CHECK(at(3839) == 0.0f);
+    CHECK(at(3840) > 0.24f); // bridge before the pickup, played once
+    CHECK(at(4000) > 0.12f && at(4000) < 0.13f);
+    CHECK(at(7999) < 0.13f);
+    CHECK(at(8000) > 0.24f && at(8000) < 0.26f);
+    CHECK(at(12000) > 0.49f); // authored tail, not a restart of the pickup
+    CHECK(at(12159) > 0.0f && at(12159) < 0.01f);
+    CHECK(at(12160) == 0.0f);
+    ctune_destroy(engine);
+}
+#endif
 
 int32_t countingProgress(void* user_data, int64_t done, int64_t total) {
     int* calls = static_cast<int*>(user_data);
@@ -277,6 +346,9 @@ void run_package_tests() {
     std::filesystem::remove_all(dir, ec);
     std::filesystem::create_directories(dir);
     checkAudioReferences(dir);
+#ifdef CTUNE_TEST_VORBIS_FILE
+    checkTransitionAudio(dir);
+#endif
 
     const std::filesystem::path package_path = dir / "test.ctune";
     writeFile(package_path, buildZip(packageEntries(false, false)));

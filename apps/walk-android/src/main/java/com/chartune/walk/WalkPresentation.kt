@@ -60,24 +60,38 @@ internal fun WalkingScreen(
             WalkingPulse()
             WalkingHeading(state.selectedScene?.title ?: "行走中", state.playback)
             WalkingDetails(state, echoState)
-            EchoActions(
-                recordLabel = "录回声",
-                listLabel = "附近回声 ${echoState.nearbyEchoes.size}",
-                onRecordEcho = onRecordEcho,
-                onOpenEchoList = onOpenEchoList,
-            )
+            if (state.selectedScene?.isLocalImport != true) {
+                EchoActions(
+                    recordLabel = "录回声",
+                    listLabel = "附近回声 ${echoState.nearbyEchoes.size}",
+                    onRecordEcho = onRecordEcho,
+                    onOpenEchoList = onOpenEchoList,
+                )
+            }
         }
-        WalkingFooter(onFinishWalk)
+        WalkingFooter(state.arrivalStatus, onFinishWalk)
     }
 }
 
 @Composable
-private fun WalkingFooter(onFinishWalk: () -> Unit) {
+private fun WalkingFooter(arrivalStatus: WalkArrivalStatus, onFinishWalk: () -> Unit) {
     Surface(color = SlatePanel, modifier = Modifier.fillMaxWidth()) {
-        Column {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
             HorizontalDivider(thickness = WALK_BORDER_WIDTH, color = ContourLine)
+            val status = when (arrivalStatus) {
+                WalkArrivalStatus.UNKNOWN_ENDPOINT -> "此路线暂无法确认终点"
+                WalkArrivalStatus.EN_ROUTE -> "尚未确认到达终点"
+                WalkArrivalStatus.ARRIVED -> "已到达终点"
+            }
+            Text(
+                status,
+                modifier = Modifier.padding(horizontal = WALK_PAGE_PADDING).padding(top = WALK_ITEM_SPACING),
+                color = if (arrivalStatus == WalkArrivalStatus.ARRIVED) MorningAmber else TextMuted,
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center,
+            )
             WalkOutlinedAction(
-                label = "结束这次行走",
+                label = if (arrivalStatus == WalkArrivalStatus.ARRIVED) "结束并查看完走结果" else "结束这次行走",
                 onClick = onFinishWalk,
                 modifier = Modifier
                     .padding(horizontal = WALK_PAGE_PADDING, vertical = WALK_ITEM_SPACING)
@@ -201,10 +215,15 @@ internal fun FinishedScreen(
     onOpenEchoList: () -> Unit,
     onBackToDiscover: () -> Unit,
 ) {
+    val (title, description) = when (state.finishResult) {
+        WalkFinishResult.COMPLETED -> "完走" to "已确认到达终点。再走一遍，会听见不一样的声部。"
+        WalkFinishResult.ENDED_EARLY -> "提前结束" to "结束时尚未确认到达终点，本次不计为完走。"
+        WalkFinishResult.UNVERIFIED, null -> "行走已结束" to "此路线暂无法确认终点，本次不计为完走。"
+    }
     ActivePage {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                "完走",
+                title,
                 modifier = Modifier.semantics { heading() },
                 color = TextPrimary,
                 fontSize = 30.sp,
@@ -216,17 +235,19 @@ internal fun FinishedScreen(
         }
         FinishedSummary(state)
         Text(
-            "这条路已经有了自己的原声带。再走一遍，会听见不一样的声部。",
+            description,
             color = TextMuted,
             fontSize = 14.sp,
             textAlign = TextAlign.Center,
         )
-        EchoActions(
-            recordLabel = "在此留一段回声",
-            listLabel = "我的回声",
-            onRecordEcho = onRecordEcho,
-            onOpenEchoList = onOpenEchoList,
-        )
+        if (state.selectedScene?.isLocalImport != true) {
+            EchoActions(
+                recordLabel = "在此留一段回声",
+                listLabel = "我的回声",
+                onRecordEcho = onRecordEcho,
+                onOpenEchoList = onOpenEchoList,
+            )
+        }
         WalkPrimaryButton("回到发现", onClick = onBackToDiscover)
     }
 }

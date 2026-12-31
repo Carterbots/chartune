@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QString>
 
 #include "ScoreLint.h"
@@ -26,7 +27,7 @@
  * cannot decode.
  *
  * Export is refused while Lint reports errors. The finished file
- * is re-validated with ctune_inspect_package before success is
+ * is re-validated with ctune_load_package before success is
  * reported, and written atomically (QSaveFile), so a failed export
  * never leaves a half-written .ctune behind. */
 
@@ -47,6 +48,7 @@ public:
      * overrides meta.author / meta.creator when non-empty. */
     static ExportResult exportPackage(const QString& score_path,
                                       const QString& output_path,
+                                      const QByteArray& expected_score_bytes,
                                       const QString& version = QString(),
                                       const QString& author = QString());
 };

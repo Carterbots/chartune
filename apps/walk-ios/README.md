@@ -1,98 +1,145 @@
 # chartune Walk — iOS
 
-Swift 5.10+ / SwiftUI client. It drives the shared C++20 engine
-(`core/libctune`) through its pure-C interface; no UIKit is used
-outside the MapKit encapsulation in `MapAdapter.swift`.
+SwiftUI iOS client. It drives the shared C++20 engine (`core/libctune`)
+through its pure-C interface. The repository includes an XcodeGen
+specification (`project.yml`) so the Xcode project can be regenerated
+rather than checked in as a machine-local `.xcodeproj`.
 
 ## Files
 
 | File | Responsibility |
 | --- | --- |
 | `ChartuneWalkApp.swift` | `@main` SwiftUI app entry, dark appearance |
-| `ContentView.swift` | Discovery list, preparation, eyes-free walking UI and finish page (see [visual identity §5.1](../../docs/architecture.md#51-品牌与视觉设计系统visual-identity)) |
-| `Models.swift` | `WalkScene` / `SceneNode` / `PeerState` / weather + playback snapshots and `AppConfig`; explicit `lat`/`lng` WGS-84 fields, UTC-ms timestamps, meter distances |
-| `SceneClient.swift` | Nearby catalogue, downloaded-scene index, package download and verification/preparation through libctune |
-| `EngineBridge.swift` | Owns the opaque `ctune_engine_t`, wraps create/load/update/start/stop/state queries, AVAudioSession + interruption handling |
-| `WalkAppearance.swift` | Shared SwiftUI colors, typography and layout helpers used across screens |
-| `ChartuneWalk-Bridging-Header.h` | Imports `ctune_api.h` into Swift |
-| `MapAdapter.swift` | `MapAdapter` protocol; `AppleMapAdapter` uses MapKit with WGS-84↔GCJ-02 conversion contained in the adapter. `MapLibreMapAdapter` currently draws an in-app projected SwiftUI canvas in native WGS-84; it does not link the MapLibre SDK or render OSM tiles. |
-| `LocationManager.swift` | CoreLocation WGS-84 updates throttled to a 250 ms minimum interval; background behavior depends on the host app target capabilities and permissions configured below |
-| `WeatherClient.swift` | `GET /api/v1/weather` against the chartune backend only; no third-party weather key in the client |
-| `SyncClient.swift` | `wss://<host>/ws/sync` peer_state send/receive, 20 s ping heartbeat, reconnect backoff |
-| `WalkViewModel.swift` | State machine: discovering → preparing → walking/paused → finished; wires location → engine → weather → sync → Echo |
-| `EchoModels.swift` | Echo wire models mirroring `server/cmd/api/echo.go`; proximity gain curve; local submission records |
-| `EchoClient.swift` | Authenticated Echo API (upload-url → presigned PUT → create, nearby list, play/report/delete) + generic storage presign for UGC drafts |
-| `EchoRecorder.swift` | AVAudioRecorder 3–10 s mono WAV takes; AVAudioSession coordination with libctune (`.playAndRecord` + engine master-gain duck) |
-| `EchoPlayer.swift` | CDN download into `Documents/echo-cache/`, AVAudioPlayer proximity playback with distance attenuation |
-| `EchoController.swift` | Nearby pull, walk-close triggering (40 m in / 70 m out hysteresis), recording/upload flow, moderation status persistence |
-| `EchoViews.swift` | Record/review/submit sheet, nearby + my Echoes list with moderation chips (回声紫 `#B39DDB`) |
-| `UGCModels.swift` | 「把这条路写成歌」templates, route marks, score.json draft generator (schema mirrors libctune's parser) |
-| `UGCViewModel.swift` | Track/endpoints route capture, emotion/voice/photo marks, virtual-walker audition, presigned submit, draft persistence |
-| `UGCViews.swift` | Four-step UGC flow UI |
+| `ContentView.swift` | Discovery, preparation, walking and finish UI |
+| `EngineBridge.swift` | Owns `ctune_engine_t`, wraps the C API and coordinates AVAudioSession |
+| `ChartuneWalk-Bridging-Header.h` | Imports the canonical `ctune_api.h` into Swift |
+| `LocationManager.swift` | CoreLocation WGS-84 updates and background-capable location pipeline |
+| `MapAdapter.swift` | MapKit adapter and in-app projected SwiftUI map adapter |
+| `SceneClient.swift` | Catalogue, local import, download and offline package handling |
+| `WalkAppearance.swift` | Shared colors, typography and layout helpers |
+| `Echo*.swift` | Echo models, API, recording, playback, controller and UI |
+| `UGC*.swift` | Lightweight route-authoring models, view model and UI |
+| `Models.swift`, `SyncClient.swift`, `WeatherClient.swift`, `WalkViewModel.swift` | App configuration, wire models and client state/data flow |
+| `Info.plist` | Privacy strings, background modes and non-secret service defaults |
+| `project.yml` | Reproducible XcodeGen app target, source membership, settings and frameworks |
+| `Assets.xcassets` | Asset catalog and accent color |
 
-## Xcode project setup
+## Regenerate the Xcode project
 
-There is no checked-in `.xcodeproj`; create an iOS App project
-(SwiftUI lifecycle, Swift 5.10+) and add every `.swift` file in this
-directory plus the bridging header. Include `WalkAppearance.swift` in
-the app target's Target Membership; it provides the shared colors and
-layout helpers used by `ContentView.swift` and the other views. Then:
+Prerequisites: macOS with Xcode 15.3+ (Swift 5.10+ compiler; the target
+uses Swift 5 language mode and deploys to iOS 16.0+), CMake 3.22+,
+XcodeGen 2.42.0+ (use the same version across machines), and access to
+CMake's pinned miniaudio dependency. Prepare `Frameworks/libctune.xcframework`
+as shown below, then run from `apps/walk-ios`:
 
-1. **Build libctune** for the target architecture, e.g. for a device:
+```sh
+xcodegen generate --spec project.yml
+```
 
-   ```sh
-   cmake -S ../../core/libctune -B /tmp/libctune-ios \
-     -DCMAKE_SYSTEM_NAME=iOS \
-     -DCMAKE_OSX_ARCHITECTURES=arm64 \
-     -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
-     -DCTUNE_WITH_MINIAUDIO=ON
-   cmake --build /tmp/libctune-ios --config Release
-   ```
+This writes `ChartuneWalk.xcodeproj` in this directory. The generated
+project is intentionally not checked in; `project.yml` is its source of
+truth. Open the generated project in Xcode and select a development team
+for device signing; set a bundle ID available to that team if needed.
+The shared `ChartuneWalk` scheme uses Debug for Run and Release for
+Archive. When adding a Swift file, include it in `project.yml` and
+regenerate. Keep any local signing or service overrides out of source
+control.
 
-   Use `arm64` + `x86_64` with `iphonesimulator` SDK settings for the
-   simulator, or combine slices into an XCFramework for distribution.
+## Build libctune for Apple targets
 
-2. **Link the static library**: drag `libctune.a` into the target's
-   *Frameworks, Libraries, and Embedded Content* (Do Not Embed), and
-   add its directory to *Library Search Paths*. libctune also needs
-   the system frameworks it already links on Apple platforms
-   (CoreAudio, AudioToolbox, CoreFoundation) plus `libc++`
-   (*Other Linker Flags*: `-lc++`), because the engine is C++20
-   behind the C interface.
+The Xcode target expects an XCFramework at
+`Frameworks/libctune.xcframework`. That binary is intentionally not
+committed. Build static `ctune` slices from the existing
+`core/libctune/CMakeLists.txt`, preserving its `CTUNE_WITH_MINIAUDIO=ON`
+option so package stems can be decoded. CMake's Apple branch already
+links CoreAudio, AudioToolbox and CoreFoundation; the app spec also links
+those system frameworks and libc++ for the C++20 static library.
 
-3. **Bridging header**: *Build Settings → Swift Compiler - General →
-   Objective-C Bridging Header* =
-   `$(SRCROOT)/ChartuneWalk-Bridging-Header.h`, and *Search Paths →
-   Header Search Paths* += `$(SRCROOT)/../../core/libctune/include`
-   so `#import "ctune_api.h"` resolves to the canonical header.
-   Adjust the relative path if the Xcode project does not live in
-   this directory.
+From `apps/walk-ios`, with the full Xcode toolchain selected, the intended
+setup is:
 
-4. **Info.plist entries**:
+```sh
+engine="$(cd ../../core/libctune && pwd)"
+work="$(pwd)/../../build/walk-ios"
 
-   - `NSLocationWhenInUseUsageDescription` and
-     `NSLocationAlwaysAndWhenInUseUsageDescription` — walking
-     playback follows your position, including on the lock screen.
-   - `NSMicrophoneUsageDescription` — required for Echo recording
-     and UGC voice marks, e.g. "录制时空回声，把你的声音留在这条
-     路上，给未来的旅人听。" Without it the app crashes on the
-     first record tap.
-   - `NSPhotoLibraryUsageDescription` — only if the photo-mark
-     picker should also save; reading via PhotosPicker itself
-     needs no permission prompt.
-   - `UIBackgroundModes`: `location` and `audio`.
-   - `CHARTUNE_API_BASE_URL` (e.g. `https://api.chartune.app`),
-     `CHARTUNE_SYNC_BASE_URL` (e.g. `wss://api.chartune.app`), and
-     `CHARTUNE_USER_ID` — read by `AppConfig.fromBundle()`. The sync
-     client appends `/ws/sync` to the base URL. The default token is empty;
-     inject a valid token at runtime from the host app or an external
-     identity provider. This repository does not include login or token
-     issuance flows, and the token must not be stored in the plist.
+build_slice() {
+  sdk="$1"
+  archs="$2"
+  cmake -S "$engine" -B "$work/$sdk" -G Xcode \
+    -DCMAKE_SYSTEM_NAME=iOS \
+    -DCMAKE_OSX_SYSROOT="$sdk" \
+    -DCMAKE_OSX_ARCHITECTURES="$archs" \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+    -DCMAKE_ARCHIVE_OUTPUT_DIRECTORY_RELEASE="$work/$sdk/archive" \
+    -DCTUNE_WITH_MINIAUDIO=ON \
+    -DCTUNE_WITH_OBOE=OFF \
+    -DCTUNE_BUILD_TESTS=OFF &&
+  cmake --build "$work/$sdk" --config Release --target ctune
+}
 
-5. **Assets**. Downloaded `.ctune` archives and their catalogue entries live in
-   `Application Support/OfflineScenes/`. The engine verifies and decodes the
-   package in a temporary directory. Local demo scores still resolve stems
-   from `Documents/ctune/<scene id>/`.
+build_slice iphoneos arm64 &&
+build_slice iphonesimulator 'arm64;x86_64' &&
+mkdir -p Frameworks &&
+xcodebuild -create-xcframework \
+  -library "$work/iphoneos/archive/libctune.a" -headers "$engine/include" \
+  -library "$work/iphonesimulator/archive/libctune.a" -headers "$engine/include" \
+  -output Frameworks/libctune.xcframework
+```
+
+If only one simulator architecture is needed or available, use `arm64`
+(Apple silicon) or `x86_64` (Intel) instead of the universal simulator
+archive. For a device-only XCFramework, omit the simulator build call
+and its `-library`/`-headers` pair. An `arm64` device archive is not an
+`arm64` simulator archive. When replacing an existing XCFramework, remove
+the old output first. The spec links the XCFramework without embedding
+it and resolves `ctune_api.h` through the repository's canonical include
+path.
+
+The CMake file fetches miniaudio 0.11.22 by pinned URL and SHA-256 when
+`CTUNE_WITH_MINIAUDIO` is on; an initial build therefore requires that
+source to be available. `CTUNE_WITH_MINIAUDIO=OFF` selects the engine's
+stub audio backend and is not a substitute for the playback-capable iOS
+configuration. No engine binary or dependency source is vendored here.
+
+## Target configuration and capabilities
+
+`Info.plist` already declares:
+
+- `NSLocationWhenInUseUsageDescription` and
+  `NSLocationAlwaysAndWhenInUseUsageDescription` for foreground and
+  lock-screen/background walking.
+- `NSMicrophoneUsageDescription` for Echo/UGC recording.
+- `UIBackgroundModes` entries `location` and `audio`.
+- Default API and sync URLs and an anonymous user ID. These are
+  non-secret configuration values; the auth token is not in the plist.
+
+Photo marks use `PhotosPicker` to read user-selected photos; the app
+configuration does not request broad photo library access. The asset catalog
+includes the accent color; no App Store icon or bundled audio/`.ctune`
+materials are supplied. Offline packages and indexes live in
+`Application Support/OfflineScenes/`; built-in demo scores expect stems
+under `Documents/ctune/<scene id>/`.
+
+Background location is also gated by the user's authorization and iOS
+policy. The app asks for Always authorization after When In Use; users may
+deny or later revoke it. Background-mode declarations do not guarantee
+continued execution, and lock-screen/background behavior must be checked
+on real hardware. There is no login/token issuance flow in this
+repository: a host integration must inject a valid token at runtime.
+
+For a deployed service, change the `CHARTUNE_API_BASE_URL`,
+`CHARTUNE_SYNC_BASE_URL`, and `CHARTUNE_USER_ID` values in `Info.plist` or
+use an appropriate build-time configuration. Sync appends `/ws/sync` to
+the sync base URL. Never store JWTs or other credentials in source,
+`Info.plist`, or the generated project.
+
+## 本地 `.ctune` 导入
+
+1. 将 Studio 导出的、包含可解码分轨的 `.ctune` 包存到 iOS「文件」。
+2. 在发现页点「导入 .ctune 文件」，选择该包。不需要配置服务端或注册自定义 UTI；系统可能也会显示其他文件，客户端只接受 `.ctune` 普通文件（非空，最大 1 GiB）。
+3. Walk 复制文件到私有目录，由 libctune 验证包结构、校验和并解码分轨。验证通过后才写入离线目录索引，随后进入现有准备页。授权定位后点「出发」，Walk 从保存的副本加载并开始播放。
+
+导入作品会在下次启动时重新出现在发现页，无需保留源文件。每次导入建立独立的本地条目，不覆盖同名作品或在线目录条目。导入作品按单人离线流程播放，不连接同步房间、天气或 Echo 服务；发现页的在线目录请求仍按原逻辑运行。只有已下载的文件提供方内容才能在无网时从「文件」读取。
 
 ## Coordinate rules (SPEC iron rule 4.1)
 
@@ -103,13 +150,17 @@ layout helpers used by `ContentView.swift` and the other views. Then:
   coordinate is never uploaded and never reaches the engine.
 - Timestamps are UTC Unix milliseconds (`*_ms`); distances are meters.
 
+## 行走结束与分享
+
+行走中，用时超过 60 秒、累计距离超过路线全长的一半，且定位落在终点半径内时，Walk 提示已到达，不自动停止播放。行走或驻足时点「结束」，本次已触发到达提示的显示「完走」，否则显示「提前结束」。结束页和文字分享使用同一结果，均保留距离和用时；不保存行走历史或导出演奏音频。
+
 ## Echo 与轻量 UGC
 
-- **Echo 录制**：行走中或完走页点「录回声」，在当前位置录 3–10 秒
+- **Echo 录制**：行走中点「录回声」或在结束页点「在此留一段回声」，在当前位置录 3–10 秒
   单声道 WAV（AVAudioRecorder 原生格式，服务端接受 wav/ogg）。
   录音时音频会话切到 `.playAndRecord`，libctune 不停机、主增益
   duck 到 0.12；回放时 duck 到 0.35；结束后恢复 `.playback`
-  （行走中）或停用会话（完走页）。上传走
+  （行走中）或停用会话（结束页）。上传走
   `POST /api/v1/echoes/upload-url` → S3 预签名 PUT 直传 →
   `POST /api/v1/echoes` 登记，音频不经 Go 服务器。公开回声进入
   审核（pending），私密回声仅自己可见；审核状态保存在本地记录
@@ -131,3 +182,12 @@ layout helpers used by `ContentView.swift` and the other views. Then:
   服务端从已验证的身份生成对象键。`score.json` 和 `manifest.json`
   直传到 `ugc/<user_id>/<draft id>/`。服务端尚无场景登记接口；
   配置 CDN 后才会返回分享链接。
+
+## Verification boundary
+
+This configuration and integration guide are source-level only. No Xcode
+project was generated here, and no CMake configure, engine build, app
+build, test, simulator or device run was performed. Actual dependency
+availability, XcodeGen schema compatibility, link behavior, signing,
+permissions and background playback remain to be verified on a suitable
+macOS/Xcode setup.

@@ -18,7 +18,13 @@ final class WalkViewModel: ObservableObject {
         case preparing
         case walking
         case paused
-        case finished
+        case finished(WalkOutcome)
+    }
+
+    enum WalkOutcome: Equatable {
+        case completed
+        case endedEarly
+        case unverified
     }
 
     @Published private(set) var phase: Phase = .discovering
@@ -26,6 +32,7 @@ final class WalkViewModel: ObservableObject {
     @Published private(set) var selectedScene: WalkScene?
     @Published private(set) var downloadedScenes: [String: WalkScene] = [:]
     @Published private(set) var isPreparingPackage = false
+    @Published private(set) var isImportingPackage = false
     @Published private(set) var isDiscovering = false
     @Published private(set) var discoveryMessage: String?
     @Published private(set) var playback = PlaybackSnapshot()
@@ -109,6 +116,10 @@ final class WalkViewModel: ObservableObject {
             errorMessage = "还没有定位，无法在此处留下回声"
             return false
         }
+        guard !scene.isLocalImport else {
+            errorMessage = "本地导入作品不支持 Echo 回声"
+            return false
+        }
         let nearestNode = scene.nodes.min {
             coordinate.distanceMeters(to: $0.coordinate)
                 < coordinate.distanceMeters(to: $1.coordinate)
@@ -142,11 +153,34 @@ final class WalkViewModel: ObservableObject {
     }
 
     func select(scene: WalkScene) {
-        guard phase == .discovering else { return }
-        let selected = downloadedScenes[scene.id] ?? scene
-        selectedScene = selected
-        mapAdapter = MapAdapterFactory.make(for: selected.startNode?.coordinate)
+        guard phase == .discovering, !isImportingPackage else { return }
+        showPreparation(for: downloadedScenes[scene.id] ?? scene)
+    }
+
+    private func showPreparation(for scene: WalkScene) {
+        selectedScene = scene
+        mapAdapter = MapAdapterFactory.make(for: scene.startNode?.coordinate)
         phase = .preparing
+    }
+
+    func importPackage(at url: URL) {
+        guard phase == .discovering, !isImportingPackage else { return }
+        isImportingPackage = true
+        let client = sceneClient
+        Task { [weak self] in
+            defer { self?.isImportingPackage = false }
+            do {
+                let scene = try await client.importPackage(at: url)
+                guard let self else { return }
+                self.downloadedScenes[scene.id] = scene
+                self.publishCatalogue()
+                if self.phase == .discovering { self.showPreparation(for: scene) }
+            } catch is CancellationError {
+                return
+            } catch {
+                self?.errorMessage = "导入失败：\(error.localizedDescription)"
+            }
+        }
     }
 
     func backToDiscovery() {
@@ -157,6 +191,7 @@ final class WalkViewModel: ObservableObject {
         echoController.reset()
         selectedScene = nil
         phase = .discovering
+        locationManager.start()
         publishCatalogue()
         if let userCoordinate { refreshCatalogueIfNeeded(at: userCoordinate) }
     }
@@ -226,7 +261,7 @@ final class WalkViewModel: ObservableObject {
     }
 
     func downloadSelectedScene() {
-        guard let scene = selectedScene else { return }
+        guard let scene = selectedScene, !scene.isLocalImport else { return }
         let candidate = packageUpdate(for: scene) ?? scene
         preparePackage(candidate, startsWalk: false, roomId: nil)
     }
@@ -242,7 +277,7 @@ final class WalkViewModel: ObservableObject {
             errorMessage = "请先授权定位，再开始行走"
             return
         }
-        if scene.packageRevision != nil {
+        if scene.hasPackage {
             preparePackage(downloadedScenes[scene.id] ?? scene, startsWalk: true, roomId: roomId)
             return
         }
@@ -258,7 +293,7 @@ final class WalkViewModel: ObservableObject {
     }
 
     private func preparePackage(_ scene: WalkScene, startsWalk: Bool, roomId: String?) {
-        guard phase == .preparing, prepareTask == nil, scene.packageRevision != nil
+        guard phase == .preparing, prepareTask == nil, scene.hasPackage
         else { return }
         isPreparingPackage = true
         let client = sceneClient
@@ -301,13 +336,14 @@ final class WalkViewModel: ObservableObject {
         walkStartedAt = Date()
         lastWalkCoordinate = userCoordinate
         phase = .walking
-        if let roomId, !roomId.isEmpty {
-            syncClient.connect(roomId: roomId, token: config.authToken)
+        if !scene.isLocalImport {
+            if let roomId, !roomId.isEmpty {
+                syncClient.connect(roomId: roomId, token: config.authToken)
+            }
+            startWeatherRefresh()
+            echoController.beginWalk(scene: scene, coordinate: userCoordinate)
         }
-        startWeatherRefresh()
         startPlaybackPolling()
-        echoController.beginWalk(scene: scene,
-                                 coordinate: userCoordinate)
         if let sample = locationManager.lastSample {
             pushEnvironment(sample: sample)
         }
@@ -332,8 +368,17 @@ final class WalkViewModel: ObservableObject {
 
     func finishWalk() {
         guard phase == .walking || phase == .paused else { return }
+        let outcome: WalkOutcome
+        if hasArrived {
+            outcome = .completed
+        } else if selectedScene?.endNode != nil {
+            outcome = .endedEarly
+        } else {
+            outcome = .unverified
+        }
+        locationManager.stop()
         stopWalk(releaseEngine: false)
-        phase = .finished
+        phase = .finished(outcome)
     }
 
     private func stopWalk(releaseEngine: Bool) {
@@ -381,10 +426,11 @@ final class WalkViewModel: ObservableObject {
         }
         lastWalkCoordinate = sample.coordinate
         pushEnvironment(sample: sample)
-        sendSyncState(sample: sample)
-        if phase == .walking {
-            echoController.updateProximity(
-                coordinate: sample.coordinate)
+        if selectedScene?.isLocalImport != true {
+            sendSyncState(sample: sample)
+            if phase == .walking {
+                echoController.updateProximity(coordinate: sample.coordinate)
+            }
         }
         checkArrival(sample: sample)
     }

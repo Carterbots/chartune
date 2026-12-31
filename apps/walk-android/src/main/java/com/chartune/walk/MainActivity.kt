@@ -152,6 +152,10 @@ private fun WalkApp(viewModel: WalkViewModel = viewModel()) {
         }
     }
 
+    val packagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri -> uri?.let(viewModel::importLocalPackage) }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
@@ -197,6 +201,7 @@ private fun WalkApp(viewModel: WalkViewModel = viewModel()) {
                     state = state,
                     viewModel = viewModel,
                     onOpenUgc = { overlay = Overlay.UGC },
+                    onImportPackage = { packagePicker.launch(arrayOf("*/*")) },
                 )
                 WalkScreen.PREPARE -> PrepareScreen(
                     state = state,
@@ -261,6 +266,7 @@ private fun DiscoverScreen(
     state: WalkUiState,
     viewModel: WalkViewModel,
     onOpenUgc: () -> Unit,
+    onImportPackage: () -> Unit,
 ) {
     var filter by remember { mutableStateOf(SceneFilter.ALL) }
     val visibleScenes = state.catalogue.filter { scene ->
@@ -290,6 +296,15 @@ private fun DiscoverScreen(
         }
         item {
             Box(Modifier.padding(bottom = sectionGapExtra)) { UgcEntryCard(onOpenUgc) }
+        }
+        item {
+            WalkOutlinedAction(
+                label = if (state.preparing) "正在校验本地作品…" else "导入本地 .ctune 文件",
+                onClick = onImportPackage,
+                enabled = !state.preparing,
+                modifier = Modifier.fillMaxWidth(),
+                accent = AuroraCyan,
+            )
         }
         item {
             Box(Modifier.padding(bottom = sectionGapExtra)) {
@@ -489,7 +504,7 @@ private fun PrepareScreen(
             fontSize = 13.sp,
         )
         OfflinePackageControl(scene, state, viewModel::downloadScene)
-        SyncControls(state, viewModel)
+        if (!scene.isLocalImport) SyncControls(state, viewModel)
         WalkPrimaryButton(
             label = when {
                 state.preparing -> "正在准备离线包…"
@@ -547,7 +562,12 @@ private fun OfflinePackageControl(scene: SceneSummary, state: WalkUiState, onDow
             accent = AuroraCyan,
         )
     } else {
-        Text("乐谱和音频已下载，可离线播放", color = AuroraCyan, fontSize = 14.sp)
+        Text(
+            if (scene.isLocalImport) "本地导入完成，仅支持单人离线播放"
+            else "乐谱和音频已下载，可离线播放",
+            color = AuroraCyan,
+            fontSize = 14.sp,
+        )
     }
 }
 

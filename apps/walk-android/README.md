@@ -15,7 +15,7 @@ Kotlin 源码统一位于 [`src/main/java/com/chartune/walk/`](src/main/java/com
 | `MapAdapter.kt` | 国内高德、海外 MapLibre 的地图渲染及坐标转换边界。 |
 | `LocationTracker.kt`、`WalkForegroundService.kt` | 定位采集、行走前台服务及通知。 |
 | `NativeEngine.kt` | Kotlin 侧的原生引擎接口。 |
-| `SceneClient.kt`、`WeatherClient.kt`、`SyncClient.kt` | 目录/离线包、天气代理和 WebSocket 同步。 |
+| `SceneClient.kt`、`WeatherClient.kt`、`SyncClient.kt` | 目录/离线包（含本地 `.ctune` 导入）、天气代理和 WebSocket 同步。 |
 | `Echo*.kt` | 回声模型、录制、回放、上传与列表。 |
 | `UGC*.kt` | 模板、路线/标记采集、草稿、试听与提交。 |
 
@@ -48,7 +48,7 @@ gradle -p apps/walk-android assembleDebug
 
 ## 联调边界
 
-- **作品播放**：附近目录与本地离线作品合并展示，包下载后由共享引擎检查和加载。离线资源位于应用私有目录；不要向引擎传网络 URL。
+- **作品播放**：附近目录与本地离线作品合并展示。发现页可从系统文件选择器导入 `.ctune`；文件先复制到临时私有目录，再由共享 `ctune_load_package` 校验 checksum、结构并解码全部分轨，成功后将包和离线索引通过一次目录重命名同时发布，再进入现有准备/播放流程。拒绝空文件、超过 1 GiB 的包和无有效路线节点的作品；导入不需要网络，也不上传文件。离线资源位于应用私有目录；不要向引擎传网络 URL。
 - **地图与环境**：业务层使用 WGS-84，只有地图适配层处理国内显示偏移；天气由自有后端代理，太阳状态由引擎本地计算。
 - **多人同步**：WebSocket 传递 `peer_state`，失效或断开时清除同伴状态；连接状态不等同于同伴位置仍有效。
 - **Echo 与 UGC**：录音/语音标记需要麦克风权限。需鉴权的上传操作使用运行时提供的 JWT；UGC 上传草稿 JSON 不等同于公开发布 `.ctune` 作品。

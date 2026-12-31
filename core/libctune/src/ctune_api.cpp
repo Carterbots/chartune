@@ -200,13 +200,20 @@ int32_t ctune_load_package(ctune_engine_t* engine,
     int32_t result = ctune::package::extractPackage(
         package_path, extract_dir, extracted, error);
     if (result != CTUNE_OK) return fail(result, error);
+    std::string failed_stem;
     result = engine->scheduler.loadScene(std::move(extracted.scene),
-                                         extracted.asset_dir);
+                                         extracted.asset_dir, nullptr, nullptr,
+                                         &failed_stem);
     if (result != CTUNE_OK) {
-        return fail(result,
-                    "package extracted but its stems could not be "
-                    "decoded from " +
-                        extracted.asset_dir);
+        if (!failed_stem.empty()) {
+            return fail(result, "package audio file could not be decoded: audio/" +
+                                    failed_stem);
+        }
+        if (result == CTUNE_ERR_ASSET_NOT_FOUND) {
+            return fail(result,
+                        "package extracted but its stems could not be decoded");
+        }
+        return fail(result, "package score could not be loaded");
     }
     last_error.clear();
     if (out) ctune::package::fillPublicInfo(extracted.info, *out);

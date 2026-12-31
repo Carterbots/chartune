@@ -107,6 +107,8 @@ data class LocationFix(
     val speedMps: Float,
     val headingDeg: Float,
     val accuracyM: Float,
+    /** Monotonic sample time for live fixes; cached/synthetic fixes have no value. */
+    val elapsedRealtimeMs: Long? = null,
 )
 
 /** peer_state sync message (SPEC 5.2), WGS-84. */
@@ -138,7 +140,9 @@ data class SceneSummary(
     val packageObjectKey: String,
     val updatedAtMs: Long,
     val downloaded: Boolean = false,
-)
+) {
+    val isLocalImport: Boolean get() = packageObjectKey.startsWith("local:")
+}
 
 object GeoMath {
     private const val EARTH_RADIUS_M = 6_371_008.8

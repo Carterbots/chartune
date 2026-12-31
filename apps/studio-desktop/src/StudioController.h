@@ -1,10 +1,12 @@
 #pragma once
 
 #include <QByteArray>
+#include <QJsonObject>
 #include <QObject>
 #include <QTimer>
 #include <QUrl>
 #include <QVariantList>
+#include <QVariantMap>
 #include <QVector>
 
 #include "MapAdapter.h"
@@ -37,6 +39,8 @@ class StudioController : public QObject {
     Q_PROPERTY(double walkerDistanceM READ walkerDistanceM NOTIFY
                    simulationChanged)
     Q_PROPERTY(double routeLengthM READ routeLengthM NOTIFY scoreChanged)
+    Q_PROPERTY(QVariantList routeChoices READ routeChoices NOTIFY scoreChanged)
+    Q_PROPERTY(int routeChoiceIndex READ routeChoiceIndex NOTIFY scoreChanged)
     Q_PROPERTY(int weatherCode READ weatherCode WRITE setWeatherCode NOTIFY
                    simulationChanged)
     Q_PROPERTY(double simulatedHourUtc READ simulatedHourUtc WRITE
@@ -82,6 +86,9 @@ public:
     void setWalkerSpeedKmh(double kmh);
     double walkerDistanceM() const { return walker_distance_m_; }
     double routeLengthM() const { return route_length_m_; }
+    QVariantList routeChoices() const { return route_choices_; }
+    int routeChoiceIndex() const { return route_choice_index_; }
+    Q_INVOKABLE void selectRouteChoice(int index);
     int weatherCode() const { return weather_code_; }
     void setWeatherCode(int code);
     double simulatedHourUtc() const { return simulated_hour_utc_; }
@@ -105,6 +112,10 @@ public:
     /* QML hands over the map item; it must implement MapAdapter. */
     Q_INVOKABLE void attachMap(QObject* map_item);
     Q_INVOKABLE bool openScore(const QUrl& file_url);
+    Q_INVOKABLE QVariantMap scoreEditorSections(bool new_score) const;
+    /* Empty result means the file was saved and is now the active score. */
+    Q_INVOKABLE QString saveScoreSections(const QVariantMap& sections,
+                                          bool new_score, const QUrl& file_url);
     Q_INVOKABLE void startSimulation();
     Q_INVOKABLE void pauseSimulation();
     Q_INVOKABLE void resetWalker();
@@ -136,13 +147,16 @@ private:
     void applyLintReport(const struct LintReport& report);
     void rebuildSegmentEstimates();
     void buildRoute(const QVector<MapNode>& nodes,
-                    const QVector<QPair<QString, QString>>& edges);
+                    const QJsonObject& route_graph);
+    void setRoutePath(int index);
     GeoPoint positionAtDistance(double distance_m, double* heading_deg) const;
     qint64 simulatedTimestampUtcMs() const;
     void pushEnvironment(bool seed_playback = false);
     void queueEnvironment(GeoPoint walker, double heading_deg, GeoPoint peer);
     void onSimulationTick();
     void onPollTick();
+    void activateScore(const QString& path, const QJsonObject& root,
+                       const QByteArray& bytes);
     QString loadPlaybackScene(const QByteArray& score);
 
     ctune_engine_t* engine_ = nullptr;
@@ -150,6 +164,9 @@ private:
 
     QString score_title_;
     QString score_path_;
+    QJsonObject score_document_;
+    QByteArray score_file_bytes_;
+    QString loaded_initial_segment_;
     double bpm_ = 120.0;
     double beats_per_bar_ = 4.0;
     double total_distance_m_ = 0.0;
@@ -161,6 +178,9 @@ private:
     double reference_speed_kmh_ = 4.5;
 
     QVector<RouteSample> route_;
+    QVector<QVector<GeoPoint>> route_paths_;
+    QVariantList route_choices_;
+    int route_choice_index_ = 0;
     double route_length_m_ = 0.0;
     bool simulating_ = false;
     bool playing_ = false;

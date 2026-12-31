@@ -23,6 +23,7 @@ struct SceneEdge {
     std::string from;
     std::string to;
     double distance_m = 0.0;
+    std::string polyline;
 };
 
 struct SceneSegment {
@@ -31,8 +32,8 @@ struct SceneSegment {
     std::string loop_mode; /* random_variation / play_once_then_outro / loop */
     std::vector<std::string> stems; /* simultaneous layers */
     std::vector<std::string> pool;  /* variation pool, one at a time */
-    int32_t pickup_beats = 0;
-    int32_t tail_ms = 0;
+    int32_t pickup_beats = 0; /* PCM prefix before the integer-bar body */
+    int32_t tail_ms = 0;      /* maximum release from available PCM */
 };
 
 struct SceneTransition {
@@ -54,10 +55,20 @@ struct TriggerAction {
 
 struct SceneTrigger {
     std::string id;
-    std::string type; /* zone_enter / zone_exit / rtpc_continuous /
-                         multiplayer_rendezvous */
+    std::string type; /* zone_enter / zone_exit / route_progress /
+                         rtpc_continuous / multiplayer_rendezvous */
     std::string target_node;
     double hysteresis_m = 8.0;
+    // Optional predicates on the matched directed edge. Edge selectors use
+    // {"from": "node_a", "to": "node_b"}; progress_m is [min, max] on that edge.
+    bool requires_edge = false;
+    std::string edge_from;
+    std::string edge_to;
+    bool has_progress_range = false;
+    double progress_min_m = 0.0;
+    double progress_max_m = 0.0;
+    std::string direction;
+    std::vector<std::string> weather;
     /* rtpc_continuous */
     std::string source; /* peer_distance_m */
     double range_far_m = 300.0;
@@ -92,6 +103,8 @@ struct Scene {
     std::vector<SceneNode> nodes;
     std::vector<SceneEdge> edges;
     std::vector<SceneSegment> segments;
+    /* Optional explicit entry segment. Older scores fall back to segments.front(). */
+    std::string initial_segment;
     std::vector<SceneTransition> transitions;
     std::vector<SceneTrigger> triggers;
     std::vector<EchoSlot> echo_slots;

@@ -1,15 +1,24 @@
 #include "StudioController.h"
 
+#include <cmath>
+#include <utility>
+
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSaveFile>
+#include <QSet>
+#include <QStringList>
+#include <QUuid>
 #include <QtMath>
 
 #include "PackageExporter.h"
 #include "ScoreLint.h"
+#include "scheduler/json.h"
 
 namespace {
 
@@ -22,7 +31,7 @@ double haversineMeters(GeoPoint a, GeoPoint b) {
         std::cos(qDegreesToRadians(a.lat_wgs84)) *
             std::cos(qDegreesToRadians(b.lat_wgs84)) *
             std::sin(d_lng / 2.0) * std::sin(d_lng / 2.0);
-    return 2.0 * kEarthRadiusM * std::asin(std::sqrt(h));
+    return 2.0 * kEarthRadiusM * std::asin(std::sqrt(qBound(0.0, h, 1.0)));
 }
 
 double bearingDeg(GeoPoint a, GeoPoint b) {
@@ -54,6 +63,27 @@ QString sunPhaseText(int32_t phase) {
     }
 }
 
+const QStringList kEditorSections{
+    QStringLiteral("meta"), QStringLiteral("route_graph"),
+    QStringLiteral("music_graph"), QStringLiteral("triggers")};
+
+QString scoreEntrySegment(const QByteArray& bytes) {
+    // QJsonObject does not promise declaration order; older scores rely on it.
+    ctune::json::Value source;
+    std::string error;
+    if (!ctune::json::parse(bytes.toStdString(), source, error)) return {};
+    const auto* music = source.find("music_graph");
+    if (!music) return {};
+    if (const auto* initial = music->find("initial_segment");
+        initial && initial->isString() && !initial->str.empty()) {
+        return QString::fromUtf8(initial->str.data(), initial->str.size());
+    }
+    const auto* segments = music->find("segments");
+    if (!segments || !segments->isObject() || segments->object.empty()) return {};
+    const auto& id = segments->object.front().first;
+    return QString::fromUtf8(id.data(), id.size());
+}
+
 struct ScoreAudioResolver {
     QString score_dir;
     QByteArray resolved_path;
@@ -63,8 +93,14 @@ const char* resolveScoreAudio(const char* reference, void* user_data) {
     auto& resolver = *static_cast<ScoreAudioResolver*>(user_data);
     const QString path = ScoreLint::resolveAudioFile(
         resolver.score_dir, QString::fromUtf8(reference));
-    if (path.isEmpty()) return nullptr;
-    resolver.resolved_path = path.toUtf8();
+    if (path.isEmpty()) {
+        resolver.resolved_path.clear();
+        return nullptr;
+    }
+    // The scheduler consumes the returned path synchronously, but retain the
+    // last value in the resolver so the C string remains valid until the next
+    // resolver call.
+    resolver.resolved_path = QDir::cleanPath(path).toUtf8();
     return resolver.resolved_path.constData();
 }
 
@@ -108,14 +144,117 @@ bool StudioController::openScore(const QUrl& file_url) {
         return false;
     }
     const QByteArray bytes = file.readAll();
-    QJsonParseError parse_error;
-    const QJsonDocument document =
-        QJsonDocument::fromJson(bytes, &parse_error);
-    if (!document.isObject()) {
-        setStatus(QStringLiteral("score.json 解析失败：%1")
-                      .arg(parse_error.errorString()));
+    if (file.error() != QFileDevice::NoError) {
+        setStatus(QStringLiteral("无法读取文件：%1").arg(file.errorString()));
         return false;
     }
+    QJsonParseError parse_error;
+    const QJsonDocument document = QJsonDocument::fromJson(bytes, &parse_error);
+    if (!document.isObject()) {
+        setStatus(parse_error.error == QJsonParseError::NoError
+                      ? QStringLiteral("score.json 的根必须是 JSON 对象")
+                      : QStringLiteral("score.json 解析失败：%1")
+                            .arg(parse_error.errorString()));
+        return false;
+    }
+    activateScore(QFileInfo(path).absoluteFilePath(), document.object(), bytes);
+    return true;
+}
+
+QVariantMap StudioController::scoreEditorSections(bool new_score) const {
+    const QJsonObject root = new_score ? QJsonObject{
+        {"meta", QJsonObject{
+            {"id", QStringLiteral("ct_") + QUuid::createUuid().toString(QUuid::WithoutBraces)},
+            {"title", QStringLiteral("未命名乐谱")},
+            {"mode", "site_specific"}, {"coord_system", "WGS84"},
+            {"players", QJsonObject{{"min", 1}, {"max", 1}}},
+            {"bpm", 120}, {"time_signature", QJsonArray{4, 4}}}},
+        {"route_graph", QJsonObject{{"nodes", QJsonArray{}}, {"edges", QJsonArray{}}}},
+        {"music_graph", QJsonObject{
+            {"initial_segment", "intro"},
+            {"segments", QJsonObject{{"intro", QJsonObject{
+                {"bars", 8}, {"loop_mode", "loop"}, {"stems", QJsonArray{}}}}}},
+            {"transitions", QJsonArray{}}}},
+        {"triggers", QJsonArray{}}
+    } : score_document_;
+
+    QVariantMap sections;
+    for (const QString& name : kEditorSections) {
+        const QJsonValue value = root.value(name);
+        if (value.isObject() || value.isArray()) {
+            const QJsonDocument doc = value.isObject() ? QJsonDocument(value.toObject())
+                                                       : QJsonDocument(value.toArray());
+            sections.insert(name, QString::fromUtf8(doc.toJson()));
+        } else if (value.isUndefined()) {
+            sections.insert(name, name == QStringLiteral("triggers")
+                                      ? QStringLiteral("[]") : QStringLiteral("{}"));
+        } else {
+            // Show invalid existing values rather than silently discarding them.
+            const QByteArray wrapped = QJsonDocument(QJsonArray{value})
+                                           .toJson(QJsonDocument::Compact);
+            sections.insert(name, QString::fromUtf8(wrapped.mid(1, wrapped.size() - 2)));
+        }
+    }
+    return sections;
+}
+
+QString StudioController::saveScoreSections(const QVariantMap& sections,
+                                            bool new_score, const QUrl& file_url) {
+    const QString target = new_score ? file_url.toLocalFile() : score_path_;
+    if (target.isEmpty()) return QStringLiteral("请选择一个本地乐谱文件");
+    const QString path = QFileInfo(target).absoluteFilePath();
+    QJsonObject root = new_score ? QJsonObject{{"schema_version", "1.0.0"}}
+                                 : score_document_;
+    const QString initial_segment = new_score ? QString{} : loaded_initial_segment_;
+    for (const QString& name : kEditorSections) {
+        const bool array = name == QStringLiteral("triggers");
+        QJsonParseError error;
+        const QJsonDocument doc = QJsonDocument::fromJson(sections.value(name).toString().toUtf8(),
+                                                          &error);
+        if (error.error != QJsonParseError::NoError) {
+            return QStringLiteral("%1：JSON 解析失败（字节 %2）：%3")
+                .arg(name).arg(error.offset + 1).arg(error.errorString());
+        }
+        if (array ? !doc.isArray() : !doc.isObject()) {
+            return QStringLiteral("%1 必须是 JSON %2")
+                .arg(name, array ? QStringLiteral("数组") : QStringLiteral("对象"));
+        }
+        if (name == QStringLiteral("music_graph")) {
+            QJsonObject music = doc.object();
+            if (!music.contains(QStringLiteral("initial_segment")) &&
+                !initial_segment.isEmpty()) {
+                music.insert(QStringLiteral("initial_segment"), initial_segment);
+            }
+            const QJsonObject segments = music.value("segments").toObject();
+            if (!segments.isEmpty() &&
+                music.value("initial_segment").toString().isEmpty()) {
+                return QStringLiteral("无法确定旧乐谱的开场乐段；请在 music_graph 中明确填写 initial_segment");
+            }
+            root.insert(name, music);
+        } else {
+            root.insert(name, array ? QJsonValue(doc.array()) : QJsonValue(doc.object()));
+        }
+    }
+    if (!new_score) {
+        QFile previous(path);
+        if (!previous.open(QIODevice::ReadOnly)) {
+            return QStringLiteral("无法读取原乐谱：%1").arg(previous.errorString());
+        }
+        if (previous.readAll() != score_file_bytes_ || previous.error() != QFileDevice::NoError) {
+            return QStringLiteral("原文件已更改或无法读取；请保留当前编辑内容，重新打开文件后再合并");
+        }
+    }
+    const QByteArray bytes = QJsonDocument(root).toJson();
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit()) {
+        return QStringLiteral("保存失败：%1").arg(file.errorString());
+    }
+    activateScore(path, root, bytes);
+    return {};
+}
+
+void StudioController::activateScore(const QString& path, const QJsonObject& root,
+                                     const QByteArray& bytes) {
     // A readable JSON object becomes the new editor score even if the
     // engine cannot load it. Never let the previous scene play under it.
     ctune_stop(engine_);
@@ -125,7 +264,9 @@ bool StudioController::openScore(const QUrl& file_url) {
     poll_timer_.stop();
     playback_ready_ = false;
 
-    const QJsonObject root = document.object();
+    score_document_ = root;
+    score_file_bytes_ = bytes;
+    loaded_initial_segment_ = scoreEntrySegment(bytes);
     const QJsonObject meta = root.value("meta").toObject();
     score_title_ = meta.value("title").toString(
         QFileInfo(path).completeBaseName());
@@ -186,13 +327,7 @@ bool StudioController::openScore(const QUrl& file_url) {
         row["role"] = node.value("role").toString();
         nodes_.push_back(row);
     }
-    QVector<QPair<QString, QString>> edges;
-    for (const QJsonValue& value : route_graph.value("edges").toArray()) {
-        const QJsonObject edge = value.toObject();
-        edges.push_back({edge.value("from").toString(),
-                         edge.value("to").toString()});
-    }
-    buildRoute(map_nodes, edges);
+    buildRoute(map_nodes, route_graph);
 
     /* Segments for the meter-axis arranger; estimates are derived
      * from bars/BPM/reference speed in rebuildSegmentEstimates(). */
@@ -235,9 +370,12 @@ bool StudioController::openScore(const QUrl& file_url) {
     resetWalker();
     onPollTick();
     refreshLint();
+    if (!last_export_path_.isEmpty()) {
+        last_export_path_.clear();
+        emit exportChanged();
+    }
     emit scoreChanged();
     setStatus(playback_status);
-    return true;
 }
 
 QString StudioController::loadPlaybackScene(const QByteArray& score) {
@@ -282,7 +420,8 @@ bool StudioController::refreshLint() {
         applyLintReport(LintReport{});
         return false;
     }
-    const LintReport report = ScoreLint::lintScoreFile(score_path_);
+    const LintReport report = ScoreLint::lintScore(
+        score_document_, QFileInfo(score_path_).absolutePath());
     applyLintReport(report);
     return !report.hasErrors();
 }
@@ -313,12 +452,20 @@ bool StudioController::exportPackage(const QUrl& file_url) {
         return false;
     }
     QString output_path = file_url.toLocalFile();
+    if (output_path.isEmpty()) {
+        setStatus(QStringLiteral("请选择本地导出路径"));
+        return false;
+    }
     if (!output_path.endsWith(QStringLiteral(".ctune"),
                               Qt::CaseInsensitive)) {
         output_path += QStringLiteral(".ctune");
     }
+    if (QFileInfo(output_path).absoluteFilePath() == score_path_) {
+        setStatus(QStringLiteral("导出包不能覆盖当前乐谱文件"));
+        return false;
+    }
     const ExportResult result =
-        PackageExporter::exportPackage(score_path_, output_path);
+        PackageExporter::exportPackage(score_path_, output_path, score_file_bytes_);
     applyLintReport(result.lint);
     if (!result.ok) {
         setStatus(result.error);
@@ -335,36 +482,191 @@ bool StudioController::exportPackage(const QUrl& file_url) {
     return true;
 }
 
-void StudioController::buildRoute(
-    const QVector<MapNode>& nodes,
-    const QVector<QPair<QString, QString>>& edges) {
+void StudioController::buildRoute(const QVector<MapNode>& nodes,
+                                  const QJsonObject& route_graph) {
     route_.clear();
+    route_paths_.clear();
+    route_choices_.clear();
+    route_choice_index_ = 0;
     route_length_m_ = 0.0;
     if (nodes.isEmpty()) return;
-    /* Follow the edge chain from the first node; fall back to node
-     * declaration order for scores without a simple chain. */
+
     QHash<QString, GeoPoint> by_id;
-    for (const MapNode& node : nodes) by_id[node.id] = node.center;
-    QHash<QString, QString> next_of;
-    for (const auto& edge : edges) next_of[edge.first] = edge.second;
-    QVector<GeoPoint> ordered;
-    QString current = nodes.first().id;
+    QHash<QString, QString> names;
+    for (const MapNode& node : nodes) {
+        const auto [lat, lng] = node.center;
+        if (node.id.isEmpty() || !std::isfinite(lat) || !std::isfinite(lng) ||
+            qAbs(lat) > 90.0 || qAbs(lng) > 180.0) continue;
+        by_id.insert(node.id, node.center);
+        names.insert(node.id, node.name.isEmpty() ? node.id : node.name);
+    }
+    struct Edge {
+        QString from;
+        QString to;
+        QVector<GeoPoint> shape;
+    };
+    QVector<Edge> edges;
+    for (const QJsonValue& value : route_graph.value("edges").toArray()) {
+        const QJsonObject object = value.toObject();
+        const QString from = object.value("from").toString();
+        const QString to = object.value("to").toString();
+        if (!by_id.contains(from) || !by_id.contains(to) || from == to) {
+            continue;
+        }
+        Edge edge{from, to, {}};
+        edge.shape.push_back(by_id.value(from));
+        const QJsonValue geometry = object.value("polyline");
+        // Accept an explicit array of [lat, lng] pairs or {lat, lng}
+        // objects. Opaque legacy strings are intentionally not guessed.
+        if (geometry.isArray()) {
+            for (const QJsonValue& point_value : geometry.toArray()) {
+                GeoPoint point;
+                if (point_value.isArray()) {
+                    const QJsonArray pair = point_value.toArray();
+                    if (pair.size() < 2 || !pair[0].isDouble() ||
+                        !pair[1].isDouble()) continue;
+                    point = {pair[0].toDouble(), pair[1].toDouble()};
+                } else if (point_value.isObject()) {
+                    const QJsonObject pair = point_value.toObject();
+                    if (!pair.value("lat").isDouble() ||
+                        !pair.value("lng").isDouble()) continue;
+                    point = {pair.value("lat").toDouble(),
+                             pair.value("lng").toDouble()};
+                } else {
+                    continue;
+                }
+                if (std::isfinite(point.lat_wgs84) &&
+                    std::isfinite(point.lng_wgs84) &&
+                    point.lat_wgs84 >= -90.0 && point.lat_wgs84 <= 90.0 &&
+                    point.lng_wgs84 >= -180.0 && point.lng_wgs84 <= 180.0) {
+                    edge.shape.push_back(point);
+                }
+            }
+        }
+        edge.shape.push_back(by_id.value(to));
+        edges.push_back(std::move(edge));
+    }
+    if (edges.isEmpty()) return; // Never fabricate a route by node order.
+
+    QHash<QString, QVector<qsizetype>> outgoing;
+    QSet<QString> incoming;
+    for (qsizetype i = 0; i < edges.size(); ++i) {
+        outgoing[edges[i].from].push_back(i);
+        incoming.insert(edges[i].to);
+    }
+    QString start;
+    for (const QJsonValue& value : route_graph.value("nodes").toArray()) {
+        const QJsonObject node = value.toObject();
+        if (node.value("role").toString() == "start" ||
+            node.value("role").toString() == "entry") {
+            const QString id = node.value("id").toString();
+            if (outgoing.contains(id)) { start = id; break; }
+        }
+    }
+    if (start.isEmpty()) {
+        for (const Edge& edge : edges) {
+            if (!incoming.contains(edge.from)) { start = edge.from; break; }
+        }
+    }
+    if (start.isEmpty() || !by_id.contains(start) ||
+        outgoing.value(start).isEmpty()) return;
+
+    struct Frame {
+        QString node;
+        qsizetype next = 0;
+        qsizetype restore_size = 0;
+        bool advanced = false;
+    };
+    QVector<Frame> stack{{start, 0, 1, false}};
+    QVector<GeoPoint> path{by_id.value(start)};
     QSet<QString> visited;
-    while (by_id.contains(current) && !visited.contains(current)) {
-        visited.insert(current);
-        ordered.push_back(by_id[current]);
-        current = next_of.value(current);
+    visited.insert(start);
+    // Use an explicit stack for long chains. Bound work even for graphs
+    // whose many branches all wind up with unusable (zero-length) paths.
+    constexpr int kMaxPaths = 64;
+    qsizetype leaves = 0;
+    const QVector<qsizetype> empty;
+    while (!stack.isEmpty() && leaves < kMaxPaths) {
+        auto& frame = stack.last();
+        const auto it = outgoing.constFind(frame.node);
+        const auto& next = it == outgoing.cend() ? empty : it.value();
+        if (frame.next < next.size()) {
+            const Edge& edge = edges[next[frame.next++]];
+            if (visited.contains(edge.to)) continue;
+            frame.advanced = true;
+            const qsizetype before = path.size();
+            for (qsizetype p = 1; p < edge.shape.size(); ++p)
+                path.push_back(edge.shape[p]);
+            visited.insert(edge.to);
+            stack.push_back({edge.to, 0, before, false});
+            continue;
+        }
+        if (!frame.advanced && stack.size() > 1) {
+            ++leaves;
+            double length = 0.0;
+            for (qsizetype p = 1; p < path.size(); ++p)
+                length += haversineMeters(path[p - 1], path[p]);
+            if (length > 0.0) {
+                route_paths_.push_back(path);
+                const QString first = stack.first().node;
+                const QString last = frame.node;
+                route_choices_.push_back(
+                    QStringLiteral("路线 %1 · %2 → %3 · %4 m")
+                        .arg(route_paths_.size())
+                        .arg(names.value(first), names.value(last))
+                        .arg(qRound64(length)));
+            }
+        }
+        path.resize(frame.restore_size);
+        visited.remove(frame.node);
+        stack.pop_back();
     }
-    if (ordered.size() < nodes.size()) {
-        ordered.clear();
-        for (const MapNode& node : nodes) ordered.push_back(node.center);
+    setRoutePath(0);
+}
+
+void StudioController::selectRouteChoice(int index) {
+    if (index < 0 || index >= route_paths_.size() ||
+        index == route_choice_index_) return;
+    route_choice_index_ = index;
+    setRoutePath(index);
+    walker_distance_m_ = 0.0;
+    if (map_) {
+        MapRoute route;
+        route.id = score_title_;
+        for (const RouteSample& sample : route_)
+            route.points.push_back(sample.point);
+        map_->clearScene();
+        if (!route.points.isEmpty()) {
+            map_->setCenter(route.points.first());
+            map_->addRoute(route);
+        }
+        for (const QVariant& row : nodes_) {
+            const QVariantMap node = row.toMap();
+            MapNode item;
+            item.id = node.value(QStringLiteral("id")).toString();
+            item.name = node.value(QStringLiteral("name")).toString();
+            item.center = {node.value(QStringLiteral("lat")).toDouble(),
+                           node.value(QStringLiteral("lng")).toDouble()};
+            item.radius_m = node.value(QStringLiteral("radiusM")).toDouble(25.0);
+            item.hysteresis_m = node.value(QStringLiteral("hysteresisM")).toDouble(8.0);
+            map_->addNode(item);
+        }
     }
-    double cumulative = 0.0;
-    for (qsizetype i = 0; i < ordered.size(); ++i) {
-        if (i > 0) cumulative += haversineMeters(ordered[i - 1], ordered[i]);
-        route_.push_back({ordered[i], cumulative});
+    pushEnvironment();
+    emit scoreChanged();
+    emit simulationChanged();
+}
+
+void StudioController::setRoutePath(int index) {
+    route_.clear();
+    route_length_m_ = 0.0;
+    if (index < 0 || index >= route_paths_.size()) return;
+    const auto& points = route_paths_[index];
+    for (qsizetype i = 0; i < points.size(); ++i) {
+        if (i > 0) route_length_m_ += haversineMeters(points[i - 1], points[i]);
+        if (i == 0 || route_length_m_ > route_.last().cumulative_m)
+            route_.push_back({points[i], route_length_m_});
     }
-    route_length_m_ = cumulative;
 }
 
 void StudioController::rebuildSegmentEstimates() {
@@ -416,9 +718,9 @@ GeoPoint StudioController::positionAtDistance(double distance_m,
             point.lat_wgs84 = route_[i - 1].point.lat_wgs84 +
                               (route_[i].point.lat_wgs84 -
                                route_[i - 1].point.lat_wgs84) * t;
-            point.lng_wgs84 = route_[i - 1].point.lng_wgs84 +
-                              (route_[i].point.lng_wgs84 -
-                               route_[i - 1].point.lng_wgs84) * t;
+            const double start_lng = route_[i - 1].point.lng_wgs84;
+            const double delta_lng = std::remainder(route_[i].point.lng_wgs84 - start_lng, 360.0);
+            point.lng_wgs84 = std::remainder(start_lng + delta_lng * t, 360.0);
             if (heading_deg) {
                 *heading_deg =
                     bearingDeg(route_[i - 1].point, route_[i].point);
@@ -505,8 +807,8 @@ void StudioController::onPollTick() {
 }
 
 void StudioController::startSimulation() {
-    if (route_.isEmpty()) {
-        setStatus(QStringLiteral("先打开 score.json 再开始模拟"));
+    if (route_length_m_ <= 0.0) {
+        setStatus(QStringLiteral("当前乐谱没有可模拟的有向路线"));
         return;
     }
     if (walker_distance_m_ >= route_length_m_) resetWalker();

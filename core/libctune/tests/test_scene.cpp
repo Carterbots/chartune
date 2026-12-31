@@ -6,7 +6,71 @@
 #include "scheduler/scene.h"
 #include "test_harness.h"
 
+namespace {
+
+void checkRouteAndOutro() {
+    constexpr const char* score = R"({
+        "meta":{"bpm":120,"time_signature":[1,4]},
+        "route_graph":{"nodes":[{"id":"fork","lat":0,"lng":0},
+          {"id":"east","lat":0,"lng":0.002},{"id":"north","lat":0.002,"lng":0}],
+          "edges":[{"from":"fork","to":"north","distance_m":200},
+                   {"from":"fork","to":"east","distance_m":200}]},
+        "music_graph":{"initial_segment":"loop","segments":{
+          "loop":{},"once":{"bars":1,"loop_mode":"play_once_then_outro"},"release":{}},
+          "transitions":[{"from":"loop","to":"once","quantize":"immediate"},
+                           {"from":"once","to":"release"}]},
+        "triggers":[{"id":"east_progress","type":"route_progress",
+          "conditions":{"edge":{"from":"fork","to":"east"},"progress_m":[80,120],
+                         "direction":"forward","weather":["clear"]},
+          "actions":[{"cmd":"goto_segment","segment":"once"}]}]})";
+    auto* engine = ctune_create(48000, 1);
+    CHECK(engine != nullptr);
+    if (!engine) return;
+    CHECK(ctune_load_scene_json(engine, score, "") == CTUNE_OK);
+    ctune_env_state_t fix{};
+    fix.timestamp_utc_ms = 1710000000000LL;
+    fix.weather_code = CTUNE_WEATHER_CLEAR;
+    fix.speed_mps = 1.0f;
+    auto step = [&](double lat, double lng, float heading) {
+        fix.lat_wgs84 = lat;
+        fix.lng_wgs84 = lng;
+        fix.heading_deg = heading;
+        fix.timestamp_utc_ms += 1000;
+        ctune_update_environment(engine, &fix);
+        float sample;
+        ctune_render(engine, &sample, 1);
+    };
+    auto segment = [&]() {
+        ctune_playback_state_t state{};
+        ctune_get_playback_state(engine, &state);
+        return std::string(state.segment_id);
+    };
+    step(0.001, 0, 0);
+    CHECK(segment() == "loop"); // other branch, same edge-local progress
+    step(0, 0.001, 270);
+    CHECK(segment() == "loop"); // matching branch, reverse
+    fix.weather_code = CTUNE_WEATHER_RAIN;
+    step(0, 0.001, 90);
+    CHECK(segment() == "loop"); // matching branch and direction, wrong weather
+    fix.weather_code = CTUNE_WEATHER_CLEAR;
+    step(0, 0.001, 90);
+    CHECK(segment() == "once");
+    std::vector<float> beat(24000);
+    ctune_render(engine, beat.data(), 23999);
+    CHECK(segment() == "once");
+    ctune_render(engine, beat.data(), 1);
+    CHECK(segment() == "release");
+    CHECK(ctune_reset_playback(engine) == CTUNE_OK);
+    CHECK(segment() == "loop");
+    step(0, 0.001, 90);
+    CHECK(segment() == "once");
+    ctune_destroy(engine);
+}
+
+} // namespace
+
 void run_scene_tests() {
+    checkRouteAndOutro();
     const std::string json = R"({
       "schema_version": "1.0.0",
       "meta": {"id": "ct_test", "title": "在中间见", "mode": "site_specific",
