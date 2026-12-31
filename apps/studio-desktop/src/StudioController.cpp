@@ -18,6 +18,7 @@
 
 #include "PackageExporter.h"
 #include "ScoreLint.h"
+#include "ScoreRouteGeometry.h"
 #include "scheduler/json.h"
 
 namespace {
@@ -496,8 +497,8 @@ void StudioController::buildRoute(const QVector<MapNode>& nodes,
     QHash<QString, QString> names;
     for (const MapNode& node : nodes) {
         const auto [lat, lng] = node.center;
-        if (node.id.isEmpty() || !std::isfinite(lat) || !std::isfinite(lng) ||
-            qAbs(lat) > 90.0 || qAbs(lng) > 180.0) continue;
+        if (node.id.isEmpty() || !ctune::route_geometry::validPoint({lat, lng}))
+            continue;
         by_id.insert(node.id, node.center);
         names.insert(node.id, node.name.isEmpty() ? node.id : node.name);
     }
@@ -514,37 +515,13 @@ void StudioController::buildRoute(const QVector<MapNode>& nodes,
         if (!by_id.contains(from) || !by_id.contains(to) || from == to) {
             continue;
         }
-        Edge edge{from, to, {}};
-        edge.shape.push_back(by_id.value(from));
         const QJsonValue geometry = object.value("polyline");
-        // Accept an explicit array of [lat, lng] pairs or {lat, lng}
-        // objects. Opaque legacy strings are intentionally not guessed.
-        if (geometry.isArray()) {
-            for (const QJsonValue& point_value : geometry.toArray()) {
-                GeoPoint point;
-                if (point_value.isArray()) {
-                    const QJsonArray pair = point_value.toArray();
-                    if (pair.size() < 2 || !pair[0].isDouble() ||
-                        !pair[1].isDouble()) continue;
-                    point = {pair[0].toDouble(), pair[1].toDouble()};
-                } else if (point_value.isObject()) {
-                    const QJsonObject pair = point_value.toObject();
-                    if (!pair.value("lat").isDouble() ||
-                        !pair.value("lng").isDouble()) continue;
-                    point = {pair.value("lat").toDouble(),
-                             pair.value("lng").toDouble()};
-                } else {
-                    continue;
-                }
-                if (std::isfinite(point.lat_wgs84) &&
-                    std::isfinite(point.lng_wgs84) &&
-                    point.lat_wgs84 >= -90.0 && point.lat_wgs84 <= 90.0 &&
-                    point.lng_wgs84 >= -180.0 && point.lng_wgs84 <= 180.0) {
-                    edge.shape.push_back(point);
-                }
-            }
-        }
-        edge.shape.push_back(by_id.value(to));
+        const auto [first_lat, first_lng] = by_id.value(from);
+        const auto [last_lat, last_lng] = by_id.value(to);
+        const auto points = score_route::edgeGeometry(
+            {first_lat, first_lng}, {last_lat, last_lng}, geometry);
+        Edge edge{from, to, {}};
+        for (const auto& [lat, lng] : points) edge.shape.push_back({lat, lng});
         edges.push_back(std::move(edge));
     }
     if (edges.isEmpty()) return; // Never fabricate a route by node order.

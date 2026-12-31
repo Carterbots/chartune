@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "geo.h"
+#include "route_geometry.h"
 
 namespace ctune {
 namespace {
@@ -25,42 +26,9 @@ int64_t roundedFrames(double frames) {
     return static_cast<int64_t>(std::clamp(std::ceil(frames), 0.0, kMaxFrames));
 }
 
-struct RoutePoint { double lat, lng; };
+using route_geometry::validPoint;
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kMetersPerDegree = 6371008.8 * kPi / 180.0;
-
-bool validPoint(RoutePoint point) {
-    return std::abs(point.lat) <= 90.0 && std::abs(point.lng) <= 180.0;
-}
-
-// Conventional E5 encoded polyline. Invalid strings (including the
-// format example's placeholder) fall back to a node-to-node chord.
-std::vector<RoutePoint> decodePolyline(std::string_view text) {
-    std::vector<RoutePoint> points;
-    size_t offset = 0;
-    auto readDelta = [&](int64_t& value) {
-        uint64_t bits = 0;
-        for (int shift = 0; shift <= 30 && offset < text.size(); shift += 5) {
-            const int c = static_cast<unsigned char>(text[offset++]) - 63;
-            if (c < 0 || c > 63) return false;
-            bits |= static_cast<uint64_t>(c & 31) << shift;
-            if (c < 32) {
-                const auto magnitude = static_cast<int64_t>(bits >> 1);
-                value += bits & 1 ? -magnitude - 1 : magnitude;
-                return true;
-            }
-        }
-        return false;
-    };
-    int64_t lat = 0, lng = 0;
-    while (offset < text.size()) {
-        if (!readDelta(lat) || !readDelta(lng)) return {};
-        const RoutePoint point{lat / 100000.0, lng / 100000.0};
-        if (!validPoint(point)) return {};
-        points.push_back(point);
-    }
-    return points;
-}
 
 } // namespace
 
@@ -450,33 +418,9 @@ std::vector<Scheduler::RouteSpan> Scheduler::buildRouteSpans(const Scene& scene)
         const auto* from = scene.findNode(edge.from);
         const auto* to = scene.findNode(edge.to);
         if (!from || !to || from == to) continue;
-        const RoutePoint first{from->lat_wgs84, from->lng_wgs84};
-        const RoutePoint last{to->lat_wgs84, to->lng_wgs84};
-        if (!validPoint(first) || !validPoint(last)) continue;
-        std::vector<RoutePoint> points;
-        points.reserve(edge.polyline_points.size() + 2);
-        points.push_back(first);
-        for (const auto& [lat, lng] : edge.polyline_points) {
-            const RoutePoint point{lat, lng};
-            if (!validPoint(point)) continue;
-            if (geo::haversineMeters(points.back().lat, points.back().lng,
-                                     lat, lng) > 0.01) {
-                points.push_back(point);
-            }
-        }
-        points.push_back(last);
-        if (!edge.polyline.empty()) {
-            auto decoded = decodePolyline(edge.polyline);
-            if (decoded.size() >= 2) points = std::move(decoded);
-        }
-        if (points.size() < 2 ||
-            geo::haversineMeters(first.lat, first.lng, points.front().lat, points.front().lng) > 25.0 ||
-            geo::haversineMeters(last.lat, last.lng, points.back().lat, points.back().lng) > 25.0) {
-            points = {first, last};
-        } else {
-            points.front() = first;
-            points.back() = last;
-        }
+        const auto points = route_geometry::buildEdgeGeometry(
+            {from->lat_wgs84, from->lng_wgs84}, {to->lat_wgs84, to->lng_wgs84},
+            edge.polyline_points, edge.polyline);
         const size_t begin = spans.size();
         double length = 0.0;
         for (size_t j = 1; j < points.size(); ++j) {

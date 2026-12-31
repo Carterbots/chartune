@@ -9,6 +9,7 @@
 - 当前分轨解码支持 `.wav` 和 Ogg Vorbis。ZIP 支持存储和 Deflate。引擎会拒绝加密条目和 ZIP64。
 - 分轨、变奏池和过渡片段路径相对于 `audio/`，可带 `audio/` 前缀。使用 WGS-84 坐标和显式 `lat`、`lng` 字段，距离单位为米。
 - 有变奏池的乐段以进入该乐段的时刻为起点，每 `bars` 小节重选一次。`random_variation` 使用可重放的伪随机序列，同一乐段连续循环时避免重复上一条池条目；普通池按声明顺序轮换。`play_once_then_outro` 播放一个主体周期；若没有待执行的触发切段，主体结束时进入 `outro_segment`。该字段只用于单次乐段，须指向另一个已定义乐段。存在相应的 transition 时沿用其 `bridge_clip` 和 `crossfade_ms`，但不等待 `quantize` 网格；未声明 `outro_segment` 的旧谱仍只在有唯一有效出边时自动切段。 `pickup_beats`、`tail_ms` 和 transition 的 `bridge_clip` 分别控制弱起、尾音释放和过渡填充。
+- `route_graph.edges[].polyline` 支持 E5 字符串或显式 `[lat, lng]` / `{lat, lng}` 坐标数组。E5 折线必须按 `from → to` 排列，至少两个点，且首尾距对应节点均在 25 米内；通过校验后首尾贴合节点，否则回退为节点间直线。坐标数组可只提供中间点。
 - `conditions` 中的条件同时成立才会触发。`sun_phase` 支持 `night`、`dawn`、`day`、`dusk` 和 `any`；`speed_mps` 是含端点的 `[最小, 最大]` 地面速度范围。
 - `zone_enter` 和 `route_progress` 可设 `stationary_ms`（整数毫秒，0 表示关闭）及 `stationary_speed_mps`（默认 0.5）。驻足需要在范围内持续收到满足条件的低速样本；离开范围、速度超限、时间倒退或样本间隔超过 6 秒会重新计时。Studio 可在目标位置把模拟步速设为 0 并继续模拟。
 - 未要求驻足的 `route_progress` 可在相邻定位完整跨过 `progress_m` 区间时补触发。两次定位必须匹配同一条边，时间递增且间隔不超过 15 秒，沿线实际距离和直线位移都不能超过 10 米加每秒 6 米的容差。方向取跨越方向，其他条件按后一条样本判定。

@@ -27,6 +27,7 @@ qt_add_executable(chartune-studio
     src/CanvasMapAdapter.cpp
     src/PackageExporter.cpp
     src/ScoreLint.cpp
+    src/ScoreRouteGeometry.h
     src/StudioController.cpp
 )
 

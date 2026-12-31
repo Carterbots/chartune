@@ -1,4 +1,5 @@
 #include "ScoreLint.h"
+#include "ScoreRouteGeometry.h"
 
 #include <QDir>
 #include <QFile>
@@ -333,17 +334,25 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
         const double straight_m =
             haversineMeters(a.lat_wgs84, a.lng_wgs84, b.lat_wgs84,
                             b.lng_wgs84);
+        const auto points = score_route::edgeGeometry(
+            {a.lat_wgs84, a.lng_wgs84}, {b.lat_wgs84, b.lng_wgs84},
+            edge.value("polyline"));
+        double geometry_m = 0.0;
+        for (std::size_t i = 1; i < points.size(); ++i) {
+            geometry_m += haversineMeters(points[i - 1].lat, points[i - 1].lng,
+                                          points[i].lat, points[i].lng);
+        }
         const double declared_m = edge.value("distance_m").toDouble(0.0);
-        route_length_m += declared_m > 0.0 ? declared_m : straight_m;
-        if (declared_m > 0.0 && straight_m > 0.0 &&
-            qAbs(declared_m - straight_m) / straight_m > 0.35) {
+        route_length_m += declared_m > 0.0 ? declared_m : geometry_m;
+        if (declared_m > 0.0 && geometry_m > 0.0 &&
+            qAbs(declared_m - geometry_m) / geometry_m > 0.35) {
             addWarning(report, QStringLiteral("route.edge_distance"),
                        subject,
-                       QStringLiteral("边 %1 声明距离 %2 m 与两点直线距离 "
+                       QStringLiteral("边 %1 声明距离 %2 m 与预览路线长度 "
                                       "%3 m 相差过大，请核对 distance_m")
                            .arg(subject)
                            .arg(declared_m, 0, 'f', 0)
-                           .arg(straight_m, 0, 'f', 0));
+                           .arg(geometry_m, 0, 'f', 0));
         }
         if (straight_m > 0.0 && straight_m < a.radius_m + b.radius_m) {
             addWarning(report, QStringLiteral("route.fences_overlap"),

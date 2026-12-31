@@ -141,8 +141,8 @@ ApplicationWindow {
         readonly property var keys: ["meta", "route_graph", "music_graph", "triggers"]
         readonly property var hints: [
             "作品 ID、标题、速度和拍号",
-            "nodes：id、name、lat、lng、radius_m；edges：from、to、distance_m",
-            "segments：以乐段 ID 为键；填写 bars、loop_mode、stems 或 pool。音频文件路径相对乐谱。",
+            "nodes：id、name、lat、lng、radius_m；edges：from、to、distance_m、polyline（E5 编码或坐标数组）",
+            "segments：以乐段 ID 为键；填写 bars、loop_mode、stems 或 pool。单次乐段可指定 outro_segment（已定义乐段 ID）。音频文件路径相对乐谱。",
             '例：[{"id":"enter","type":"zone_enter","target_node":"start","actions":[{"cmd":"goto_segment","segment":"intro"}]}]'
         ]
 
