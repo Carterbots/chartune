@@ -25,7 +25,8 @@ class WalkForegroundService : Service() {
             stopSelfResult(startId)
             return START_NOT_STICKY
         }
-        if (intent?.action == ACTION_START) {
+        if (intent?.action == walk.startAction) {
+            if (walk.foreground) return START_NOT_STICKY
             try {
                 val notification = walk.notification()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -41,7 +42,9 @@ class WalkForegroundService : Service() {
                 // Permission or foreground eligibility can change after start() returns.
                 walk.close()
                 walk.onStartFailed()
+                return START_NOT_STICKY
             }
+            walk.onStarted()
         } else {
             walk.handle(intent?.action)
         }
@@ -53,6 +56,7 @@ class WalkForegroundService : Service() {
         private val title: String,
         private val pause: () -> Unit,
         private val resume: (() -> Unit)?,
+        val onStarted: () -> Unit = {},
         val onStartFailed: () -> Unit,
     ) : AutoCloseable {
         // A track session only supports stopping; it never owns media playback.
@@ -60,6 +64,7 @@ class WalkForegroundService : Service() {
         private val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         private var paused = false
         private var waiting = false
+        val startAction = newAction()
         private var action = newAction()
         internal var foreground = false
 
@@ -71,7 +76,7 @@ class WalkForegroundService : Service() {
             current = this
             try {
                 ContextCompat.startForegroundService(context,
-                    Intent(context, WalkForegroundService::class.java).setAction(ACTION_START))
+                    Intent(context, WalkForegroundService::class.java).setAction(startAction))
             } catch (error: RuntimeException) {
                 current = null
                 throw error
@@ -137,7 +142,6 @@ class WalkForegroundService : Service() {
     companion object {
         private const val CHANNEL_ID = "chartune_walk"
         private const val NOTIFICATION_ID = 1001
-        private const val ACTION_START = "com.chartune.walk.START"
         private var current: Session? = null
     }
 }

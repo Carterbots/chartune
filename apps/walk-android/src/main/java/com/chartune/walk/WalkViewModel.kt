@@ -825,6 +825,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         if (startLocation(Purpose.RECORDING)) {
             val session = WalkForegroundService.Session(
                 appContext, "径音 · 创作录轨", ugcViewModel::stopTrackRecording, resume = null,
+                onStarted = ugcViewModel::recordingServiceReady,
             ) {
                 foregroundSession = null
                 ugcViewModel.recordingServiceFailed()
@@ -896,6 +897,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(location = fix.point) }
             return
         }
+        if (locationTracker.activePurpose == Purpose.RECORDING && foregroundSession?.foreground != true) return
         if (locationTracker.activePurpose == Purpose.AUTHORING || locationTracker.activePurpose == Purpose.RECORDING) {
             ugcViewModel.onLocationFix(fix)
             _uiState.update { it.copy(location = fix.point) }

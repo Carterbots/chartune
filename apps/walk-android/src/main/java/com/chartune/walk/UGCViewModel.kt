@@ -48,6 +48,7 @@ class UGCViewModel(
         val template: SongTemplate = SongTemplate.catalogue[0],
         val routeMode: RouteMode = RouteMode.TRACK,
         val isRecordingTrack: Boolean = false,
+        val awaitingTrackService: Boolean = false,
         val track: List<TrackPoint> = emptyList(),
         val trackDistanceM: Double = 0.0,
         val startPoint: GeoPoint? = null,
@@ -187,6 +188,13 @@ class UGCViewModel(
             return
         }
         stopAudition()
+        // startForegroundService only enqueues a request. Preserve the previous
+        // route, marks and draft until Android actually promotes the service.
+        _uiState.update { it.copy(isRecordingTrack = true, awaitingTrackService = true, errorMessage = null) }
+    }
+
+    internal fun recordingServiceReady() {
+        if (!_uiState.value.awaitingTrackService) return
         _uiState.update {
             it.copy(
                 track = emptyList(),
@@ -194,15 +202,14 @@ class UGCViewModel(
                 trackDistanceM = 0.0,
                 draft = null,
                 draftNodes = emptyList(),
-                isRecordingTrack = true,
-                errorMessage = null,
+                awaitingTrackService = false,
             )
         }
     }
 
     fun stopTrackRecording() {
         if (!_uiState.value.isRecordingTrack) return
-        _uiState.update { it.copy(isRecordingTrack = false) }
+        _uiState.update { it.copy(isRecordingTrack = false, awaitingTrackService = false) }
         clearLocation()
         onRecordingChanged?.invoke(false)
     }
@@ -475,7 +482,7 @@ class UGCViewModel(
      */
     fun startAudition() {
         val draft = _uiState.value.draft ?: return
-        if (_uiState.value.isAuditioning) return
+        if (_uiState.value.isAuditioning || _uiState.value.isRecordingTrack) return
         runCatching {
             val scoreFile = File(draftDirectory(draft.id), "score.json")
             val scoreJson = scoreFile.readText(Charsets.UTF_8)

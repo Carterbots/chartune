@@ -154,8 +154,9 @@ internal fun UgcOverlay(
                 viewModel.addEmotionMark(emotionNote)
                 emotionNote = ""
             },
-            onVoiceMark = if (state.isRecordingVoiceMark) viewModel::stopVoiceMark else {
-                { viewModel.captureMark(RouteMarkKind.VOICE)?.let(onStartVoiceMark) }
+            onVoiceMark = {
+                if (state.isRecordingVoiceMark) viewModel.stopVoiceMark()
+                else viewModel.captureMark(RouteMarkKind.VOICE)?.let(onStartVoiceMark)
             },
             onPickPhoto = {
                 viewModel.captureMark(RouteMarkKind.PHOTO)?.let { anchor ->
@@ -265,11 +266,13 @@ private fun UgcTrackControls(state: UGCViewModel.UgcUiState, onToggleRecording: 
     Text(
         when {
             !state.isRecordingTrack -> "录轨需要精确定位，锁屏后仍会记录。关闭创作页或在通知中可停止。"
+            state.awaitingTrackService -> "正在启动后台定位，原路线暂时保留。"
             state.track.isEmpty() -> "等待录轨开始后的第一个精确定位…"
             else -> "正在记录路线，锁屏后继续。"
         }, color = TextMuted, fontSize = 12.sp,
     )
     val label = when {
+        state.awaitingTrackService -> "取消启动"
         state.isRecordingTrack -> "走完了"
         state.track.isEmpty() -> "开始走，录轨迹"
         else -> "重新走一遍"
