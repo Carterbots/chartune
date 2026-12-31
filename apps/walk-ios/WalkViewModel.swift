@@ -39,6 +39,8 @@ final class WalkViewModel: ObservableObject {
     @Published private(set) var weather: WeatherSnapshot = .unknown
     @Published private(set) var userCoordinate: GeoCoordinate?
     @Published private(set) var peerCoordinate: GeoCoordinate?
+    private var userCoordinateFixInstant: ContinuousClock.Instant?
+    private var lastWalkingSample: LocationSample?
     @Published private(set) var elapsedSeconds: TimeInterval = 0
     @Published private(set) var walkedDistanceM: Double = 0
     @Published private(set) var hasArrived = false
@@ -158,19 +160,33 @@ final class WalkViewModel: ObservableObject {
             .store(in: &cancellables)
     }
 
-    /// Start recording an Echo at the current spot. Allowed while
-    /// walking/paused and on the finish page (docs/architecture.md §4.3).
-    /// Binds WGS-84 lat/lng, heading and the
-    /// nearest score node.
+    /// A public Echo must be anchored to a recent walking-purpose fix.
+    /// The finish page can use the final live fix briefly; it must not fall
+    /// back to a preparation coordinate or a stale cached sample.
+    var canRecordEcho: Bool {
+        guard phase == .walking || isFinishedPhase,
+              locationManager.purpose == .walking || isFinishedPhase,
+              locationManager.isAuthorized || isFinishedPhase,
+              let instant = userCoordinateFixInstant else { return false }
+        let age = instant.duration(to: walkClock.now)
+        return age >= .zero && age <= .seconds(15)
+    }
+
+    private var isFinishedPhase: Bool {
+        if case .finished = phase { return true }
+        return false
+    }
+
     func beginEchoRecording() -> Bool {
         if echoController.recordPhase != .idle { return true }
         guard phase != .paused else {
             errorMessage = "暂停行走期间不能在旧位置录制回声，请先继续并获得新定位"
             return false
         }
-        guard let scene = selectedScene,
-              let coordinate = userCoordinate
-                  ?? locationManager.lastSample?.coordinate
+        guard canRecordEcho, let scene = selectedScene,
+              let coordinate = userCoordinate,
+              let liveSample = lastWalkingSample,
+              (isCurrentFix(liveSample) || isFinishedPhase)
         else {
             errorMessage = "还没有定位，无法在此处留下回声"
             return false
@@ -189,8 +205,7 @@ final class WalkViewModel: ObservableObject {
         } ?? ""
         echoController.startRecording(context: .init(
             scene: scene, coordinate: coordinate,
-            headingDeg: Double(
-                locationManager.lastSample?.headingDeg ?? 0),
+            headingDeg: Double(liveSample.headingDeg),
             nodeId: nodeId))
         return true
     }
@@ -262,6 +277,8 @@ final class WalkViewModel: ObservableObject {
         selectedScene = nil
         phase = .discovering
         userCoordinate = nil
+        userCoordinateFixInstant = nil
+        lastWalkingSample = nil
         locationManager.start(.discovery)
         publishCatalogue()
     }
@@ -440,6 +457,8 @@ final class WalkViewModel: ObservableObject {
         lastWalkCoordinate = nil
         resumedAt = nil
         userCoordinate = nil
+        userCoordinateFixInstant = nil
+        lastWalkingSample = nil
         // Preparation fixes and the score origin are not walking evidence.
         // Wait for the walking-purpose manager to deliver a new fix before
         // submitting location triggers or starting nearby Echo discovery.
@@ -471,6 +490,8 @@ final class WalkViewModel: ObservableObject {
         phase = .paused
         locationManager.stop()
         userCoordinate = nil
+        userCoordinateFixInstant = nil
+        lastWalkingSample = nil
         lastWalkCoordinate = nil
         peerHasEngineState = false // ctune_pause already invalidated the peer.
         peerCoordinate = nil
@@ -569,13 +590,17 @@ final class WalkViewModel: ObservableObject {
     }
 
     private func handleLocation(_ sample: LocationSample) {
-        let firstFix = userCoordinate == nil
-        userCoordinate = sample.coordinate
         if phase == .discovering, locationManager.purpose == .discovery {
+            let firstFix = userCoordinate == nil
+            userCoordinate = sample.coordinate
             if firstFix { publishCatalogue() }
             refreshCatalogueIfNeeded(at: sample.coordinate)
         }
-        guard phase == .walking, isCurrentFix(sample) else { return }
+        guard phase == .walking, locationManager.purpose == .walking,
+              isCurrentFix(sample), let instant = sample.fixInstant else { return }
+        userCoordinate = sample.coordinate
+        userCoordinateFixInstant = instant
+        lastWalkingSample = sample
         if let last = lastWalkCoordinate {
             let step = last.distanceMeters(to: sample.coordinate)
             // Ignore GPS teleports; a walker cannot cover 100 m

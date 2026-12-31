@@ -710,8 +710,7 @@ private struct WalkingView: View {
                             onRecord: {
                                 showsEchoRecord = viewModel.beginEchoRecording()
                             }, onList: { showsEchoList = true },
-                            recordEnabled: viewModel.phase == .walking &&
-                                viewModel.userCoordinate != nil)
+                            recordEnabled: viewModel.canRecordEcho)
         }
         .multilineTextAlignment(.center)
     }
@@ -886,7 +885,7 @@ private struct FinishedView: View {
                                 onRecord: {
                                     showsEchoRecord = viewModel.beginEchoRecording()
                                 }, onList: { showsEchoList = true },
-                                recordEnabled: viewModel.userCoordinate != nil)
+                                recordEnabled: viewModel.canRecordEcho)
             }
             bounceExportControls
             ShareLink(item: shareText) {
