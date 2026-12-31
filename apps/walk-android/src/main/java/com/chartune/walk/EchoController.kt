@@ -77,6 +77,7 @@ class EchoController(
 
     private var scene: SceneSummary? = null
     private var lastPoint: GeoPoint? = null
+    private var lastNearbyFetchPoint: GeoPoint? = null
     private var playedThisWalk: MutableSet<String> = mutableSetOf()
     private var nearbyJob: Job? = null
     private var playbackRequestJob: Job? = null
@@ -114,6 +115,7 @@ class EchoController(
         stopImmediately()
         this.scene = scene
         lastPoint = point
+        lastNearbyFetchPoint = null
         playedThisWalk = mutableSetOf()
         _uiState.update {
             it.copy(nearbyEchoes = emptyList(), nearestEchoDistanceM = null)
@@ -127,7 +129,10 @@ class EchoController(
         stopImmediately() // Cancel any pending download too; don't fade across the pause.
         if (_uiState.value.recordPhase == RecordPhase.RECORDING) stopRecording()
         lastPoint = null
-        _uiState.update { it.copy(nearestEchoDistanceM = null) }
+        lastNearbyFetchPoint = null
+        nearbyJob?.cancel()
+        nearbyJob = null
+        _uiState.update { it.copy(nearbyEchoes = emptyList(), nearestEchoDistanceM = null) }
     }
 
     fun endWalk() {
@@ -141,6 +146,7 @@ class EchoController(
         nearbyJob?.cancel()
         nearbyJob = null
         lastPoint = null
+        lastNearbyFetchPoint = null
         if (_uiState.value.recordPhase == RecordPhase.RECORDING) {
             recorder.cancel()
             onEngineDuck?.invoke(1.0f)
@@ -178,6 +184,7 @@ class EchoController(
                     limit = 50,
                 )
                 ensureActive()
+                lastNearbyFetchPoint = point
                 _uiState.update { it.copy(nearbyEchoes = echoes) }
                 reconcileMyEchoes(echoes)
                 updateNearestDistance()
@@ -225,6 +232,11 @@ class EchoController(
     /** Called on every throttled location fix while walking. */
     fun updateProximity(point: GeoPoint) {
         lastPoint = point
+        val fetchOrigin = lastNearbyFetchPoint
+        if (nearbyJob?.isActive != true && (fetchOrigin == null ||
+            GeoMath.haversineMeters(fetchOrigin, point) >= NEARBY_REFRESH_DISTANCE_M)) {
+            refreshNearby(point)
+        }
         updateNearestDistance()
 
         val playingId = player.state.value.playingEchoId
@@ -567,6 +579,7 @@ class EchoController(
     private companion object {
         const val RECORDING_DUCK_GAIN = 0.12f
         const val PLAYBACK_DUCK_GAIN = 0.35f
+        const val NEARBY_REFRESH_DISTANCE_M = 500.0
         const val PREFS_NAME = "chartune.echo"
         const val KEY_MY_ECHOES = "chartune.myEchoes.v1"
     }

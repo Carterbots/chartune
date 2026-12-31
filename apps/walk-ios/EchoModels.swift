@@ -256,6 +256,9 @@ struct EchoDraft: Identifiable, Equatable {
 enum EchoProximity {
     /// Start playing when the walker comes this close (meters).
     static let triggerRadiusM: Double = 40
+    /// Requery the route corridor after moving this far, keeping nearby
+    /// Echo discovery bounded without a request per GPS fix.
+    static let refreshDistanceM: Double = 500
     /// Stop (fade out) beyond this distance; the gap between the
     /// two radii is hysteresis so GPS jitter cannot retrigger.
     static let exitRadiusM: Double = 70

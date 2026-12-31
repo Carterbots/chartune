@@ -46,6 +46,7 @@ final class EchoController: ObservableObject {
     private let userId: String
     private var scene: WalkScene?
     private var lastCoordinate: GeoCoordinate?
+    private var lastNearbyFetchCoordinate: GeoCoordinate?
     private var playedThisWalk: Set<String> = []
     private var playbackRequest: (id: UUID, task: Task<Void, Never>)?
     private var nearbyRequest: (id: UUID, task: Task<Void, Never>)?
@@ -109,6 +110,7 @@ final class EchoController: ObservableObject {
         nearbyEchoes = []
         nearestEchoDistanceM = nil
         lastCoordinate = coordinate
+        lastNearbyFetchCoordinate = nil
         if let coordinate {
             refreshNearby(coordinate: coordinate)
         }
@@ -119,6 +121,11 @@ final class EchoController: ObservableObject {
         cancelPlaybackRequest()
         player.stopImmediately()
         cancelRecording()
+        nearbyEchoes = []
+        nearestEchoDistanceM = nil
+        lastCoordinate = nil
+        lastNearbyFetchCoordinate = nil
+        cancelNearbyRequest()
     }
 
     func resumeForWalk() {
@@ -143,6 +150,7 @@ final class EchoController: ObservableObject {
         }
         scene = nil
         lastCoordinate = nil
+        lastNearbyFetchCoordinate = nil
         nearbyEchoes = []
         nearestEchoDistanceM = nil
         recordPhase = .idle
@@ -153,7 +161,7 @@ final class EchoController: ObservableObject {
     func refreshNearby(coordinate: GeoCoordinate) {
         guard let scene else { return }
         lastCoordinate = coordinate
-        cancelNearbyRequest()
+        guard nearbyRequest == nil else { return }
         let id = UUID()
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -165,6 +173,7 @@ final class EchoController: ObservableObject {
                     sceneId: scene.id, coordinate: coordinate,
                     radiusM: 1000, limit: 50)
                 guard self.nearbyRequest?.id == id else { return }
+                self.lastNearbyFetchCoordinate = coordinate
                 self.nearbyEchoes = echoes
                 self.reconcileMyEchoes(with: echoes)
                 self.updateNearestDistance()
@@ -207,6 +216,11 @@ final class EchoController: ObservableObject {
     /// Called on every throttled location sample while walking.
     func updateProximity(coordinate: GeoCoordinate) {
         lastCoordinate = coordinate
+        if lastNearbyFetchCoordinate.map({
+            $0.distanceMeters(to: coordinate) >= EchoProximity.refreshDistanceM
+        }) ?? true {
+            refreshNearby(coordinate: coordinate)
+        }
         updateNearestDistance()
 
         if let playingId = player.playingEchoId {
