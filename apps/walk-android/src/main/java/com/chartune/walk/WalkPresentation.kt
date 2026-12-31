@@ -300,7 +300,8 @@ internal fun FinishedScreen(
                 listLabel = "我的回声",
                 onRecordEcho = onRecordEcho,
                 onOpenEchoList = onOpenEchoList,
-                recordEnabled = state.finishedLocation != null,
+                recordEnabled = state.finishedLocation != null &&
+                    state.selectedScene?.isLocalImport == false,
             )
         }
         WalkPrimaryButton("回到发现", onClick = onBackToDiscover,

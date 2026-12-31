@@ -140,6 +140,8 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<WalkUiState> = _uiState.asStateFlow()
 
     private var lastFix: LocationFix? = null
+    private var finishedLocationElapsedMs: Long? = null
+    private var finishedLocationHeadingDeg: Float = 0f
     private var lastGuidanceFixMs: Long? = null
     private var lastWeatherFetchElapsedMs: Long = 0L
     private var lastWeatherPoint: GeoPoint? = null
@@ -237,20 +239,31 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         if (state.walkPaused) return
         if (state.screen != WalkScreen.WALKING && state.screen != WalkScreen.FINISHED) return
         val scene = state.selectedScene
-        val point = if (state.screen == WalkScreen.FINISHED) state.finishedLocation else state.location
+        val finishPage = state.screen == WalkScreen.FINISHED
+        val fix = lastFix?.takeIf { it.isFreshAt(SystemClock.elapsedRealtime()) }
+        val finishedFixFresh = finishedLocationElapsedMs?.let { sampledAt ->
+            SystemClock.elapsedRealtime() - sampledAt in 0L..LocationTracker.MAX_FIX_AGE_MS
+        } == true
+        val point = when {
+            finishPage && finishedFixFresh -> state.finishedLocation
+            finishPage -> null
+            else -> fix?.point
+        }
         if (scene?.isLocalImport == true) {
             setError("本地导入作品不支持 Echo 回声")
             return
         }
-        if (scene == null || point == null) {
-            setError("需要先选一部作品并获得定位，才能留下回声")
+        if (scene == null || point == null || (!finishPage &&
+                (locationTracker.activePurpose != Purpose.WALKING || fix == null))) {
+            setError("需要先选一部作品并获得新鲜行走定位，才能留下回声")
             return
         }
         echoController.startRecording(
             EchoController.RecordContext(
                 scene = scene,
                 point = point,
-                headingDeg = state.headingDeg.toDouble(),
+                headingDeg = (if (finishPage) finishedLocationHeadingDeg
+                    else fix?.headingDeg ?: state.headingDeg).toDouble(),
                 nodeId = state.playback?.nearestNodeId.orEmpty(),
             )
         )
@@ -332,6 +345,8 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         if (returningFromWalk) {
             stopPlayback()
             walkEvents.clear()
+            finishedLocationElapsedMs = null
+            finishedLocationHeadingDeg = 0f
         }
         preparationJob?.cancel()
         preparationJob = null
@@ -439,6 +454,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                     replayEventCount = 0
                     loggedPeer = null
 
+                    finishedLocationElapsedMs = null
                     _uiState.update {
                         it.copy(screen = WalkScreen.WALKING, selectedScene = ready, playback = null,
                             location = null, preparationFix = null, finishedLocation = null,
@@ -571,7 +587,10 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         // History and bounce share a single elapsed timeline, including paused silence.
         val durationMs = SystemClock.elapsedRealtime() - startedElapsedMs
         val finishedUtcMs = System.currentTimeMillis()
-        val finalLocation = state.location ?: lastFix?.point
+        val finishedFix = lastFix?.takeIf { it.isFreshAt(SystemClock.elapsedRealtime()) }
+        val finalLocation = finishedFix?.point
+        finishedLocationElapsedMs = finishedFix?.elapsedRealtimeMs
+        finishedLocationHeadingDeg = finishedFix?.headingDeg ?: 0f
         // Disconnect while logging is still active; then freeze before
         // returning to the main loop, where Echo's fade can finish later.
         echoController.endWalk()
