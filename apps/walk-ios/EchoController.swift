@@ -47,6 +47,7 @@ final class EchoController: ObservableObject {
     private var scene: WalkScene?
     private var lastCoordinate: GeoCoordinate?
     private var lastNearbyFetchCoordinate: GeoCoordinate?
+    private var lastNearbyAttemptAt = Date.distantPast
     private var playedThisWalk: Set<String> = []
     private var playbackRequest: (id: UUID, task: Task<Void, Never>)?
     private var nearbyRequest: (id: UUID, task: Task<Void, Never>)?
@@ -111,6 +112,7 @@ final class EchoController: ObservableObject {
         nearestEchoDistanceM = nil
         lastCoordinate = coordinate
         lastNearbyFetchCoordinate = nil
+        lastNearbyAttemptAt = .distantPast
         if let coordinate {
             refreshNearby(coordinate: coordinate)
         }
@@ -125,6 +127,7 @@ final class EchoController: ObservableObject {
         nearestEchoDistanceM = nil
         lastCoordinate = nil
         lastNearbyFetchCoordinate = nil
+        lastNearbyAttemptAt = .distantPast
         cancelNearbyRequest()
     }
 
@@ -151,6 +154,7 @@ final class EchoController: ObservableObject {
         scene = nil
         lastCoordinate = nil
         lastNearbyFetchCoordinate = nil
+        lastNearbyAttemptAt = .distantPast
         nearbyEchoes = []
         nearestEchoDistanceM = nil
         recordPhase = .idle
@@ -162,6 +166,7 @@ final class EchoController: ObservableObject {
         guard let scene else { return }
         lastCoordinate = coordinate
         guard nearbyRequest == nil else { return }
+        lastNearbyAttemptAt = Date()
         let id = UUID()
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -216,9 +221,12 @@ final class EchoController: ObservableObject {
     /// Called on every throttled location sample while walking.
     func updateProximity(coordinate: GeoCoordinate) {
         lastCoordinate = coordinate
-        if lastNearbyFetchCoordinate.map({
+        let movedFarEnough = lastNearbyFetchCoordinate.map {
             $0.distanceMeters(to: coordinate) >= EchoProximity.refreshDistanceM
-        }) ?? true {
+        } ?? true
+        let retryDue = Date().timeIntervalSince(lastNearbyAttemptAt) >=
+            EchoProximity.retryIntervalSeconds
+        if movedFarEnough || retryDue {
             refreshNearby(coordinate: coordinate)
         }
         updateNearestDistance()

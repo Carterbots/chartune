@@ -1,6 +1,7 @@
 package com.chartune.walk
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
@@ -78,6 +79,7 @@ class EchoController(
     private var scene: SceneSummary? = null
     private var lastPoint: GeoPoint? = null
     private var lastNearbyFetchPoint: GeoPoint? = null
+    private var lastNearbyAttemptElapsedMs = 0L
     private var playedThisWalk: MutableSet<String> = mutableSetOf()
     private var nearbyJob: Job? = null
     private var playbackRequestJob: Job? = null
@@ -116,6 +118,7 @@ class EchoController(
         this.scene = scene
         lastPoint = point
         lastNearbyFetchPoint = null
+        lastNearbyAttemptElapsedMs = 0L
         playedThisWalk = mutableSetOf()
         _uiState.update {
             it.copy(nearbyEchoes = emptyList(), nearestEchoDistanceM = null)
@@ -130,6 +133,7 @@ class EchoController(
         if (_uiState.value.recordPhase == RecordPhase.RECORDING) stopRecording()
         lastPoint = null
         lastNearbyFetchPoint = null
+        lastNearbyAttemptElapsedMs = 0L
         nearbyJob?.cancel()
         nearbyJob = null
         _uiState.update { it.copy(nearbyEchoes = emptyList(), nearestEchoDistanceM = null) }
@@ -147,6 +151,7 @@ class EchoController(
         nearbyJob = null
         lastPoint = null
         lastNearbyFetchPoint = null
+        lastNearbyAttemptElapsedMs = 0L
         if (_uiState.value.recordPhase == RecordPhase.RECORDING) {
             recorder.cancel()
             onEngineDuck?.invoke(1.0f)
@@ -174,6 +179,8 @@ class EchoController(
     fun refreshNearby(point: GeoPoint) {
         val currentScene = scene ?: return
         lastPoint = point
+        lastNearbyFetchPoint = point
+        lastNearbyAttemptElapsedMs = SystemClock.elapsedRealtime()
         nearbyJob?.cancel()
         nearbyJob = scope.launch {
             try {
@@ -184,7 +191,6 @@ class EchoController(
                     limit = 50,
                 )
                 ensureActive()
-                lastNearbyFetchPoint = point
                 _uiState.update { it.copy(nearbyEchoes = echoes) }
                 reconcileMyEchoes(echoes)
                 updateNearestDistance()
@@ -233,7 +239,9 @@ class EchoController(
     fun updateProximity(point: GeoPoint) {
         lastPoint = point
         val fetchOrigin = lastNearbyFetchPoint
-        if (nearbyJob?.isActive != true && (fetchOrigin == null ||
+        val retryDue = SystemClock.elapsedRealtime() - lastNearbyAttemptElapsedMs >=
+            NEARBY_RETRY_INTERVAL_MS
+        if (nearbyJob?.isActive != true && (fetchOrigin == null || retryDue ||
             GeoMath.haversineMeters(fetchOrigin, point) >= NEARBY_REFRESH_DISTANCE_M)) {
             refreshNearby(point)
         }
@@ -580,6 +588,7 @@ class EchoController(
         const val RECORDING_DUCK_GAIN = 0.12f
         const val PLAYBACK_DUCK_GAIN = 0.35f
         const val NEARBY_REFRESH_DISTANCE_M = 500.0
+        const val NEARBY_RETRY_INTERVAL_MS = 30_000L
         const val PREFS_NAME = "chartune.echo"
         const val KEY_MY_ECHOES = "chartune.myEchoes.v1"
     }
