@@ -8,6 +8,27 @@
 
 namespace {
 
+void checkEnvironmentConditionParsing() {
+    ctune::Scene scene;
+    std::string error;
+    const std::string score = R"({
+      "meta":{"bpm":120,"time_signature":[4,4]},
+      "route_graph":{"nodes":[],"edges":[]},
+      "music_graph":{"segments":{"loop":{}}},
+      "triggers":[{"id":"dwell","type":"route_progress",
+        "conditions":{"sun_phase":["dusk"],"speed_mps":[0,2],
+                       "stationary_ms":5000,"stationary_speed_mps":0.4}}]})";
+    CHECK(ctune::parseSceneJson(score, scene, error));
+    CHECK(scene.triggers.size() == 1);
+    if (scene.triggers.size() == 1) {
+        const auto& trigger = scene.triggers.front();
+        CHECK(trigger.sun_phases.size() == 1 && trigger.sun_phases[0] == "dusk");
+        CHECK(trigger.has_speed_range && trigger.speed_min_mps == 0.0 &&
+              trigger.speed_max_mps == 2.0);
+        CHECK(trigger.stationary_ms == 5000 && trigger.stationary_speed_mps == 0.4);
+    }
+}
+
 void checkRouteAndOutro() {
     constexpr const char* score = R"({
         "meta":{"bpm":120,"time_signature":[1,4]},
@@ -72,6 +93,7 @@ void checkRouteAndOutro() {
 } // namespace
 
 void run_scene_tests() {
+    checkEnvironmentConditionParsing();
     checkRouteAndOutro();
     const std::string json = R"({
       "schema_version": "1.0.0",

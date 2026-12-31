@@ -209,6 +209,38 @@ bool parseSceneJson(const std::string& json_text, Scene& out,
                 if (const auto* conditions = t.find("conditions")) {
                     trigger.direction = strField(*conditions, "direction");
                     trigger.weather = stringArray(conditions->find("weather"));
+                    if (const auto* phases = conditions->find("sun_phase")) {
+                        trigger.sun_phases = stringArray(phases);
+                        if (trigger.sun_phases.empty() ||
+                            trigger.sun_phases.size() != phases->array.size()) {
+                            trigger.sun_phases = {""}; // malformed filters never match
+                        }
+                    }
+                    if (const auto* speed = conditions->find("speed_mps")) {
+                        trigger.has_speed_range = true;
+                        trigger.speed_min_mps = 1.0;
+                        trigger.speed_max_mps = 0.0;
+                        if (speed->isArray() && speed->array.size() == 2) {
+                            trigger.speed_min_mps = speed->array[0].numberOr(-1.0);
+                            trigger.speed_max_mps = speed->array[1].numberOr(-1.0);
+                        }
+                    }
+                    if (const auto* stationary = conditions->find("stationary_ms")) {
+                        const double dwell_ms = stationary->numberOr(-1.0);
+                        const auto* threshold = conditions->find("stationary_speed_mps");
+                        const double speed_mps = threshold ? threshold->numberOr(-1.0) : 0.5;
+                        if ((trigger.type == "zone_enter" || trigger.type == "route_progress") &&
+                            std::isfinite(dwell_ms) && dwell_ms >= 0.0 &&
+                            dwell_ms <= 24.0 * 60.0 * 60.0 * 1000.0 &&
+                            std::floor(dwell_ms) == dwell_ms &&
+                            std::isfinite(speed_mps) && speed_mps >= 0.0) {
+                            trigger.stationary_ms = static_cast<int64_t>(dwell_ms);
+                            trigger.stationary_speed_mps = speed_mps;
+                        } else {
+                            // Do not drop a malformed predicate and fire unconditionally.
+                            trigger.stationary_ms = -1;
+                        }
+                    }
                     if (const auto* edge = conditions->find("edge")) {
                         trigger.requires_edge = true;
                         trigger.edge_from = strField(*edge, "from");

@@ -613,6 +613,92 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
                 addError(report, QStringLiteral("trigger.edge"), id,
                          QStringLiteral("触发器 %1 的 edge 必须包含 from 和 to")
                              .arg(id));
+            } else if (edge.isObject()) {
+                const auto edge_object = edge.toObject();
+                const QString edge_key = edge_object.value("from").toString() +
+                    QStringLiteral(" -> ") + edge_object.value("to").toString();
+                if (!seen_edges.contains(edge_key)) {
+                    addError(report, QStringLiteral("trigger.edge_unknown"), id,
+                             QStringLiteral("触发器 %1 条件引用不存在的路线边 %2")
+                                 .arg(id, edge_key));
+                }
+            }
+            const QJsonValue speed = predicates.value("speed_mps");
+            if (!speed.isUndefined() &&
+                (!speed.isArray() || speed.toArray().size() != 2 ||
+                 speed.toArray()[0].toDouble(-1.0) < 0.0 ||
+                 speed.toArray()[1].toDouble(-1.0) < speed.toArray()[0].toDouble(-1.0))) {
+                addError(report, QStringLiteral("trigger.speed_range"), id,
+                         QStringLiteral("触发器 %1 的 speed_mps 必须为非负 [最小, 最大] 范围")
+                             .arg(id));
+            }
+            const QJsonValue direction = predicates.value("direction");
+            if (!direction.isUndefined() && direction.toString() != QStringLiteral("any") &&
+                direction.toString() != QStringLiteral("forward") &&
+                direction.toString() != QStringLiteral("reverse")) {
+                addError(report, QStringLiteral("trigger.direction"), id,
+                         QStringLiteral("触发器 %1 的 direction 仅支持 any/forward/reverse").arg(id));
+            }
+            const QJsonValue dwell = predicates.value("stationary_ms");
+            const double dwell_ms = dwell.toDouble(-1.0);
+            if (!dwell.isUndefined() &&
+                (!(dwell_ms >= 0.0 && dwell_ms <= 86400000.0) ||
+                 dwell_ms != static_cast<qint64>(dwell_ms))) {
+                addError(report, QStringLiteral("trigger.stationary_duration"), id,
+                         QStringLiteral("触发器 %1 的 stationary_ms 必须是 0 至 86400000 的整数").arg(id));
+            }
+            if (!dwell.isUndefined() && type != QStringLiteral("zone_enter") &&
+                type != QStringLiteral("route_progress")) {
+                addError(report, QStringLiteral("trigger.stationary_type"), id,
+                         QStringLiteral("触发器 %1 的驻足条件仅支持 zone_enter 和 route_progress").arg(id));
+            }
+            const QJsonValue stationary_speed = predicates.value("stationary_speed_mps");
+            if (!stationary_speed.isUndefined() &&
+                (!stationary_speed.isDouble() || stationary_speed.toDouble(-1.0) < 0.0 || dwell_ms <= 0.0)) {
+                addError(report, QStringLiteral("trigger.stationary_speed"), id,
+                         QStringLiteral("触发器 %1 的 stationary_speed_mps 必须是非负数，并搭配正数 stationary_ms")
+                             .arg(id));
+            }
+            const QJsonValue phases = predicates.value("sun_phase");
+            if (!phases.isUndefined()) {
+                static const QSet<QString> allowed_phases = {
+                    QStringLiteral("any"), QStringLiteral("night"),
+                    QStringLiteral("dawn"), QStringLiteral("day"),
+                    QStringLiteral("dusk")};
+                bool valid = phases.isArray() && !phases.toArray().isEmpty();
+                for (const QJsonValue& value : phases.toArray())
+                    valid = valid && value.isString() &&
+                            allowed_phases.contains(value.toString());
+                if (!valid) addError(report, QStringLiteral("trigger.sun_phase"), id,
+                    QStringLiteral("触发器 %1 的 sun_phase 仅支持 night/dawn/day/dusk/any 数组")
+                        .arg(id));
+            }
+            const QJsonValue weather = predicates.value("weather");
+            if (!weather.isUndefined()) {
+                static const QSet<QString> allowed_weather = {
+                    QStringLiteral("any"), QStringLiteral("unknown"),
+                    QStringLiteral("clear"), QStringLiteral("cloudy"),
+                    QStringLiteral("overcast"), QStringLiteral("rain"),
+                    QStringLiteral("snow"), QStringLiteral("fog"),
+                    QStringLiteral("thunderstorm")};
+                bool valid = weather.isArray() && !weather.toArray().isEmpty();
+                for (const QJsonValue& value : weather.toArray())
+                    valid = valid && value.isString() &&
+                            allowed_weather.contains(value.toString());
+                if (!valid) addError(report, QStringLiteral("trigger.weather"), id,
+                    QStringLiteral("触发器 %1 的 weather 必须是支持值组成的非空数组")
+                        .arg(id));
+            }
+            static const QSet<QString> allowed_conditions = {
+                QStringLiteral("edge"), QStringLiteral("progress_m"),
+                QStringLiteral("direction"), QStringLiteral("weather"),
+                QStringLiteral("sun_phase"), QStringLiteral("speed_mps"),
+                QStringLiteral("stationary_ms"), QStringLiteral("stationary_speed_mps")};
+            for (auto it = predicates.begin(); it != predicates.end(); ++it) {
+                if (!allowed_conditions.contains(it.key()))
+                    addWarning(report, QStringLiteral("trigger.unknown_condition"), id,
+                               QStringLiteral("触发器 %1 条件 %2 未被执行")
+                                   .arg(id, it.key()));
             }
         }
         const QString target = trigger.value("target_node").toString();

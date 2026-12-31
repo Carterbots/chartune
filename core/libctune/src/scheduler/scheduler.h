@@ -107,6 +107,9 @@ private:
         bool inside = false;
         bool fired = false;
         const SceneEdge* edge = nullptr;
+        int64_t stationary_since_ms = 0;
+        int64_t stationary_last_ms = 0;
+        const SceneEdge* stationary_edge = nullptr;
     };
     struct RouteSpan {
         size_t edge_index;
@@ -124,8 +127,8 @@ private:
         uint32_t generation;
     };
 
-    void applyEnvironment(const ctune_env_state_t& state);
-    void evaluateTriggers();
+    void applyEnvironment(const ctune_env_state_t& state, bool evaluate_peer);
+    void evaluateTriggers(bool evaluate_peer = true);
     static std::vector<RouteSpan> buildRouteSpans(const Scene& scene);
     void matchRoute(const ctune_env_state_t& state);
     bool matchesConditions(const SceneTrigger& trigger) const;

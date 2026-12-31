@@ -261,6 +261,7 @@ void StudioController::activateScore(const QString& path, const QJsonObject& roo
     playing_ = false;
     simulation_timer_.stop();
     simulating_ = false;
+    simulated_elapsed_ms_ = 0;
     poll_timer_.stop();
     playback_ready_ = false;
 
@@ -647,8 +648,8 @@ void StudioController::selectRouteChoice(int index) {
             item.name = node.value(QStringLiteral("name")).toString();
             item.center = {node.value(QStringLiteral("lat")).toDouble(),
                            node.value(QStringLiteral("lng")).toDouble()};
-            item.radius_m = node.value(QStringLiteral("radiusM")).toDouble(25.0);
-            item.hysteresis_m = node.value(QStringLiteral("hysteresisM")).toDouble(8.0);
+            item.radius_m = node.value(QStringLiteral("radiusM"), 25.0).toDouble();
+            item.hysteresis_m = node.value(QStringLiteral("hysteresisM"), 8.0).toDouble();
             map_->addNode(item);
         }
     }
@@ -735,7 +736,7 @@ qint64 StudioController::simulatedTimestampUtcMs() const {
     QDateTime day = QDateTime::currentDateTimeUtc();
     day.setTime(QTime(0, 0));
     return day.toMSecsSinceEpoch() +
-           static_cast<qint64>(simulated_hour_utc_ * 3600.0 * 1000.0);
+           static_cast<qint64>(simulated_hour_utc_ * 3600.0 * 1000.0) + simulated_elapsed_ms_;
 }
 
 void StudioController::pushEnvironment(bool seed_playback) {
@@ -766,7 +767,7 @@ void StudioController::queueEnvironment(GeoPoint walker, double heading_deg,
     state.weather_code = weather_code_;
     state.temperature_c = 20.0f;
     state.wind_speed_mps = 2.0f;
-    state.speed_mps = static_cast<float>(walker_speed_kmh_ / 3.6);
+    state.speed_mps = simulating_ ? static_cast<float>(walker_speed_kmh_ / 3.6) : 0.0f;
     state.heading_deg = static_cast<float>(heading_deg);
     ctune_update_environment(engine_, &state);
     ctune_update_peer(engine_, peer.lat_wgs84, peer.lng_wgs84,
@@ -775,7 +776,8 @@ void StudioController::queueEnvironment(GeoPoint walker, double heading_deg,
 
 void StudioController::onSimulationTick() {
     if (route_.isEmpty()) return;
-    walker_distance_m_ += walker_speed_kmh_ / 3.6 * 0.1; /* 100 ms tick */
+    simulated_elapsed_ms_ += simulation_timer_.interval();
+    walker_distance_m_ += walker_speed_kmh_ / 3.6 * simulation_timer_.interval() / 1000.0;
     if (walker_distance_m_ >= route_length_m_) {
         walker_distance_m_ = route_length_m_;
         pauseSimulation();
@@ -873,6 +875,7 @@ void StudioController::setWeatherCode(int code) {
 
 void StudioController::setSimulatedHourUtc(double hour) {
     simulated_hour_utc_ = qBound(0.0, hour, 24.0);
+    simulated_elapsed_ms_ = 0;
     pushEnvironment();
     emit simulationChanged();
 }

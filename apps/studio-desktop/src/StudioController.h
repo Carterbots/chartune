@@ -190,6 +190,7 @@ private:
     double walker_heading_deg_ = 0.0;
     int weather_code_ = CTUNE_WEATHER_CLEAR;
     double simulated_hour_utc_ = 10.0; /* 18:00 CST golden hour */
+    qint64 simulated_elapsed_ms_ = 0;
     QTimer simulation_timer_;
     QTimer poll_timer_;
 

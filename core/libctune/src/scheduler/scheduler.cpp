@@ -550,15 +550,31 @@ bool Scheduler::matchesConditions(const SceneTrigger& trigger) const {
                                               "rain", "snow", "fog", "thunderstorm"};
         const int weather = env_.weather_code >= 0 && env_.weather_code <= 7
             ? env_.weather_code : CTUNE_WEATHER_UNKNOWN;
+        bool matched = false;
         for (const auto& name : trigger.weather) {
-            if (name == "any" || name == names[weather]) return true;
+            if (name == "any" || name == names[weather]) { matched = true; break; }
         }
+        if (!matched) return false;
+    }
+    if (trigger.has_speed_range &&
+        (!std::isfinite(env_.speed_mps) || !std::isfinite(trigger.speed_min_mps) ||
+         !std::isfinite(trigger.speed_max_mps) || trigger.speed_min_mps < 0.0 ||
+         env_.speed_mps < trigger.speed_min_mps || env_.speed_mps > trigger.speed_max_mps))
         return false;
+    if (trigger.stationary_ms < 0) return false;
+    if (!trigger.sun_phases.empty()) {
+        constexpr std::string_view phases[] = {"night", "dawn", "day", "dusk"};
+        const int phase = std::clamp(published_sun_phase_.load(std::memory_order_relaxed), 0, 3);
+        bool matched = false;
+        for (const auto& name : trigger.sun_phases) {
+            if (name == "any" || name == phases[phase]) { matched = true; break; }
+        }
+        if (!matched) return false;
     }
     return true;
 }
 
-void Scheduler::applyEnvironment(const ctune_env_state_t& state) {
+void Scheduler::applyEnvironment(const ctune_env_state_t& state, bool evaluate_peer) {
     env_ = state;
     has_env_ = true;
     const astro::SunState sun = astro::computeSunState(
@@ -569,10 +585,10 @@ void Scheduler::applyEnvironment(const ctune_env_state_t& state) {
     sunset_utc_ms_.store(sun.sunset_utc_ms, std::memory_order_relaxed);
     published_sun_phase_.store(static_cast<int32_t>(sun.phase),
                                std::memory_order_relaxed);
-    evaluateTriggers();
+    evaluateTriggers(evaluate_peer);
 }
 
-void Scheduler::evaluateTriggers() {
+void Scheduler::evaluateTriggers(bool evaluate_peer) {
     if (!scene_loaded_ || !has_env_) return;
     const SceneNode* nearest = nullptr;
     double nearest_distance = 0.0;
@@ -598,6 +614,24 @@ void Scheduler::evaluateTriggers() {
         const auto& trigger = scene_.triggers[i];
         auto& state = trigger_state_[i];
         const bool allowed = matchesConditions(trigger);
+        const auto dwellReady = [&](bool eligible, const SceneEdge* edge) {
+            if (trigger.stationary_ms == 0) return eligible;
+            const auto now = env_.timestamp_utc_ms;
+            if (!eligible || !std::isfinite(env_.speed_mps) || env_.speed_mps < 0.0 ||
+                env_.speed_mps > trigger.stationary_speed_mps || now <= 0) {
+                state.stationary_since_ms = 0;
+                return false;
+            }
+            // Do not count time without updates or keep a dwell across a clock
+            // jump, a different edge, or a visit to a different zone.
+            if (state.stationary_since_ms == 0 || edge != state.stationary_edge ||
+                now < state.stationary_last_ms || now - state.stationary_last_ms > 15000) {
+                state.stationary_since_ms = now;
+                state.stationary_edge = edge;
+            }
+            state.stationary_last_ms = now;
+            return now - state.stationary_since_ms >= trigger.stationary_ms;
+        };
         if (trigger.type == "route_progress" && trigger.has_progress_range) {
             // Fire once per visit to the range. Direction or weather changes
             // alone do not rearm it until the walker leaves the margin.
@@ -607,7 +641,8 @@ void Scheduler::evaluateTriggers() {
                 route_progress_m_ > trigger.progress_max_m + margin)) {
                 state.fired = false;
             }
-            if (!state.fired && allowed) {
+            const bool ready = dwellReady(allowed, matched_edge_);
+            if (!state.fired && ready) {
                 state.fired = true;
                 state.edge = matched_edge_;
                 runActions(trigger.actions);
@@ -627,11 +662,16 @@ void Scheduler::evaluateTriggers() {
                 state.fired = false;
                 if (allowed && trigger.type == "zone_exit") runActions(trigger.actions);
             }
-            if (state.inside && !state.fired && allowed && trigger.type == "zone_enter") {
-                state.fired = true;
-                runActions(trigger.actions);
+            if (trigger.type == "zone_enter") {
+                const bool ready = dwellReady(allowed && state.inside,
+                                              trigger.requires_edge || trigger.has_progress_range
+                                                  ? matched_edge_ : nullptr);
+                if (!state.fired && ready) {
+                    state.fired = true;
+                    runActions(trigger.actions);
+                }
             }
-        } else if (allowed && trigger.type == "rtpc_continuous" &&
+        } else if (evaluate_peer && allowed && trigger.type == "rtpc_continuous" &&
                    trigger.source == "peer_distance_m") {
             const double span = trigger.range_far_m - trigger.range_near_m;
             double t = 0.0;
@@ -643,7 +683,7 @@ void Scheduler::evaluateTriggers() {
                               (trigger.rtpc_db_near - trigger.rtpc_db_far) *
                                   t * t;
             setStemGainDb(trigger.rtpc_stem, db, 250);
-        } else if (allowed && trigger.type == "multiplayer_rendezvous" &&
+        } else if (evaluate_peer && allowed && trigger.type == "multiplayer_rendezvous" &&
                    peer_distance >= 0.0) {
             const SceneNode* node = scene_.findNode(trigger.target_node);
             if (!node) continue;
@@ -663,13 +703,6 @@ void Scheduler::render(float* interleaved_out, uint32_t frames) {
     std::fill(interleaved_out, interleaved_out + frames * channels_, 0.0f);
     if (!scene_loaded_) return;
 
-    EnvMessage env_message;
-    bool env_changed = false;
-    while (env_queue_.pop(env_message)) {
-        if (!route_spans_.empty()) matchRoute(env_message.state);
-        env_ = env_message.state;
-        env_changed = true;
-    }
     PeerMessage peer_message;
     PeerMessage latest_peer{};
     bool received_peer = false;
@@ -690,8 +723,18 @@ void Scheduler::render(float* interleaved_out, uint32_t frames) {
         has_peer_ = true;
         peer_changed = true;
     }
-    if (env_changed) {
-        applyEnvironment(env_);
+    EnvMessage env_message;
+    // Evaluate every queued sample: intermediate movement or a zone exit
+    // must reset dwell. Pair the latest peer report only with the latest fix.
+    if (env_queue_.pop(env_message)) {
+        for (;;) {
+            EnvMessage next;
+            const bool has_next = env_queue_.pop(next);
+            if (!route_spans_.empty()) matchRoute(env_message.state);
+            applyEnvironment(env_message.state, !has_next);
+            if (!has_next) break;
+            env_message = next;
+        }
     } else if (peer_changed) {
         evaluateTriggers();
     }

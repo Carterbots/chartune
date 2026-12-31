@@ -73,6 +73,12 @@ struct SceneTrigger {
     double progress_max_m = 0.0;
     std::string direction;
     std::vector<std::string> weather;
+    std::vector<std::string> sun_phases; /* night / dawn / day / dusk */
+    bool has_speed_range = false;
+    double speed_min_mps = 0.0;
+    double speed_max_mps = 0.0;
+    int64_t stationary_ms = 0; /* 0: absent; -1: invalid */
+    double stationary_speed_mps = 0.5;
     /* rtpc_continuous */
     std::string source; /* peer_distance_m */
     double range_far_m = 300.0;

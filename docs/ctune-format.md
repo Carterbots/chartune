@@ -9,6 +9,8 @@
 - 当前分轨解码支持 `.wav` 和 Ogg Vorbis。ZIP 支持存储和 Deflate。引擎会拒绝加密条目和 ZIP64。
 - 分轨、变奏池和过渡片段路径相对于 `audio/`，可带 `audio/` 前缀。使用 WGS-84 坐标和显式 `lat`、`lng` 字段，距离单位为米。
 - 有变奏池的乐段以进入该乐段的时刻为起点，每 `bars` 小节重选一次。`random_variation` 使用可重放的伪随机序列，同一乐段连续循环时避免重复上一条池条目；普通池按声明顺序轮换。`play_once_then_outro` 播放一个主体周期，只有存在唯一有效 transition 后继时才自动进入后继；`pickup_beats`、`tail_ms` 和 transition 的 `bridge_clip` 分别控制弱起、尾音释放和过渡填充。
+- `conditions` 中的条件同时成立才会触发。`sun_phase` 支持 `night`、`dawn`、`day`、`dusk` 和 `any`；`speed_mps` 是含端点的 `[最小, 最大]` 地面速度范围。
+- `zone_enter` 和 `route_progress` 可设 `stationary_ms`（整数毫秒，0 表示关闭）及 `stationary_speed_mps`（默认 0.5）。驻足需要在范围内持续收到满足条件的低速样本；离开范围、速度超限、时间倒退或样本间隔超过 15 秒会重新计时。Studio 可在目标位置把模拟步速设为 0 并继续模拟。
 - 下文的加密方案、其他编码格式和离线地图等内容属于产品设计。乐谱 JSON 用于展示协议结构，包含示意路线和资源名。
 
 ## 3. 核心概念与 .ctune 空间乐谱协议规范
@@ -98,6 +100,11 @@ MeetMeHalfway.ctune/
         "pickup_beats": 0,
         "tail_ms": 2400
       },
+      "seg_bridge_build": {
+        "bars": 8,
+        "loop_mode": "loop",
+        "stems": ["harp_bridge.ogg"]
+      },
       "seg_chorus_reunion": {
         "bars": 16,
         "loop_mode": "play_once_then_outro",
@@ -122,9 +129,11 @@ MeetMeHalfway.ctune/
       "hysteresis_m": 8,
       "conditions": {
         "weather": ["any"],
+        "sun_phase": ["dusk"],
+        "speed_mps": [0.4, 3.0],
         "direction": "forward",
         "edge": { "from": "n_west_gate", "to": "n_forest" },
-        "progress_m": [80, 220]
+        "progress_m": [280, 320]
       },
       "actions": [
         { "cmd": "set_stem_gain", "stem": "ambient_pad", "value_db": -3, "ramp_ms": 4000 },
@@ -135,7 +144,8 @@ MeetMeHalfway.ctune/
       "id": "trg_progress_fill",
       "type": "route_progress",
       "conditions": { "edge": { "from": "n_forest", "to": "n_bridge" },
-                     "progress_m": [120, 220], "weather": ["clear", "cloudy"] },
+                     "progress_m": [120, 220], "weather": ["clear", "cloudy"],
+                     "stationary_ms": 5000, "stationary_speed_mps": 0.5 },
       "actions": [{ "cmd": "goto_segment", "segment": "seg_bridge_build" }]
     },
     {
