@@ -70,8 +70,15 @@ internal fun WalkingScreen(
             if (!state.walkPaused) WalkingPulse()
             WalkingHeading(state.selectedScene?.title ?: "行走中", state.playback, state.walkPaused)
             if (!state.walkPaused) WalkingDetails(state, echoState)
+            if (state.waitingForFocus) {
+                Text("音频被打断，焦点恢复后将自动继续。", color = TextMuted, fontSize = 14.sp)
+            }
             WalkOutlinedAction(
-                label = if (state.walkPaused) "继续行走" else "暂停行走",
+                label = when {
+                    state.waitingForFocus -> "保持暂停"
+                    state.walkPaused -> "继续行走"
+                    else -> "暂停行走"
+                },
                 onClick = onPauseOrResume,
                 modifier = Modifier.fillMaxWidth(),
             )

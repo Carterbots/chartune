@@ -12,105 +12,121 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import java.util.UUID
 
-/**
- * Keeps the process (GPS feed + libctune audio) alive while walking
- * with the screen off, per docs/architecture.md §4.3 background/lock-screen playback.
- * The engine itself lives in WalkViewModel; this service only holds
- * the foreground state and its notification.
- */
+/** The service and WalkViewModel share the main thread and process. Never restart
+ * playback from a stale notification: only a live engine can accept controls. */
 class WalkForegroundService : Service() {
-    private var sceneTitle = "chartune 径音"
-    private var walkPaused = false
-
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        intent?.getStringExtra(EXTRA_TITLE)?.let { sceneTitle = it }
-        when (intent?.action) {
-            ACTION_PAUSE -> walkPaused = true
-            ACTION_RESUME -> walkPaused = false
+        val walk = current
+        if (walk == null) {
+            stopSelfResult(startId)
+            return START_NOT_STICKY
         }
-        val notification = buildNotification(sceneTitle, walkPaused)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-            )
+        if (intent?.action == ACTION_START) {
+            val notification = walk.notification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION or
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            walk.foreground = true
         } else {
-            startForeground(NOTIFICATION_ID, notification)
+            walk.handle(intent?.action)
         }
         return START_NOT_STICKY
     }
 
-    private fun buildNotification(title: String, paused: Boolean): Notification {
-        val manager = getSystemService(NotificationManager::class.java)
-        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
-            manager.createNotificationChannel(
-                NotificationChannel(
-                    CHANNEL_ID,
-                    "行走播放",
-                    NotificationManager.IMPORTANCE_LOW,
-                ).apply {
-                    description = "空间音乐行走播放进行中"
-                }
-            )
+    internal class Session(
+        private val context: Context,
+        private val title: String,
+        private val pause: () -> Unit,
+        private val resume: () -> Unit,
+    ) : AutoCloseable {
+        private val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        private var paused = false
+        private var waiting = false
+        private var action = newAction()
+        internal var foreground = false
+
+        fun start() {
+            check(current == null) { "已有行走正在进行" }
+            manager.createNotificationChannel(NotificationChannel(
+                CHANNEL_ID, "行走播放", NotificationManager.IMPORTANCE_LOW,
+            ).apply { description = "空间音乐行走播放进行中" })
+            current = this
+            try {
+                ContextCompat.startForegroundService(context,
+                    Intent(context, WalkForegroundService::class.java).setAction(ACTION_START))
+            } catch (error: RuntimeException) {
+                current = null
+                throw error
+            }
         }
-        val openApp = PendingIntent.getActivity(
-            this,
-            REQUEST_OPEN,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val toggleAction = if (paused) ACTION_RESUME else ACTION_PAUSE
-        val toggleLabel = if (paused) "继续行走" else "暂停行走"
-        val toggleIntent = PendingIntent.getActivity(
-            this,
-            REQUEST_TOGGLE,
-            Intent(this, MainActivity::class.java)
-                .setAction(ACTION_NOTIFICATION_CONTROL)
-                .putExtra(EXTRA_WALK_ACTION, toggleAction),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_map)
-            .setContentTitle(title)
-            .setContentText(if (paused) "行走已暂停 · 计时继续，导出保留静音" else "请收起手机，把眼睛留给风景")
-            .addAction(0, toggleLabel, toggleIntent)
-            .setOngoing(true)
-            .setContentIntent(openApp)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .build()
+
+        fun update(paused: Boolean, waiting: Boolean) {
+            if (current !== this || (this.paused == paused && this.waiting == waiting)) return
+            this.paused = paused
+            this.waiting = waiting
+            action = newAction()
+            // Updating the existing notification must not start another location
+            // service from a background audio focus callback.
+            if (foreground && manager.areNotificationsEnabled()) {
+                try {
+                    manager.notify(NOTIFICATION_ID, notification())
+                } catch (_: SecurityException) {
+                    // Notification permission can change while the walk is active.
+                }
+            }
+        }
+
+        internal fun handle(received: String?) {
+            if (received != action) return
+            if (paused && !waiting) resume() else pause()
+        }
+
+        // PendingIntent identity includes action, not extras. Each transition
+        // invalidates queued taps, including taps from previous walks.
+        private fun newAction() = "com.chartune.walk.CONTROL.${UUID.randomUUID()}"
+
+        internal fun notification(): Notification {
+            val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE)
+            val control = PendingIntent.getService(context, 1,
+                Intent(context, WalkForegroundService::class.java).setAction(action),
+                PendingIntent.FLAG_IMMUTABLE)
+            val (message, label) = when {
+                waiting -> "音频被打断 · 焦点恢复后自动继续" to "保持暂停"
+                paused -> "行走已暂停 · 计时继续，导出保留静音" to "继续行走"
+                else -> "请收起手机，把眼睛留给风景" to "暂停行走"
+            }
+            return NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_dialog_map)
+                .setContentTitle(title)
+                .setContentText(message)
+                .addAction(0, label, control)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(open)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE)
+                .build()
+        }
+
+        override fun close() {
+            if (current !== this) return
+            current = null
+            context.stopService(Intent(context, WalkForegroundService::class.java))
+        }
     }
 
     companion object {
         private const val CHANNEL_ID = "chartune_walk"
         private const val NOTIFICATION_ID = 1001
-        private const val EXTRA_TITLE = "extra_title"
-        private const val REQUEST_OPEN = 0
-        private const val REQUEST_TOGGLE = 1
-        const val ACTION_NOTIFICATION_CONTROL = "com.chartune.walk.NOTIFICATION_CONTROL"
-        const val EXTRA_WALK_ACTION = "walk_action"
-        const val ACTION_PAUSE = "com.chartune.walk.PAUSE"
-        const val ACTION_RESUME = "com.chartune.walk.RESUME"
-
-        fun start(context: Context, sceneTitle: String) {
-            val intent = Intent(context, WalkForegroundService::class.java)
-                .putExtra(EXTRA_TITLE, sceneTitle)
-            ContextCompat.startForegroundService(context, intent)
-        }
-
-        fun setPaused(context: Context, sceneTitle: String, paused: Boolean) {
-            val intent = Intent(context, WalkForegroundService::class.java)
-                .putExtra(EXTRA_TITLE, sceneTitle)
-                .setAction(if (paused) ACTION_PAUSE else ACTION_RESUME)
-            ContextCompat.startForegroundService(context, intent)
-        }
-
-        fun stop(context: Context) {
-            context.stopService(Intent(context, WalkForegroundService::class.java))
-        }
+        private const val ACTION_START = "com.chartune.walk.START"
+        private var current: Session? = null
     }
 }

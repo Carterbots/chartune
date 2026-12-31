@@ -2,9 +2,9 @@ package com.chartune.walk
 
 import android.app.Application
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.os.Build
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -64,6 +64,7 @@ data class WalkUiState(
     val finishResult: WalkFinishResult? = null,
     val finishedWalkId: String? = null,
     val walkPaused: Boolean = false,
+    val waitingForFocus: Boolean = false,
     val exportingWav: Boolean = false,
     val exportedWavUri: android.net.Uri? = null,
     val wavExportUnavailableReason: String? = null,
@@ -150,43 +151,8 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     private var replayEventCount = 0
     private var loggedPeer: PeerState? = null
     private var walkMasterGain = 1.0f
-    private var resumeAfterTransientFocusLoss = false
-    private var hasAudioFocus = false
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        when (change) {
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                if (_uiState.value.screen == WalkScreen.WALKING && !_uiState.value.walkPaused) {
-                    pauseWalk(allowFocusResume = true)
-                }
-            }
-            AudioManager.AUDIOFOCUS_LOSS -> {
-                resumeAfterTransientFocusLoss = false
-                if (_uiState.value.screen == WalkScreen.WALKING && !_uiState.value.walkPaused) {
-                    pauseWalk()
-                }
-                abandonAudioFocus()
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                if (resumeAfterTransientFocusLoss && _uiState.value.walkPaused) {
-                    resumeAfterTransientFocusLoss = false
-                    resumeWalk()
-                }
-            }
-        }
-    }
-    private val audioFocusRequest: AudioFocusRequest? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(
-                android.media.AudioAttributes.Builder()
-                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
-                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-            )
-            .setOnAudioFocusChangeListener(audioFocusListener)
-            .setWillPauseWhenDucked(true)
-            .build()
-    } else null
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private var foregroundSession: WalkForegroundService.Session? = null
 
     init {
         viewModelScope.launch {
@@ -404,6 +370,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(preparing = true, errorMessage = null) }
         preparationJob = viewModelScope.launch {
             var candidate: NativeEngine? = null
+            var acquiredFocus = false
             try {
                 val sampleRate = deviceSampleRate()
                 val player = NativeEngine(sampleRate, WALK_CHANNELS)
@@ -417,13 +384,15 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                         setError("离线包已就绪。回到应用后再次点击出发")
                         return@launch
                     }
-                    check(requestAudioFocus()) { "无法取得音频焦点，请稍后重试" }
+                    acquiredFocus = requestAudioFocus()
+                    check(acquiredFocus) { "无法取得音频焦点，请稍后重试" }
                     val result = player.start()
-                    if (result != NativeEngine.CTUNE_OK) abandonAudioFocus()
                     check(result == NativeEngine.CTUNE_OK) { "音频引擎启动失败（$result）" }
                     val startedElapsedMs = SystemClock.elapsedRealtime()
                     val startedUtcMs = System.currentTimeMillis()
-                    WalkForegroundService.start(appContext, ready.title)
+                    val session = WalkForegroundService.Session(appContext, ready.title, ::pauseWalk, ::resumeWalk)
+                    session.start()
+                    foregroundSession = session
                     engine = player
                     candidate = null
                     walkMasterGain = 1.0f
@@ -462,6 +431,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             } catch (error: Exception) {
                 if (isActive) setError(error.message ?: "作品加载失败")
             } finally {
+                if (acquiredFocus && candidate != null) abandonAudioFocus()
                 candidate?.close()
                 if (isActive) _uiState.update { it.copy(preparing = false) }
             }
@@ -471,45 +441,57 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     fun pauseWalk() = pauseWalk(allowFocusResume = false)
 
     private fun pauseWalk(allowFocusResume: Boolean) {
-        if (!allowFocusResume) resumeAfterTransientFocusLoss = false
         val state = _uiState.value
-        if (state.screen != WalkScreen.WALKING || state.walkPaused || walkStartedElapsedRealtimeMs == null) return
-        resumeAfterTransientFocusLoss = allowFocusResume
-        if (!allowFocusResume) abandonAudioFocus()
+        if (state.screen != WalkScreen.WALKING || walkStartedElapsedRealtimeMs == null) return
+        if (state.walkPaused) {
+            if (!allowFocusResume && state.waitingForFocus) keepPaused()
+            return
+        }
         val player = engine ?: return
         player.pause()
+        if (!allowFocusResume) abandonAudioFocus()
         recordBounceEvent(walkOffsetMs(), WalkBounceEvent.Pause)
         playbackPollJob?.cancel()
         syncClient.setPeerDeliveryPaused(true)
         loggedPeer = null // ctune_pause already cleared the peer.
         locationTracker.stop()
-        WalkForegroundService.setPaused(appContext, state.selectedScene?.title ?: "chartune 径音", true)
         lastFix = null
         lastWeatherPoint = null // Refetch on the first fresh fix.
         weatherRequestId++
-        _uiState.update { it.copy(walkPaused = true, peer = null, location = null) }
+        _uiState.update {
+            it.copy(walkPaused = true, waitingForFocus = allowFocusResume, peer = null, location = null)
+        }
         echoController.setWalkPaused(true)
+        foregroundSession?.update(paused = true, waiting = allowFocusResume)
     }
 
-    fun resumeWalk() {
-        resumeAfterTransientFocusLoss = false
+    private fun keepPaused() {
+        abandonAudioFocus()
+        _uiState.update { it.copy(waitingForFocus = false) }
+        foregroundSession?.update(paused = true, waiting = false)
+    }
+
+    fun resumeWalk() = resumePlayback(focusRegained = false)
+
+    private fun resumePlayback(focusRegained: Boolean) {
         val state = _uiState.value
-        if (state.screen != WalkScreen.WALKING || !state.walkPaused) return
+        if (state.screen != WalkScreen.WALKING || !state.walkPaused || state.waitingForFocus != focusRegained) return
         val started = walkStartedElapsedRealtimeMs ?: return
         val player = engine ?: return
         // The UI is still paused during registration, so a synchronous cache
         // seed is ignored. A failed audio start must release the new listener.
         if (!startLocation()) {
+            keepPaused()
             setError("请在系统设置中允许定位后再继续行走")
             return
         }
-        if (!requestAudioFocus()) {
+        if (!focusRegained && !requestAudioFocus()) {
             locationTracker.stop()
             setError("无法取得音频焦点，请稍后重试")
             return
         }
         if (player.start() != NativeEngine.CTUNE_OK) {
-            abandonAudioFocus()
+            keepPaused()
             locationTracker.stop()
             setError("音频恢复失败，请稍后重试或结束行走")
             return
@@ -518,10 +500,10 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         recordBounceEvent(now - started, WalkBounceEvent.Resume)
         resumedAtElapsedMs = now
         syncClient.setPeerDeliveryPaused(false)
-        WalkForegroundService.setPaused(appContext, _uiState.value.selectedScene?.title ?: "chartune 径音", false)
         walkArrival?.resetAfterPause()
         echoController.setWalkPaused(false)
-        _uiState.update { it.copy(walkPaused = false, errorMessage = null) }
+        _uiState.update { it.copy(walkPaused = false, waitingForFocus = false, errorMessage = null) }
+        foregroundSession?.update(paused = false, waiting = false)
         startPlaybackPolling(player)
     }
 
@@ -564,7 +546,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         )
         val unavailableReason = wavExportUnavailableReason(durationMs)
         _uiState.update {
-            it.copy(screen = WalkScreen.FINISHED, walkPaused = false, location = null,
+            it.copy(screen = WalkScreen.FINISHED, walkPaused = false, waitingForFocus = false, location = null,
                 finishedLocation = finalLocation,
                 finishResult = result, finishedWalkId = summary.id,
                 walkFinishedAtUtcMs = summary.finishedAtUtcMs, walkDurationMs = durationMs,
@@ -735,7 +717,6 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun stopPlayback(closeEngine: Boolean = true) {
-        resumeAfterTransientFocusLoss = false
         abandonAudioFocus()
         walkArrival = null
         leaveRoom()
@@ -746,7 +727,8 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             engine?.close()
             engine = null
         }
-        WalkForegroundService.stop(appContext)
+        foregroundSession?.close()
+        foregroundSession = null
     }
 
     fun dismissError() {
@@ -763,29 +745,36 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun requestAudioFocus(): Boolean {
-        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioManager.requestAudioFocus(audioFocusRequest!!)
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.requestAudioFocus(
-                audioFocusListener,
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN,
-            )
+        // One listener per grant: a queued callback from an abandoned request
+        // must not pause a new walk or resume a later interruption.
+        lateinit var request: AudioFocusRequest
+        val listener = AudioManager.OnAudioFocusChangeListener { change ->
+            if (audioFocusRequest === request) {
+                when (change) {
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> pauseWalk(allowFocusResume = true)
+                    AudioManager.AUDIOFOCUS_LOSS -> pauseWalk()
+                    AudioManager.AUDIOFOCUS_GAIN -> resumePlayback(focusRegained = true)
+                }
+            }
         }
-        hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-        return hasAudioFocus
+        request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build())
+            .setOnAudioFocusChangeListener(listener)
+            .setWillPauseWhenDucked(true)
+            .build()
+        if (audioManager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return false
+        audioFocusRequest = request
+        return true
     }
 
     private fun abandonAudioFocus() {
-        if (!hasAudioFocus) return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioManager.abandonAudioFocusRequest(audioFocusRequest!!)
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(audioFocusListener)
-        }
-        hasAudioFocus = false
+        val request = audioFocusRequest ?: return
+        audioFocusRequest = null
+        audioManager.abandonAudioFocusRequest(request)
     }
 
     private fun startLocation(): Boolean {

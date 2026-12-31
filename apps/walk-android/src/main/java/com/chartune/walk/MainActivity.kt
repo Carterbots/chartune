@@ -80,14 +80,9 @@ internal val TextMuted = Color(0xFF9AA3B2)
 internal val EchoViolet = Color(0xFFB39DDB) // echo violet
 
 class MainActivity : ComponentActivity() {
-    private var walkViewModel: WalkViewModel? = null
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            val model: WalkViewModel = viewModel()
-            walkViewModel = model
-            LaunchedEffect(Unit) { handleNotificationIntent(intent) }
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = MorningAmber,
@@ -102,23 +97,9 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 Surface(modifier = Modifier.fillMaxSize(), color = AbyssBlack) {
-                    WalkApp(model)
+                    WalkApp()
                 }
             }
-        }
-    }
-
-    override fun onNewIntent(intent: android.content.Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        handleNotificationIntent(intent)
-    }
-
-    private fun handleNotificationIntent(intent: android.content.Intent) {
-        if (intent.action != WalkForegroundService.ACTION_NOTIFICATION_CONTROL) return
-        when (intent.getStringExtra(WalkForegroundService.EXTRA_WALK_ACTION)) {
-            WalkForegroundService.ACTION_PAUSE -> walkViewModel?.pauseWalk()
-            WalkForegroundService.ACTION_RESUME -> walkViewModel?.resumeWalk()
         }
     }
 }
@@ -235,7 +216,9 @@ private fun WalkApp(viewModel: WalkViewModel = viewModel()) {
                     echoState = echoState,
                     onRecordEcho = startEchoRecording,
                     onOpenEchoList = { overlay = Overlay.ECHO_LIST },
-                    onPauseOrResume = if (state.walkPaused) viewModel::resumeWalk else viewModel::pauseWalk,
+                    onPauseOrResume = if (state.walkPaused && !state.waitingForFocus) {
+                        viewModel::resumeWalk
+                    } else viewModel::pauseWalk,
                     onFinishWalk = viewModel::finishWalk,
                 )
                 WalkScreen.FINISHED -> FinishedScreen(
