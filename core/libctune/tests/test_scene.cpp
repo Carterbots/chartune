@@ -66,7 +66,14 @@ void checkStationaryZoneTrigger() {
     CHECK(submit(start + 2000, 1.0f) == "before");
     CHECK(submit(start + 3000, 0.0f) == "before");
     CHECK(submit(start + 5000, 0.0f) == "after");
+    ctune_trigger_event_t fired[2]{};
+    CHECK(ctune_get_trigger_history(engine, fired, 2) == 1);
+    CHECK(fired[0].bar_index == 0);
+    CHECK(fired[0].kind == CTUNE_TRIGGER_ZONE_ENTER);
+    CHECK((fired[0].flags & CTUNE_TRIGGER_SEGMENT_REQUEST) != 0);
+    CHECK((fired[0].flags & CTUNE_TRIGGER_DWELL) != 0);
     CHECK(ctune_reset_playback(engine) == CTUNE_OK);
+    CHECK(ctune_get_trigger_history(engine, fired, 2) == 0);
     CHECK(submit(start, 0.0f) == "before");
     state.timestamp_utc_ms = start + 2000;
     ctune_update_environment(engine, &state);
@@ -122,6 +129,73 @@ void checkRouteProgressCrossing() {
     CHECK(step(0.00102) == "before"); // No crossing through a pause.
     CHECK(step(0.00098) == "before");
     CHECK(step(0.00102) == "after"); // Valid crossing from 98 m to 102 m.
+    ctune_trigger_event_t fired{};
+    CHECK(ctune_get_trigger_history(engine, &fired, 1) == 1);
+    CHECK(fired.kind == CTUNE_TRIGGER_ROUTE_PROGRESS);
+    CHECK(fired.flags == CTUNE_TRIGGER_SEGMENT_REQUEST);
+    ctune_destroy(engine);
+}
+
+void checkTriggerHistory() {
+    auto* engine = ctune_create(8000, 1);
+    CHECK(engine != nullptr);
+    if (!engine) return;
+    CHECK(ctune_get_trigger_history(engine, nullptr, 0) == CTUNE_ERR_NO_SCENE);
+    constexpr const char* score = R"({
+      "meta":{"bpm":120,"time_signature":[1,4]},
+      "route_graph":{"nodes":[{"id":"a","lat":0,"lng":0,"radius_m":20}]},
+      "music_graph":{"initial_segment":"first","segments":{"first":{},"next":{}}},
+      "triggers":[
+        {"type":"zone_enter","target_node":"a","conditions":{"weather":["clear"],"sun_phase":["any"]},
+         "actions":[{"cmd":"set_reverb_wet","value":0.5},{"cmd":"goto_segment","segment":"next"}]},
+        {"type":"zone_enter","target_node":"a","actions":[{"cmd":"set_reverb_wet","value":0.3},{"cmd":"goto_segment","segment":"next"}]},
+        {"type":"zone_enter","target_node":"a","actions":[{"cmd":"set_stem_gain","stem":"absent"}]},
+        {"type":"zone_exit","target_node":"a","actions":[{"cmd":"set_reverb_wet","value":0}]},
+        {"type":"multiplayer_rendezvous","target_node":"a","actions":[{"cmd":"set_reverb_wet","value":0.2}]},
+        {"type":"rtpc_continuous","source":"peer_distance_m"}]})";
+    CHECK(ctune_load_scene_json(engine, score, "") == CTUNE_OK);
+    CHECK(ctune_get_trigger_history(engine, nullptr, 1) == CTUNE_ERR_INVALID_ARGUMENT);
+    CHECK(ctune_get_trigger_history(engine, nullptr, -1) == CTUNE_ERR_INVALID_ARGUMENT);
+    ctune_env_state_t fix{};
+    fix.weather_code = CTUNE_WEATHER_CLEAR;
+    fix.timestamp_utc_ms = 1710000000000LL;
+    std::vector<float> samples(4000); // One bar at 120 bpm in 1/4 time.
+    auto visit = [&](double lat, int frames = 1) {
+        fix.lat_wgs84 = lat;
+        fix.timestamp_utc_ms += 1000;
+        ctune_update_environment(engine, &fix);
+        ctune_render(engine, samples.data(), frames);
+    };
+    ctune_update_peer(engine, 0, 0, fix.timestamp_utc_ms);
+    visit(0, 4000);
+    // Two entries for the two reverb triggers, plus the rendezvous.
+    // The missing stem and continuous RTPC add no entries.
+    CHECK(ctune_get_trigger_history(engine, nullptr, 0) == 3);
+    ctune_pause(engine);
+    visit(0);
+    CHECK(ctune_get_trigger_history(engine, nullptr, 0) == 3);
+    visit(0.001);
+    ctune_trigger_event_t entries[CTUNE_TRIGGER_HISTORY_CAPACITY + 1]{};
+    CHECK(ctune_get_trigger_history(engine, entries, 1) == 4);
+    CHECK(entries[0].bar_index == 0 && entries[0].kind == CTUNE_TRIGGER_ZONE_ENTER);
+    CHECK(entries[0].flags == (CTUNE_TRIGGER_REVERB | CTUNE_TRIGGER_SEGMENT_REQUEST | CTUNE_TRIGGER_WEATHER));
+    CHECK(entries[1].kind == 0); // A one-entry destination only receives the first event.
+    CHECK(ctune_get_trigger_history(engine, entries, 4) == 4);
+    CHECK(entries[1].kind == CTUNE_TRIGGER_ZONE_ENTER);
+    CHECK(entries[1].flags == CTUNE_TRIGGER_REVERB); // Duplicate pending switch rejected.
+    CHECK(entries[2].kind == CTUNE_TRIGGER_RENDEZVOUS);
+    CHECK(entries[3].kind == CTUNE_TRIGGER_ZONE_EXIT && entries[3].bar_index == 1);
+    // Each subsequent visit adds two enters and one exit, but no peer.
+    constexpr int visits = 21;
+    for (int i = 0; i < visits; ++i) {
+        visit(0);
+        visit(0.001);
+    }
+    CHECK(ctune_get_trigger_history(engine, entries, CTUNE_TRIGGER_HISTORY_CAPACITY + 1) == 4 + 3 * visits);
+    CHECK(entries[CTUNE_TRIGGER_HISTORY_CAPACITY - 1].kind == CTUNE_TRIGGER_ZONE_EXIT);
+    CHECK(entries[CTUNE_TRIGGER_HISTORY_CAPACITY].kind == 0);
+    CHECK(ctune_reset_playback(engine) == CTUNE_OK);
+    CHECK(ctune_get_trigger_history(engine, nullptr, 0) == 0);
     ctune_destroy(engine);
 }
 
@@ -301,6 +375,7 @@ void checkRouteAndOutro() {
 void run_scene_tests() {
     checkEnvironmentConditionParsing();
     checkStationaryZoneTrigger();
+    checkTriggerHistory();
     checkRouteProgressCrossing();
     checkSimulatedRouteSpan();
     checkAmbiguousGpsRoute();

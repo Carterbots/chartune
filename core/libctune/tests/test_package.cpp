@@ -374,6 +374,26 @@ void checkTransitionAudio(const std::filesystem::path& dir) {
     CHECK(at(12000) > 0.49f); // authored tail, not a restart of the pickup
     CHECK(at(12159) > 0.0f && at(12159) < 0.01f);
     CHECK(at(12160) == 0.0f);
+    CHECK(ctune_get_trigger_history(engine, nullptr, 0) == 1);
+
+    // Bounce replays the same gate but must not replace the live snapshot
+    // with a second, offline performance history.
+    const auto path = (dir / "gate-replay.wav").string();
+    ctune_bounce_event_t event{};
+    event.type = CTUNE_BOUNCE_EVENT_ENVIRONMENT;
+    event.env = fix;
+    ctune_bounce_options_t options{};
+    options.output_wav_path = path.c_str();
+    options.duration_ms = 750;
+    options.bits_per_sample = 16;
+    options.master_gain = 1.0f;
+    options.events = &event;
+    options.event_count = 1;
+    CHECK(ctune_bounce_to_wav(engine, &options, nullptr) == CTUNE_OK);
+    ctune_playback_state_t replay{};
+    ctune_get_playback_state(engine, &replay);
+    CHECK(std::string(replay.segment_id) == "once");
+    CHECK(ctune_get_trigger_history(engine, nullptr, 0) == 0);
     ctune_destroy(engine);
 }
 #endif

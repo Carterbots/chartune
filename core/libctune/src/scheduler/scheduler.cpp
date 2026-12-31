@@ -184,6 +184,7 @@ int32_t Scheduler::resetPlayback() {
         return CTUNE_ERR_NO_SCENE;
     }
     discardPendingInput();
+    offline_playback_ = false;
     trigger_history_total_ = 0;
     sample_position_ = 0;
     next_variation_sample_ = 0.0;
@@ -458,9 +459,13 @@ void Scheduler::runActions(const SceneTrigger& trigger, ctune_trigger_kind_t kin
     }
     if (offline_playback_ || flags == 0) return;
     if (trigger_history_total_ < CTUNE_TRIGGER_HISTORY_CAPACITY) {
+        // An explicit "any" bypasses the filter; it is not a weather/sun condition.
+        const auto restricted = [](const auto& names) {
+            return !names.empty() && std::find(names.begin(), names.end(), "any") == names.end();
+        };
         if (trigger.stationary_ms > 0) flags |= CTUNE_TRIGGER_DWELL;
-        if (!trigger.weather.empty()) flags |= CTUNE_TRIGGER_WEATHER;
-        if (!trigger.sun_phases.empty()) flags |= CTUNE_TRIGGER_SUN;
+        if (restricted(trigger.weather)) flags |= CTUNE_TRIGGER_WEATHER;
+        if (restricted(trigger.sun_phases)) flags |= CTUNE_TRIGGER_SUN;
         trigger_history_[static_cast<size_t>(trigger_history_total_)] = {
             currentBar(), static_cast<int32_t>(kind), static_cast<int32_t>(flags)};
     }

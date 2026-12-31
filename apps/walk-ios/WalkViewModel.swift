@@ -439,15 +439,10 @@ final class WalkViewModel: ObservableObject {
         bounceExport = .idle
         lastWalkCoordinate = nil
         resumedAt = nil
-        if let sample = locationManager.lastSample, isCurrentFix(sample) {
-            lastWalkCoordinate = sample.coordinate
-            pushEnvironment(sample: sample, atStart: true)
-        } else if let coordinate = scene.startNode?.coordinate {
-            pushEnvironment(EngineBridge.environmentState(
-                coordinate: coordinate,
-                timestampUtcMs: Int64(Date().timeIntervalSince1970 * 1_000),
-                weather: weather, speedMps: -1, headingDeg: -1), atStart: true)
-        }
+        userCoordinate = nil
+        // Preparation fixes and the score origin are not walking evidence.
+        // Wait for the walking-purpose manager to deliver a new fix before
+        // submitting location triggers or starting nearby Echo discovery.
         phase = .walking
         locationManager.start(.walking)
         if !scene.isLocalImport {
@@ -455,7 +450,7 @@ final class WalkViewModel: ObservableObject {
                 syncClient.connect(roomId: roomId, token: config.authToken)
             }
             startWeatherRefresh()
-            echoController.beginWalk(scene: scene, coordinate: userCoordinate)
+            echoController.beginWalk(scene: scene, coordinate: nil)
         }
         startPlaybackPolling()
     }
@@ -755,9 +750,10 @@ final class WalkViewModel: ObservableObject {
     }
 
     private func refreshWeather() async {
-        guard phase == .walking, let coordinate = userCoordinate
-            ?? selectedScene?.startNode?.coordinate
-        else { return }
+        // Weather is an enhancement, never a substitute for a live walking fix.
+        // In particular, do not send the score origin as the listener's location.
+        guard phase == .walking, locationManager.purpose == .walking,
+              let coordinate = userCoordinate else { return }
         let requestResume = resumedAt
         do {
             let snapshot = try await weatherClient.fetch(
