@@ -193,6 +193,14 @@ ApplicationWindow {
                 wrapMode: Text.WrapAnywhere
                 color: window.textDim
             }
+            Button {
+                text: "编辑触发条件…"
+                visible: scoreEditor.activeSection === 3
+                onClicked: {
+                    saveError.text = triggerConditions.begin(sectionText.text,
+                                                              scoreEditor.drafts.route_graph)
+                }
+            }
             ScrollView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -231,6 +239,15 @@ ApplicationWindow {
                         scoreEditor.save("")
                 }
             }
+        }
+    }
+
+    TriggerConditionsDialog {
+        id: triggerConditions
+        parent: Overlay.overlay
+        onApplied: function(json) {
+            scoreEditor.drafts.triggers = json
+            sectionText.text = json
         }
     }
 

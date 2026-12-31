@@ -35,7 +35,7 @@ qt_add_qml_module(chartune-studio
     URI Chartune.Studio
     VERSION 1.0
     RESOURCE_PREFIX /qt/qml
-    QML_FILES qml/Main.qml
+    QML_FILES qml/Main.qml qml/TriggerConditionsDialog.qml
 )
 
 # The editor uses libctune's order-preserving JSON parser for legacy scores.
