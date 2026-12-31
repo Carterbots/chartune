@@ -29,6 +29,46 @@ void checkEnvironmentConditionParsing() {
     }
 }
 
+void checkStationaryZoneTrigger() {
+    constexpr const char* score = R"({
+      "meta":{"bpm":120,"time_signature":[1,4]},
+      "route_graph":{"nodes":[{"id":"stop","lat":0,"lng":0,"radius_m":20}],"edges":[]},
+      "music_graph":{"initial_segment":"before","segments":{"before":{},"after":{}},
+        "transitions":[{"from":"before","to":"after","quantize":"immediate"}]},
+
+      "triggers":[{"id":"rest","type":"zone_enter","target_node":"stop",
+        "conditions":{"stationary_ms":2000,"stationary_speed_mps":0.5},
+        "actions":[{"cmd":"goto_segment","segment":"after"}]}]})";
+    auto* engine = ctune_create(48000, 1);
+    CHECK(engine != nullptr);
+    if (!engine) return;
+    CHECK(ctune_load_scene_json(engine, score, "") == CTUNE_OK);
+    auto state = ctune_env_state_t{};
+    state.lat_wgs84 = 0.0;
+    state.lng_wgs84 = 0.0;
+    state.weather_code = CTUNE_WEATHER_CLEAR;
+    state.speed_mps = 0.0f;
+    state.timestamp_utc_ms = 1782014400000LL;
+    auto submit = [&](int64_t timestamp, float speed) {
+        state.timestamp_utc_ms = timestamp;
+        state.speed_mps = speed;
+        ctune_update_environment(engine, &state);
+        float sample = 0.0f;
+        ctune_render(engine, &sample, 1);
+        ctune_playback_state_t playback{};
+        ctune_get_playback_state(engine, &playback);
+        return std::string(playback.segment_id);
+    };
+    const int64_t start = state.timestamp_utc_ms;
+    CHECK(submit(start, 0.0f) == "before");
+    CHECK(submit(start + 1000, 0.0f) == "before");
+    // A high-speed sample resets dwell; the next stationary samples start over.
+    CHECK(submit(start + 2000, 1.0f) == "before");
+    CHECK(submit(start + 3000, 0.0f) == "before");
+    CHECK(submit(start + 5000, 0.0f) == "after");
+    ctune_destroy(engine);
+}
+
 void checkRouteAndOutro() {
     constexpr const char* score = R"({
         "meta":{"bpm":120,"time_signature":[1,4]},
@@ -94,6 +134,7 @@ void checkRouteAndOutro() {
 
 void run_scene_tests() {
     checkEnvironmentConditionParsing();
+    checkStationaryZoneTrigger();
     checkRouteAndOutro();
     const std::string json = R"({
       "schema_version": "1.0.0",

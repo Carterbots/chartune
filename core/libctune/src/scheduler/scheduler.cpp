@@ -545,6 +545,7 @@ bool Scheduler::matchesConditions(const SceneTrigger& trigger) const {
         (!matched_edge_ || !((trigger.direction == "forward" && route_direction_ > 0) ||
           (trigger.direction == "reverse" && route_direction_ < 0))))
         return false;
+    if (trigger.direction == "invalid") return false;
     if (!trigger.weather.empty()) {
         constexpr std::string_view names[] = {"unknown", "clear", "cloudy", "overcast",
                                               "rain", "snow", "fog", "thunderstorm"};
@@ -625,7 +626,7 @@ void Scheduler::evaluateTriggers(bool evaluate_peer) {
             // Do not count time without updates or keep a dwell across a clock
             // jump, a different edge, or a visit to a different zone.
             if (state.stationary_since_ms == 0 || edge != state.stationary_edge ||
-                now < state.stationary_last_ms || now - state.stationary_last_ms > 15000) {
+                now < state.stationary_last_ms || now - state.stationary_last_ms > 6000) {
                 state.stationary_since_ms = now;
                 state.stationary_edge = edge;
             }

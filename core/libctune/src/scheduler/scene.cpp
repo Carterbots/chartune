@@ -207,8 +207,21 @@ bool parseSceneJson(const std::string& json_text, Scene& out,
                 trigger.target_node = strField(t, "target_node");
                 trigger.hysteresis_m = numField(t, "hysteresis_m", 8.0);
                 if (const auto* conditions = t.find("conditions")) {
-                    trigger.direction = strField(*conditions, "direction");
-                    trigger.weather = stringArray(conditions->find("weather"));
+                    if (const auto* direction = conditions->find("direction")) {
+                        trigger.direction = direction->stringOr("");
+                        if (!direction->isString() ||
+                            (trigger.direction != "any" && trigger.direction != "forward" &&
+                             trigger.direction != "reverse")) {
+                            trigger.direction = "invalid";
+                        }
+                    }
+                    if (const auto* weather = conditions->find("weather")) {
+                        trigger.weather = stringArray(weather);
+                        if (!weather->isArray() || trigger.weather.empty() ||
+                            trigger.weather.size() != weather->array.size()) {
+                            trigger.weather = {""}; // malformed filters never match
+                        }
+                    }
                     if (const auto* phases = conditions->find("sun_phase")) {
                         trigger.sun_phases = stringArray(phases);
                         if (trigger.sun_phases.empty() ||

@@ -66,7 +66,9 @@ SunState computeSunState(double lat_wgs84, double lng_wgs84,
     const double longitude = eclipticLongitude(anomaly);
     const double decl = declination(longitude);
     const double ra = rightAscension(longitude);
-    const double hour_angle = siderealTime(days, lng_rad) - ra;
+    // Sidereal time includes all rotations since J2000. Twilight needs
+    // the signed angle relative to the current local solar transit.
+    const double hour_angle = std::remainder(siderealTime(days, lng_rad) - ra, 2.0 * kPi);
 
     SunState out;
     const double altitude = std::asin(

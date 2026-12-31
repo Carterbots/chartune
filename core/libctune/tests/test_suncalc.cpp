@@ -14,6 +14,10 @@ void run_suncalc_tests() {
     CHECK(noon.altitude_deg > 70.0);
     CHECK(noon.sunrise_utc_ms > 0);
     CHECK(noon.sunset_utc_ms > noon.sunrise_utc_ms);
+    const auto dusk = computeSunState(30.2431, 120.1412, noon.sunset_utc_ms + 15 * 60 * 1000LL);
+    CHECK(dusk.phase == SunPhase::Dusk);
+    const auto dawn = computeSunState(30.2431, 120.1412, noon.sunrise_utc_ms - 15 * 60 * 1000LL);
+    CHECK(dawn.phase == SunPhase::Dawn);
 
     /* Same place, 2026-06-21 00:00 CST = 2026-06-20 16:00 UTC: night. */
     const int64_t midnight_utc_ms = 1781971200000LL;
