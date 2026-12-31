@@ -90,6 +90,8 @@ final class EngineBridge: @unchecked Sendable {
     private let lock = NSLock()
     private var isRunning = false
     private var isBouncing = false
+    // A fresh engine starts at unity. Offline bounce restores the prior gain.
+    private var masterGain: Float = 1
     private var interruptionObserver: NSObjectProtocol?
 
     init(sampleRate: Int32 = 48_000, channels: Int32 = 2) throws {
@@ -154,9 +156,9 @@ final class EngineBridge: @unchecked Sendable {
                            weather: WeatherSnapshot,
                            speedMps: Float,
                            headingDeg: Float) {
-        updateEnvironment(Self.environmentState(
+        _ = submit(.environment(Self.environmentState(
             coordinate: coordinate, timestampUtcMs: timestampUtcMs,
-            weather: weather, speedMps: speedMps, headingDeg: headingDeg))
+            weather: weather, speedMps: speedMps, headingDeg: headingDeg)))
     }
 
     static func environmentState(coordinate: GeoCoordinate, timestampUtcMs: Int64,
@@ -173,28 +175,46 @@ final class EngineBridge: @unchecked Sendable {
             heading_deg: headingDeg)
     }
 
+    enum WalkInput {
+        case environment(ctune_env_state_t)
+        case peer(GeoCoordinate, timestampUtcMs: Int64)
+        case clearPeer
+        case masterGain(Float)
+    }
+
     func updateEnvironment(_ environment: ctune_env_state_t) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !isBouncing, let engine else { return }
-        var state = environment
-        ctune_update_environment(engine, &state)
+        _ = submit(.environment(environment))
     }
 
-    /// Push the companion's WGS-84 position for distance RTPC mixing
-    /// and rendezvous triggers.
-    func updatePeer(coordinate: GeoCoordinate, timestampUtcMs: Int64) {
+    /// Return the exact input submitted to C, not a speculative event for a
+    /// skipped control call. The walk owns the clock and the ordered log.
+    func submit(_ input: WalkInput) -> ctune_bounce_event_t? {
         lock.lock()
         defer { lock.unlock() }
-        guard !isBouncing, let engine else { return }
-        ctune_update_peer(engine, coordinate.lat, coordinate.lng,
-                          timestampUtcMs)
-    }
-
-    func clearPeer() {
-        lock.lock()
-        defer { lock.unlock() }
-        if !isBouncing, let engine { ctune_clear_peer(engine) }
+        guard !isBouncing, let engine else { return nil }
+        var event = ctune_bounce_event_t()
+        switch input {
+        case .environment(let state):
+            event.type = Int32(CTUNE_BOUNCE_EVENT_ENVIRONMENT.rawValue)
+            event.env = state
+            ctune_update_environment(engine, &event.env)
+        case .peer(let coordinate, let timestampUtcMs):
+            event.type = Int32(CTUNE_BOUNCE_EVENT_PEER.rawValue)
+            event.peer_lat_wgs84 = coordinate.lat
+            event.peer_lng_wgs84 = coordinate.lng
+            event.peer_timestamp_utc_ms = timestampUtcMs
+            ctune_update_peer(engine, coordinate.lat, coordinate.lng, timestampUtcMs)
+        case .clearPeer:
+            event.type = Int32(CTUNE_BOUNCE_EVENT_CLEAR_PEER.rawValue)
+            ctune_clear_peer(engine)
+        case .masterGain(let gain):
+            guard gain.isFinite, gain >= 0, gain != masterGain else { return nil }
+            event.type = Int32(CTUNE_BOUNCE_EVENT_MASTER_GAIN.rawValue)
+            event.master_gain = gain
+            ctune_set_master_gain(engine, gain)
+            masterGain = gain
+        }
+        return event
     }
 
     func start() throws {
@@ -248,7 +268,9 @@ final class EngineBridge: @unchecked Sendable {
                 options.output_wav_path = path
                 options.duration_ms = durationMs
                 options.bits_per_sample = 16
-                options.master_gain = 1 // Do not carry Echo ducking into the WAV.
+                // Start neutral; WalkViewModel's ordered gain events replay
+                // Echo duck/restore transitions at their recorded offsets.
+                options.master_gain = 1
                 options.fade_out_ms = Int32(min(500, durationMs))
                 options.events = buffer.baseAddress
                 options.event_count = eventCount
@@ -288,13 +310,6 @@ final class EngineBridge: @unchecked Sendable {
         guard !isRunning, !isBouncing else { throw EngineError.bounceBusy }
         isBouncing = true
         return engine
-    }
-
-    func setMasterGain(_ gainLinear: Float) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !isBouncing, let engine else { return }
-        ctune_set_master_gain(engine, gainLinear)
     }
 
     func playbackState() -> PlaybackSnapshot {

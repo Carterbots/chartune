@@ -830,7 +830,7 @@ private struct FinishedView: View {
                         Text(record.endedAt, format: .dateTime.year().month().day().hour().minute())
                             .font(.caption)
                             .foregroundStyle(Color.textMuted)
-                        Text("\(formatDistance(record.distanceM)) · 环境事件 \(record.eventCount) · WAV：\(historyExportTitle(record))")
+                        Text("\(formatDistance(record.distanceM)) · 已记录 \(record.eventCount) 条输入 · WAV：\(historyExportTitle(record))")
                             .font(.caption)
                             .foregroundStyle(Color.textMuted)
                     }

@@ -82,6 +82,7 @@ final class WalkViewModel: ObservableObject {
     private var bounceDurationMs: Int64 = 0
     private var bounceEvents: [ctune_bounce_event_t] = []
     private var bounceLogIsFull = false
+    private var peerHasEngineState = false
     // Four hours at the location pipeline's 250 ms cadence is 57,600
     // samples; leave room for the initial snapshot and weather updates.
     private static let maxBounceEvents = 65_536
@@ -117,7 +118,7 @@ final class WalkViewModel: ObservableObject {
 
     private func wireEcho() {
         echoController.onEngineDuck = { [weak self] gain in
-            self?.engine?.setMasterGain(gain)
+            self?.submitMasterGain(gain)
         }
         echoController.isEngineRunning = { [weak self] in
             self?.phase == .walking
@@ -364,6 +365,7 @@ final class WalkViewModel: ObservableObject {
         bounceDurationMs = 0
         bounceEvents.removeAll(keepingCapacity: true)
         bounceLogIsFull = false
+        peerHasEngineState = false
         bounceExport = .idle
         lastWalkCoordinate = userCoordinate
         if let sample = locationManager.lastSample {
@@ -414,20 +416,25 @@ final class WalkViewModel: ObservableObject {
         }
         // Freeze at the finish action, not at the later export button press.
         elapsedSeconds = walkElapsedSeconds()
+        locationManager.stop()
+        // Echo playback can finish fading after the walk ends. Restore
+        // unity while the log is still open, rather than in that callback.
+        submitMasterGain(1)
+        stopWalk(releaseEngine: false)
+        // stopWalk may synchronously clear the peer / restore Echo gain;
+        // include those final commands before freezing the replay duration.
         bounceDurationMs = max(1, max(
             Int64((elapsedSeconds * 1_000).rounded(.up)),
-            bounceEvents.last?.offset_ms ?? 0))
+            (bounceEvents.last?.offset_ms ?? -1) + 1))
         if bounceDurationMs > Self.maxBounceDurationMs {
             bounceExport = .unavailable("本次行走超过 4 小时，无法生成 WAV。")
         } else if bounceLogIsFull {
-            bounceExport = .unavailable("本次环境事件超过记录上限，无法完整重放。")
+            bounceExport = .unavailable("本次重放事件超过记录上限，无法完整重放。")
         } else if bounceEvents.isEmpty {
-            bounceExport = .unavailable("本次没有可重放的环境记录。")
+            bounceExport = .unavailable("本次没有可重放的事件。")
         } else {
             bounceExport = .idle
         }
-        locationManager.stop()
-        stopWalk(releaseEngine: false)
         saveFinishedWalk(outcome: outcome)
         phase = .finished(outcome)
     }
@@ -438,11 +445,11 @@ final class WalkViewModel: ObservableObject {
         echoController.endWalk()
         if releaseEngine { engine = nil }
         syncClient.disconnect()
+        clearPeer()
         weatherTask?.cancel()
         playbackTask?.cancel()
         weatherTask = nil
         playbackTask = nil
-        peerCoordinate = nil
     }
 
     // MARK: - Location pipeline
@@ -495,25 +502,45 @@ final class WalkViewModel: ObservableObject {
 
     private func pushEnvironment(_ state: ctune_env_state_t, atStart: Bool) {
         guard let engine else { return }
-        engine.updateEnvironment(state)
-        guard !bounceLogIsFull else { return }
+        guard let event = engine.submit(.environment(state)) else { return }
+        appendBounceEvent(event, atStart: atStart)
+    }
 
-        // The GPS UTC timestamp is preserved for SunCalc, not used to order
-        // events. Replay offsets reflect when we fed the engine this state.
-        let offsetMs = atStart ? 0 : Int64(walkElapsedSeconds() * 1_000)
-        guard offsetMs <= Self.maxBounceDurationMs else {
+    /// Record immediately after submitting the corresponding engine command.
+    /// The main-actor walk pipeline serializes submissions and this append,
+    /// preserving equal-offset commit order for the core bounce replayer.
+    private func appendBounceEvent(_ submittedEvent: ctune_bounce_event_t,
+                                   atStart: Bool = false) {
+        guard !bounceLogIsFull else { return }
+        let offsetMs = atStart ? 0 : Int64((walkElapsedSeconds() * 1_000).rounded(.down))
+        guard offsetMs <= Self.maxBounceDurationMs,
+              bounceEvents.count < Self.maxBounceEvents else {
             bounceLogIsFull = true
             return
         }
-        guard bounceEvents.count < Self.maxBounceEvents else {
-            bounceLogIsFull = true
-            return
-        }
-        var event = ctune_bounce_event_t()
+        var event = submittedEvent
         event.offset_ms = max(offsetMs, bounceEvents.last?.offset_ms ?? 0)
-        event.type = Int32(CTUNE_BOUNCE_EVENT_ENVIRONMENT.rawValue)
-        event.env = state
         bounceEvents.append(event)
+    }
+
+    private func submitMasterGain(_ gain: Float) {
+        guard phase == .walking || phase == .paused,
+              let event = engine?.submit(.masterGain(gain)) else { return }
+        appendBounceEvent(event)
+    }
+
+    private func recordPeer(coordinate: GeoCoordinate?, timestampUtcMs: Int64) {
+        guard phase == .walking || phase == .paused, let engine else { return }
+        let input: EngineBridge.WalkInput
+        if let coordinate {
+            input = .peer(coordinate, timestampUtcMs: timestampUtcMs)
+        } else {
+            guard peerHasEngineState else { return }
+            input = .clearPeer
+        }
+        guard let event = engine.submit(input) else { return }
+        peerHasEngineState = coordinate != nil
+        appendBounceEvent(event)
     }
 
     private func walkElapsedSeconds() -> TimeInterval {
@@ -558,9 +585,8 @@ final class WalkViewModel: ObservableObject {
                 return
             }
             self.peerCoordinate = peerState.coordinate
-            self.engine?.updatePeer(
-                coordinate: peerState.coordinate,
-                timestampUtcMs: peerState.timestampMs)
+            self.recordPeer(coordinate: peerState.coordinate,
+                            timestampUtcMs: peerState.timestampMs)
         }
         syncClient.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
@@ -574,7 +600,8 @@ final class WalkViewModel: ObservableObject {
 
     private func clearPeer() {
         peerCoordinate = nil
-        engine?.clearPeer()
+        recordPeer(coordinate: nil,
+                   timestampUtcMs: Int64(Date().timeIntervalSince1970 * 1_000))
     }
 
     // MARK: - Weather refresh (backend cache period: 15 minutes)
