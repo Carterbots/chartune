@@ -43,6 +43,9 @@ final class WalkViewModel: ObservableObject {
     @Published private(set) var walkedDistanceM: Double = 0
     @Published private(set) var hasArrived = false
     @Published private(set) var history = WalkHistoryStore.Snapshot()
+    @Published private(set) var isDeletingHistoryRecord = false
+    @Published private(set) var failedHistoryDeletionID: UUID?
+
     enum BounceExportState {
         case idle
         case unavailable(String)
@@ -675,6 +678,31 @@ final class WalkViewModel: ObservableObject {
         case .completed: return "completed"
         case .endedEarly: return "endedEarly"
         case .unverified: return "unverified"
+        }
+    }
+
+    func deleteHistoryRecord(id: UUID) {
+        guard case .finished = phase, !isDeletingHistoryRecord else { return }
+        failedHistoryDeletionID = nil
+        isDeletingHistoryRecord = true
+        historyStore.delete(id: id) { [weak self] snapshot, result in
+            guard let self else { return }
+            self.history = snapshot
+            self.isDeletingHistoryRecord = false
+            switch result {
+            case .success:
+                // Detach history only; keep the replay log, worker and temporary WAV alive.
+                if self.currentHistoryRecordId == id { self.currentHistoryRecordId = nil }
+            case .readFailed:
+                self.errorMessage = "无法删除：本地行走历史读取失败，原文件未改写。"
+            case .saveFailed:
+                // A second modal can be lost while the confirmation dialog is dismissing.
+                if case .finished = self.phase, snapshot.records.contains(where: { $0.id == id }) {
+                    self.failedHistoryDeletionID = id
+                } else {
+                    self.errorMessage = "本地行走历史保存失败，未能删除摘要。"
+                }
+            }
         }
     }
 

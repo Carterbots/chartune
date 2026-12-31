@@ -74,9 +74,10 @@ final class WalkHistoryStore: @unchecked Sendable {
     static let shared = WalkHistoryStore()
     private static let capacity = 100
 
-    enum Status: Sendable {
+    enum Status: Equatable, Sendable {
         case loading
         case available
+        case partialRead
         case readFailed
         case saveFailed
     }
@@ -86,10 +87,16 @@ final class WalkHistoryStore: @unchecked Sendable {
         var status: Status = .loading
     }
 
+    enum DeletionResult: Sendable {
+        case success
+        case readFailed
+        case saveFailed
+    }
+
     typealias Completion = @MainActor @Sendable (Snapshot) -> Void
 
     private let queue = DispatchQueue(label: "chartune.walk.history", qos: .utility)
-    // Queue-confined. A nil URL after loading means the original file could not be read.
+    // Queue-confined. A partial or failed read never grants write access.
     private var snapshot = Snapshot()
     private var writableURL: URL?
 
@@ -106,9 +113,19 @@ final class WalkHistoryStore: @unchecked Sendable {
         }, completion: completion)
     }
 
+    func delete(id: UUID, completion: @escaping @MainActor @Sendable (Snapshot, DeletionResult) -> Void) {
+        queue.async {
+            self.loadIfNeeded()
+            let result = self.deleteLoadedRecord(id: id)
+            let snapshot = self.snapshot
+            DispatchQueue.main.async { completion(snapshot, result) }
+        }
+    }
+
     func updateExport(id: UUID, fileName: String?, status: WalkHistoryRecord.ExportStatus,
                       completion: @escaping Completion) {
         enqueue({ records in
+            // Export callbacks update existing records only; never reinsert a deleted one.
             guard let index = records.firstIndex(where: { $0.id == id }) else { return false }
             records[index].exportFileName = fileName
             records[index].exportStatus = status
@@ -139,7 +156,7 @@ final class WalkHistoryStore: @unchecked Sendable {
                 self.snapshot.records = Self.bounded(self.snapshot.records)
                 if let url = self.writableURL {
                     do {
-                        try self.save(to: url)
+                        try self.save(self.snapshot.records, to: url)
                         self.snapshot.status = .available
                     } catch {
                         // Retain every in-memory update for the next save attempt.
@@ -152,6 +169,24 @@ final class WalkHistoryStore: @unchecked Sendable {
         }
     }
 
+    private func deleteLoadedRecord(id: UUID) -> DeletionResult {
+        guard let url = writableURL else { return .readFailed }
+        var records = snapshot.records
+        records.removeAll { $0.id == id }
+        // After a failed save, even an ID evicted from memory may still be on disk.
+        if records.count == snapshot.records.count && snapshot.status == .available {
+            return .success
+        }
+        do {
+            try save(records, to: url)
+        } catch {
+            // Unlike ordinary updates, a failed deletion must not be retried by a later save.
+            return .saveFailed
+        }
+        snapshot = Snapshot(records: records, status: .available)
+        return .success
+    }
+
     private func loadIfNeeded() {
         guard case .loading = snapshot.status else { return }
         do {
@@ -160,9 +195,14 @@ final class WalkHistoryStore: @unchecked Sendable {
             else { throw CocoaError(.fileReadUnknown) }
             let url = support.appendingPathComponent("ChartuneWalk", isDirectory: true)
                 .appendingPathComponent("walk-history.json")
-            snapshot.records = try Self.read(from: url)
-            writableURL = url
-            snapshot.status = .available
+            let loaded = try Self.read(from: url)
+            snapshot.records = loaded.records
+            if loaded.complete {
+                writableURL = url
+                snapshot.status = .available
+            } else {
+                snapshot.status = .partialRead
+            }
         } catch {
             // Never replace an unreadable history with an empty list or session-only records.
             snapshot.status = .readFailed
@@ -171,31 +211,39 @@ final class WalkHistoryStore: @unchecked Sendable {
 
     private struct LossyRecords: Decodable {
         let records: [WalkHistoryRecord]
+        let complete: Bool
 
         init(from decoder: Decoder) throws {
             var entries = try decoder.unkeyedContainer()
             let isEmpty = entries.isAtEnd
             var valid: [WalkHistoryRecord] = []
             var seen: Set<UUID> = []
+            var skipped = false
             while !entries.isAtEnd {
-                if try entries.decodeNil() { continue }
+                if try entries.decodeNil() {
+                    skipped = true
+                    continue
+                }
                 // Consume exactly one entry before decoding its fields.
                 let entry = try entries.superDecoder()
                 if let record = try? WalkHistoryRecord(from: entry), seen.insert(record.id).inserted {
                     valid.append(record)
+                } else {
+                    skipped = true
                 }
             }
             guard isEmpty || !valid.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
             records = valid
+            complete = !skipped && valid.count <= WalkHistoryStore.capacity
         }
     }
 
-    private static func read(from url: URL) throws -> [WalkHistoryRecord] {
+    private static func read(from url: URL) throws -> (records: [WalkHistoryRecord], complete: Bool) {
         let data: Data
         do {
             data = try Data(contentsOf: url)
         } catch let error as CocoaError where isMissingFile(error) {
-            return []
+            return ([], true)
         }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
@@ -210,16 +258,16 @@ final class WalkHistoryStore: @unchecked Sendable {
             }
             return record
         }
-        return bounded(records)
+        return (bounded(records), decoded.complete)
     }
 
-    private func save(to url: URL) throws {
+    private func save(_ records: [WalkHistoryRecord], to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
                                                 withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .millisecondsSince1970
         encoder.outputFormatting = [.sortedKeys]
-        try encoder.encode(snapshot.records).write(to: url, options: .atomic)
+        try encoder.encode(records).write(to: url, options: .atomic)
     }
 
     private static func bounded(_ records: [WalkHistoryRecord]) -> [WalkHistoryRecord] {

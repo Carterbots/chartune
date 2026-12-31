@@ -667,6 +667,7 @@ private struct FinishedView: View {
     let outcome: WalkViewModel.WalkOutcome
     @State private var showsEchoRecord = false
     @State private var showsEchoList = false
+    @State private var historyRecordToDelete: WalkHistoryRecord?
 
     var body: some View {
         WalkSessionScroll {
@@ -718,6 +719,18 @@ private struct FinishedView: View {
         }
         .sheet(isPresented: $showsEchoList) {
             EchoListView(controller: viewModel.echoController)
+        }
+        .confirmationDialog("删除这条行走摘要？", isPresented: Binding(
+            get: { historyRecordToDelete != nil },
+            set: { if !$0 { historyRecordToDelete = nil } }
+        ), titleVisibility: .visible, presenting: historyRecordToDelete) { record in
+            Button("删除摘要", role: .destructive) {
+                viewModel.deleteHistoryRecord(id: record.id)
+            }
+            Button("取消", role: .cancel) {}
+        } message: { record in
+            let date = record.endedAt.formatted(.dateTime.year().month().day().hour().minute())
+            Text("将从本机历史移除「\(record.sceneTitle)」（\(date)）的摘要。不会删除已保存或分享的副本，也不影响本次结束页的重放与分享。")
         }
     }
 
@@ -799,7 +812,12 @@ private struct FinishedView: View {
                 ProgressView("正在读取本地行走历史…")
                     .tint(Color.dawnAmber)
             case .readFailed:
-                Label("无法读取本地行走历史；不会覆盖原文件，本次记录仅保留在内存中。",
+                Label("无法读取本地行走历史，不能删除摘要；不会覆盖原文件，本次记录仅保留在内存中。",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.footnote)
+                    .foregroundStyle(Color.dawnAmber)
+            case .partialRead:
+                Label("部分本地行走记录无法读取；为保留原文件，历史暂不可写入或删除。",
                       systemImage: "exclamationmark.triangle")
                     .font(.footnote)
                     .foregroundStyle(Color.dawnAmber)
@@ -814,6 +832,10 @@ private struct FinishedView: View {
                         .font(.footnote)
                         .foregroundStyle(Color.textMuted)
                 }
+            }
+            if viewModel.isDeletingHistoryRecord {
+                ProgressView("正在删除行走摘要…")
+                    .tint(Color.dawnAmber)
             }
             if !viewModel.history.records.isEmpty {
                 ForEach(viewModel.history.records) { record in
@@ -833,6 +855,23 @@ private struct FinishedView: View {
                         Text("\(formatDistance(record.distanceM)) · 已记录 \(record.eventCount) 条输入 · WAV：\(historyExportTitle(record))")
                             .font(.caption)
                             .foregroundStyle(Color.textMuted)
+                        if viewModel.failedHistoryDeletionID == record.id {
+                            Label("保存失败，摘要未删除。请重试。", systemImage: "exclamationmark.triangle")
+                                .font(.footnote)
+                                .foregroundStyle(Color.dawnAmber)
+                        }
+                        if viewModel.history.status == .available || viewModel.history.status == .saveFailed {
+                            Button(role: .destructive) {
+                                historyRecordToDelete = record
+                            } label: {
+                                Label("删除摘要", systemImage: "trash")
+                                    .font(.footnote)
+                                    .frame(minHeight: WalkLayout.minimumActionHeight)
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityLabel("删除「\(record.sceneTitle)」的行走摘要")
+                            .disabled(viewModel.isDeletingHistoryRecord)
+                        }
                     }
                     if record.id != viewModel.history.records.last?.id {
                         Divider().overlay(Color.contourLine)

@@ -11,6 +11,7 @@ rather than checked in as a machine-local `.xcodeproj`.
 | --- | --- |
 | `ChartuneWalkApp.swift` | `@main` SwiftUI app entry, dark appearance |
 | `ContentView.swift` | Discovery, preparation, walking and finish UI |
+| `WalkHistory.swift` | Local walk summaries and serialized, atomic history writes |
 | `EngineBridge.swift` | Owns `ctune_engine_t`, wraps the C API and coordinates AVAudioSession |
 | `ChartuneWalk-Bridging-Header.h` | Imports the canonical `ctune_api.h` into Swift |
 | `LocationManager.swift` | CoreLocation WGS-84 updates and background-capable location pipeline |
@@ -156,7 +157,9 @@ the sync base URL. Never store JWTs or other credentials in source,
 
 WAV 导出使用 libctune `ctune_bounce_to_wav`，在专用 worker 上对停止后的同一引擎进行 reset/replay；Swift bridge 在 bounce 期间持有事件快照和路径指针，并串行阻止其他引擎控制调用。记录行走开始时的初始环境（定位不可用时使用场景起点）和行走/驻足期间送入引擎的环境状态、同伴状态更新/清除及 Echo duck/恢复造成的实际 master gain 变化。各调用在主线程按提交顺序送引擎后立即追加日志；偏移以相对行走开始的单调时钟计，UTC 时间仅保留作 SunCalc/同伴时间字段。同伴清除使用核心 `CTUNE_BOUNCE_EVENT_CLEAR_PEER`（type 4），重放时执行清除而不是坐标哨兵。未记录坐标到行走历史 JSON。事件最多 65,536 条，WAV 最长 4 小时；若最后一条事件与结束同毫秒，保留该毫秒的音频，超限时拒绝导出。核心也会拒绝同帧输入超出队列容量的导出。取消通过 C progress callback 检查，核心删除部分 WAV；正在导出时事件快照不受后续清理影响。导出需要使用包含同伴清除事件的新版 libctune XCFramework；导出开始 master gain 为 1，随后重放已记录的 Echo 增益变化，结束时核心恢复引擎原 master gain。核心 reset 会清空待处理环境/同伴队列，回放事件按偏移和提交顺序重新投递；同偏移事件保留提交次序。暂停/继续本身仍未记录，且 Echo 音频不包含在 WAV 中。WAV 为 16-bit PCM、短淡出；导出不是原始实时录音。
 
-行走结束后，应用在私有 Application Support 的 `ChartuneWalk/walk-history.json` 中原子保存最多 100 条 Codable JSON 摘要。记录包括开始/结束 UTC、作品标题与 id、距离、完走/提前/未验证结果、已记录的重放输入数及 WAV 文件名和状态，不包含坐标或定位样本。旧记录计数只包含环境输入。历史读写和状态更新在同一串行后台队列中按提交顺序处理，不用界面快照写回磁盘。已有 JSON 格式不变；旧记录缺失字段时使用默认值，单条损坏只跳过该条。结束页分别提示暂无历史、无法读取和保存失败。无法读取时不会改写原文件，新记录只保留在内存；保存失败时保留内存变更，后续更新会再尝试保存。
+行走结束后，应用在私有 Application Support 的 `ChartuneWalk/walk-history.json` 中原子保存最多 100 条 Codable JSON 摘要。记录包括开始/结束 UTC、作品标题与 id、距离、完走/提前/未验证结果、已记录的重放输入数及 WAV 文件名和状态，不包含坐标或定位样本。旧记录计数只包含环境输入。历史读写和状态更新在同一串行后台队列中按提交顺序处理，不用界面快照写回磁盘。已有 JSON 格式不变；旧记录缺失字段时使用默认值，部分记录损坏时仍展示可读记录，但不会用不完整的列表覆盖原文件，也不允许删除。结束页分别提示暂无历史、无法读取和保存失败。无法读取时不会改写原文件，新记录只保留在内存；新增摘要和 WAV 状态更新保存失败时仍保留内存变更，后续更新会再尝试保存。
+
+要移除单条本机摘要，在结束页的「历史行走」中点该条的「删除摘要」，核对作品与结束时间后确认。只有原子写入成功才从列表移除该条；读取失败时不可删除，写入失败时保留该条并提示重试，后续保存不会自动重试这次删除。删除只移除本机摘要，不删除已保存或分享的副本，也不影响本次结束页的重放、WAV 生成或分享；晚到的 WAV 状态更新不会重建已删除的摘要。
 
 WAV 是临时分享产物，不随历史持久保存。返回发现页时，已生成的临时 WAV 清理后标为「文件已清理」；生成或取消中的任务会重置为「未生成」，迟到的结果只清理文件，不更新历史。重启后，旧的「已生成」视为已过期，中断的「生成中」视为失败。
 
