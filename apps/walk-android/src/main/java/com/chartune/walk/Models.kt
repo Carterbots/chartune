@@ -67,6 +67,16 @@ data class EnvState(
     val headingDeg: Float,
 )
 
+/** An engine input with a payload specific to its replay event type. */
+sealed interface WalkBounceEvent {
+    data class Environment(val state: EnvState) : WalkBounceEvent
+    data class Peer(val latWgs84: Double, val lngWgs84: Double, val timestampUtcMs: Long) : WalkBounceEvent
+    data object ClearPeer : WalkBounceEvent
+    data class MasterGain(val gainLinear: Float) : WalkBounceEvent
+}
+
+data class LoggedBounceEvent(val offsetMs: Long, val event: WalkBounceEvent)
+
 /** Mirrors ctune_sun_state_t. Constructed from JNI; keep the
  * constructor signature stable (see proguard-rules.pro). */
 data class SunState(

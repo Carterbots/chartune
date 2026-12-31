@@ -90,12 +90,11 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     private val syncClient = SyncClient(
         onPeerState = { peer ->
             // SyncClient checks the socket and delivers on main; don't queue again.
-            if (peer == null) engine?.clearPeer()
-            else engine?.updatePeer(peer.latWgs84, peer.lngWgs84, peer.timestampMs)
+            submitPeer(peer)
             _uiState.update { it.copy(peer = peer) }
         },
         onConnectionChanged = { connected ->
-            if (!connected) engine?.clearPeer()
+            if (!connected) submitPeer(null)
             _uiState.update { it.copy(syncConnected = connected, peer = if (connected) it.peer else null) }
         },
     )
@@ -132,10 +131,12 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     private var walkArrival: WalkArrival? = null
     private var walkStartedElapsedRealtimeMs: Long? = null
     private var walkSampleRate = 0
-    private data class LoggedEnvironment(val offsetMs: Long, val state: EnvState)
     // Main-thread only; export snapshots this log before switching to Dispatchers.IO.
-    private val walkEvents = mutableListOf<LoggedEnvironment>()
+    private val walkEvents = mutableListOf<LoggedBounceEvent>()
     private var walkEventCount = 0
+    private var replayEventCount = 0
+    private var loggedPeer: PeerState? = null
+    private var walkMasterGain = 1.0f
 
     init {
         viewModelScope.launch {
@@ -152,7 +153,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        echoController.onEngineDuck = { gain -> engine?.setMasterGain(gain) }
+        echoController.onEngineDuck = ::setWalkMasterGain
         viewModelScope.launch {
             for (scene in sceneClient.downloadedScenes()) downloaded.putIfAbsent(scene.id, scene)
             publishCatalogue()
@@ -363,11 +364,15 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                     WalkForegroundService.start(appContext, ready.title)
                     engine = player
                     candidate = null
+                    walkMasterGain = 1.0f
                     walkArrival = prepared.arrivalRoute?.let { WalkArrival(it, startedElapsedMs) }
                     walkStartedElapsedRealtimeMs = startedElapsedMs
                     walkSampleRate = sampleRate
                     walkEvents.clear()
                     walkEventCount = 0
+                    replayEventCount = 0
+                    loggedPeer = null
+
                     _uiState.update {
                         it.copy(screen = WalkScreen.WALKING, selectedScene = ready, playback = null,
                             walkStartedAtUtcMs = startedUtcMs,
@@ -379,7 +384,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     lastFix?.let(::submitEnvironment)
                     if (!ready.isLocalImport) {
-                        _uiState.value.peer?.let { player.updatePeer(it.latWgs84, it.lngWgs84, it.timestampMs) }
+                        submitPeer(_uiState.value.peer)
                         echoController.beginWalk(ready, lastFix?.point)
                     }
                     startPlaybackPolling(player)
@@ -406,9 +411,14 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         val startedElapsedMs = walkStartedElapsedRealtimeMs ?: return
         val durationMs = SystemClock.elapsedRealtime() - startedElapsedMs
         val finishedUtcMs = System.currentTimeMillis()
-        walkStartedElapsedRealtimeMs = null
+        // Disconnect while logging is still active; then freeze before
+        // returning to the main loop, where Echo's fade can finish later.
         echoController.endWalk()
+        // The Echo fade may finish after this method returns. Restore the
+        // engine synchronously while the walk log is still open.
+        setWalkMasterGain(1.0f)
         stopPlayback(closeEngine = false)
+        walkStartedElapsedRealtimeMs = null
         val summary = WalkHistoryEntry(
             id = UUID.randomUUID().toString(),
             startedAtUtcMs = state.walkStartedAtUtcMs,
@@ -419,6 +429,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             distanceM = state.walkedDistanceM.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
             result = result,
             eventCount = walkEventCount,
+            replayEventCount = replayEventCount,
         )
         val unavailableReason = wavExportUnavailableReason(durationMs)
         finishedWalk = summary
@@ -454,9 +465,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                         ?: throw java.io.IOException("无法创建 WAV 文件")
                     val path = File(appContext.cacheDir, "walk-export-${state.walkStartedAtUtcMs}.wav")
                     try {
-                        val result = player.bounceToWav(path.absolutePath, duration,
-                            LongArray(events.size) { events[it].offsetMs },
-                            IntArray(events.size) { BOUNCE_ENVIRONMENT_EVENT }, events.map { it.state })
+                        val result = player.bounceToWav(path.absolutePath, duration, events)
                         check(result == NativeEngine.CTUNE_OK) { "WAV 生成失败（$result）" }
                         appContext.contentResolver.openOutputStream(target, "w")?.use { output ->
                             path.inputStream().use { it.copyTo(output) }
@@ -498,7 +507,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         if (durationMs > MAX_BOUNCE_DURATION_MS) {
             reasons.add("行走超过 30 分钟")
         } else if (renderDurationMs > MAX_BOUNCE_DURATION_MS) {
-            reasons.add("最后一条环境事件位于 30 分钟导出上限，无法完整重放")
+            reasons.add("最后一条重放事件位于 30 分钟导出上限，无法完整重放")
         }
         if (renderDurationMs <= MAX_BOUNCE_DURATION_MS) {
             val totalFrames = wavFrameAt(renderDurationMs)
@@ -507,18 +516,37 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                 reasons.add("WAV 文件会超过 RIFF 4 GiB 容量上限")
             }
             if (totalFrames == 0L || walkEvents.lastOrNull()?.let { wavFrameAt(it.offsetMs) >= totalFrames } == true) {
-                reasons.add("以当前采样率无法为最后的行走时间或环境事件生成音频帧")
+                reasons.add("以当前采样率无法为最后的行走时间或重放事件生成音频帧")
             }
         }
-        if (walkEventCount > MAX_BOUNCE_EVENTS) {
-            reasons.add("环境事件超过 $MAX_BOUNCE_EVENTS 条")
-        } else if (walkEvents.indices.any { index ->
-            index >= BOUNCE_ENV_QUEUE_CAPACITY && wavFrameAt(walkEvents[index].offsetMs) ==
-                wavFrameAt(walkEvents[index - BOUNCE_ENV_QUEUE_CAPACITY].offsetMs)
-        }) {
+        if (replayEventCount > MAX_BOUNCE_EVENTS) {
+            reasons.add("重放事件超过 $MAX_BOUNCE_EVENTS 条")
+        } else if (hasEnvironmentFrameOverflow()) {
             reasons.add("同一音频帧的环境事件超过引擎重放容量（$BOUNCE_ENV_QUEUE_CAPACITY 条）")
+        } else if (hasPeerFrameOverflow()) {
+            reasons.add("同一音频帧的同伴事件超过引擎重放容量（$BOUNCE_ENV_QUEUE_CAPACITY 条）")
         }
         return if (reasons.isEmpty()) null else "无法导出完整 WAV：${reasons.joinToString("；")}。"
+    }
+
+    private fun hasEnvironmentFrameOverflow(): Boolean = hasFrameOverflow { it is WalkBounceEvent.Environment }
+
+    // clearPeer is a generation increment, not an item in the native peer ring buffer.
+    private fun hasPeerFrameOverflow(): Boolean = hasFrameOverflow { it is WalkBounceEvent.Peer }
+
+    private fun hasFrameOverflow(include: (WalkBounceEvent) -> Boolean): Boolean {
+        var frame = -1L
+        var eventsInFrame = 0
+        for (logged in walkEvents) {
+            if (!include(logged.event)) continue
+            val nextFrame = wavFrameAt(logged.offsetMs)
+            if (nextFrame != frame) {
+                frame = nextFrame
+                eventsInFrame = 0
+            }
+            if (++eventsInFrame > BOUNCE_ENV_QUEUE_CAPACITY) return true
+        }
+        return false
     }
 
     private fun wavFrameAt(offsetMs: Long): Long = offsetMs * walkSampleRate / 1_000L
@@ -624,9 +652,47 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         val offsetMs = SystemClock.elapsedRealtime() - startedElapsedMs
         player.updateEnvironment(state)
         walkEventCount++
+        recordBounceEvent(offsetMs, WalkBounceEvent.Environment(state))
+    }
+
+    private fun submitPeer(peer: PeerState?) {
+        val player = engine ?: return
+        val walking = _uiState.value.screen == WalkScreen.WALKING && walkStartedElapsedRealtimeMs != null
+        if (peer == null) {
+            player.clearPeer()
+            if (walking && loggedPeer != null) {
+                loggedPeer = null
+                recordBounceEvent(walkOffsetMs(), WalkBounceEvent.ClearPeer)
+            }
+        } else {
+            player.updatePeer(peer.latWgs84, peer.lngWgs84, peer.timestampMs)
+            if (walking) {
+                loggedPeer = peer
+                recordBounceEvent(walkOffsetMs(), WalkBounceEvent.Peer(
+                    peer.latWgs84, peer.lngWgs84, peer.timestampMs,
+                ))
+            }
+        }
+    }
+
+    private fun setWalkMasterGain(gain: Float) {
+        if (_uiState.value.screen != WalkScreen.WALKING || walkStartedElapsedRealtimeMs == null ||
+            !gain.isFinite() || gain < 0f || gain == walkMasterGain) return
+        val player = engine ?: return
+        player.setMasterGain(gain)
+        walkMasterGain = gain
+        recordBounceEvent(walkOffsetMs(), WalkBounceEvent.MasterGain(gain))
+    }
+
+    private fun walkOffsetMs(): Long =
+        (SystemClock.elapsedRealtime() - (walkStartedElapsedRealtimeMs ?: SystemClock.elapsedRealtime()))
+            .coerceAtLeast(0L)
+
+    private fun recordBounceEvent(offsetMs: Long, event: WalkBounceEvent) {
+        replayEventCount++
         if (walkEvents.size < MAX_BOUNCE_EVENTS) {
-            // Appending preserves submission order even when multiple offsets are equal.
-            walkEvents.add(LoggedEnvironment(offsetMs, state))
+            // Appending preserves same-offset submission order.
+            walkEvents.add(LoggedBounceEvent(maxOf(offsetMs, walkEvents.lastOrNull()?.offsetMs ?: 0L), event))
         }
     }
 
@@ -739,6 +805,5 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         const val MAX_BOUNCE_DURATION_MS = 30L * 60 * 1000
         const val WALK_CHANNELS = 2
         const val MAX_RIFF_DATA_BYTES = 0xFFFF_FFFFL - 36L
-        const val BOUNCE_ENVIRONMENT_EVENT = 1
     }
 }

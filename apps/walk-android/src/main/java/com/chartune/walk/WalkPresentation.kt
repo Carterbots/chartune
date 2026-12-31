@@ -310,7 +310,9 @@ private fun FinishedHistory(state: WalkUiState) {
                 "${historyTimeFormatter.format(Instant.ofEpochMilli(entry.startedAtUtcMs))} UTC",
                 color = TextMuted, fontSize = 13.sp,
             )
-            val details = "$result · ${formatDistance(entry.distanceM)} · ${formatDuration(entry.displayDurationMs)} · ${entry.eventCount} 条事件"
+            val eventDetails = entry.replayEventCount?.let { "$it 条重放事件" }
+                ?: "${entry.eventCount} 条环境事件（旧记录计数）"
+            val details = "$result · ${formatDistance(entry.distanceM)} · ${formatDuration(entry.displayDurationMs)} · $eventDetails"
             Text(
                 if (entry.exportedWavUri != null) "$details · 已导出 WAV" else details,
                 color = TextMuted, fontSize = 13.sp,

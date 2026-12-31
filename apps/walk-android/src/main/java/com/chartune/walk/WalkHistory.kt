@@ -19,6 +19,8 @@ data class WalkHistoryEntry(
     val distanceM: Double,
     val result: WalkFinishResult,
     val eventCount: Int,
+    /** Present on new records; old records count environment submissions only. */
+    val replayEventCount: Int? = null,
     val exportedWavUri: String? = null,
     /** Monotonic duration for new walks; older records only have UTC labels. */
     val durationMs: Long? = null,
@@ -110,6 +112,8 @@ internal class WalkHistory(private val file: File) {
             result = WalkFinishResult.entries.firstOrNull { it.name == value.optString("result") }
                 ?: WalkFinishResult.UNVERIFIED,
             eventCount = value.optLong("event_count", 0L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+            replayEventCount = value.optLong("replay_event_count", -1L)
+                .takeIf { it >= 0L }?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt(),
             exportedWavUri = (value.opt("exported_wav_uri") as? String)?.let(::safeWavUri),
             durationMs = value.opt("duration_ms")?.toString()?.toLongOrNull()?.takeIf { it >= 0L },
         )
@@ -125,6 +129,7 @@ internal class WalkHistory(private val file: File) {
         .put("result", result.name)
         .put("event_count", eventCount)
         .also { json ->
+            replayEventCount?.let { json.put("replay_event_count", it) }
             durationMs?.let { json.put("duration_ms", it) }
             exportedWavUri?.let(::safeWavUri)?.let { json.put("exported_wav_uri", it) }
         }

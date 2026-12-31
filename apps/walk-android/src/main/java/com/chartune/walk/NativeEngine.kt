@@ -85,27 +85,42 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
     @Synchronized
     fun playbackState(): PlaybackState = nativeGetPlaybackState(requireHandle())
 
-    /** Replays a bounded environment log into a WAV while the engine is stopped. */
+    /** Replays a bounded typed event log into a WAV while the engine is stopped. */
     @Synchronized
-    fun bounceToWav(outputPath: String, durationMs: Long, offsetsMs: LongArray,
-                    types: IntArray, states: List<EnvState>): Int {
-        check(offsetsMs.size == states.size && types.size == states.size)
-        check(states.size <= MAX_BOUNCE_EVENTS && durationMs > 0)
-        check(offsetsMs.indices.all { offsetsMs[it] >= 0 && (it == 0 || offsetsMs[it] >= offsetsMs[it - 1]) })
+    fun bounceToWav(outputPath: String, durationMs: Long, events: List<LoggedBounceEvent>): Int {
+        check(events.size <= MAX_BOUNCE_EVENTS && durationMs > 0)
+        check(events.all { it.offsetMs >= 0L && it.offsetMs <= durationMs })
+        check(events.indices.all { it == 0 || events[it].offsetMs >= events[it - 1].offsetMs })
         val stoppedHandle = requireHandle()
         nativeStop(stoppedHandle)
         return nativeBounceToWav(
             stoppedHandle, outputPath, durationMs, 16, minOf(5_000L, durationMs).toInt(),
-            offsetsMs, types,
-            DoubleArray(states.size) { states[it].latWgs84 },
-            DoubleArray(states.size) { states[it].lngWgs84 },
-            LongArray(states.size) { states[it].timestampUtcMs },
-            IntArray(states.size) { states[it].weatherCode.nativeValue },
-            FloatArray(states.size) { states[it].temperatureC },
-            FloatArray(states.size) { states[it].windSpeedMps },
-            FloatArray(states.size) { states[it].speedMps },
-            FloatArray(states.size) { states[it].headingDeg }, states.size,
+            LongArray(events.size) { events[it].offsetMs },
+            IntArray(events.size) { events[it].event.nativeType },
+            DoubleArray(events.size) { (events[it].event as? WalkBounceEvent.Environment)?.state?.latWgs84 ?: 0.0 },
+            DoubleArray(events.size) { (events[it].event as? WalkBounceEvent.Environment)?.state?.lngWgs84 ?: 0.0 },
+            LongArray(events.size) { event -> when (val value = events[event].event) {
+                is WalkBounceEvent.Environment -> value.state.timestampUtcMs
+                is WalkBounceEvent.Peer -> value.timestampUtcMs
+                else -> 0L
+            } },
+            IntArray(events.size) { (events[it].event as? WalkBounceEvent.Environment)?.state?.weatherCode?.nativeValue ?: 0 },
+            FloatArray(events.size) { (events[it].event as? WalkBounceEvent.Environment)?.state?.temperatureC ?: 0f },
+            FloatArray(events.size) { (events[it].event as? WalkBounceEvent.Environment)?.state?.windSpeedMps ?: 0f },
+            FloatArray(events.size) { (events[it].event as? WalkBounceEvent.Environment)?.state?.speedMps ?: 0f },
+            FloatArray(events.size) { (events[it].event as? WalkBounceEvent.Environment)?.state?.headingDeg ?: 0f },
+            DoubleArray(events.size) { (events[it].event as? WalkBounceEvent.Peer)?.latWgs84 ?: 0.0 },
+            DoubleArray(events.size) { (events[it].event as? WalkBounceEvent.Peer)?.lngWgs84 ?: 0.0 },
+            FloatArray(events.size) { (events[it].event as? WalkBounceEvent.MasterGain)?.gainLinear ?: 0f },
+            events.size,
         )
+    }
+
+    private val WalkBounceEvent.nativeType: Int get() = when (this) {
+        is WalkBounceEvent.Environment -> BOUNCE_ENVIRONMENT_EVENT
+        is WalkBounceEvent.Peer -> BOUNCE_PEER_EVENT
+        WalkBounceEvent.ClearPeer -> BOUNCE_CLEAR_PEER_EVENT
+        is WalkBounceEvent.MasterGain -> BOUNCE_MASTER_GAIN_EVENT
     }
 
     /** ctune_destroy, idempotent. */
@@ -165,7 +180,8 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
         handle: Long, outputPath: String, durationMs: Long, sampleBits: Int, fadeOutMs: Int,
         offsetsMs: LongArray, types: IntArray, latitudes: DoubleArray, longitudes: DoubleArray,
         timestamps: LongArray, weatherCodes: IntArray, temperatures: FloatArray, winds: FloatArray,
-        speeds: FloatArray, headings: FloatArray, count: Int,
+        speeds: FloatArray, headings: FloatArray, peerLatitudes: DoubleArray, peerLongitudes: DoubleArray,
+        masterGains: FloatArray, count: Int,
     ): Int
 
     companion object {
@@ -182,6 +198,10 @@ class NativeEngine(sampleRate: Int, private val channels: Int) : AutoCloseable {
         const val CTUNE_ERR_IO = -9
         const val CTUNE_ERR_CANCELLED = -10
         const val MAX_BOUNCE_EVENTS = 4096
+        const val BOUNCE_ENVIRONMENT_EVENT = 1
+        const val BOUNCE_PEER_EVENT = 2
+        const val BOUNCE_MASTER_GAIN_EVENT = 3
+        const val BOUNCE_CLEAR_PEER_EVENT = 4
 
         init {
             System.loadLibrary("ctune_jni")

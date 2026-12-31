@@ -210,18 +210,21 @@ JNIEXPORT jint JNICALL Java_com_chartune_walk_NativeEngine_nativeBounceToWav(
     jlongArray offsets, jintArray types, jdoubleArray latitudes,
     jdoubleArray longitudes, jlongArray timestamps, jintArray weather_codes,
     jfloatArray temperatures, jfloatArray winds, jfloatArray speeds,
-    jfloatArray headings, jint count) {
+    jfloatArray headings, jdoubleArray peer_latitudes, jdoubleArray peer_longitudes,
+    jfloatArray master_gains, jint count) {
     (void)thiz;
     if (output_path == NULL || duration_ms <= 0 || count < 0 || count > 4096 ||
         (count > 0 && (!offsets || !types || !latitudes || !longitudes ||
-         !timestamps || !weather_codes || !temperatures || !winds || !speeds || !headings)))
+         !timestamps || !weather_codes || !temperatures || !winds || !speeds || !headings ||
+         !peer_latitudes || !peer_longitudes || !master_gains)))
         return CTUNE_ERR_INVALID_ARGUMENT;
     const char* path = (*env)->GetStringUTFChars(env, output_path, NULL);
     if (!path) return CTUNE_ERR_INVALID_ARGUMENT;
     jarray arrays[] = {(jarray)offsets, (jarray)types, (jarray)latitudes,
         (jarray)longitudes, (jarray)timestamps, (jarray)weather_codes,
-        (jarray)temperatures, (jarray)winds, (jarray)speeds, (jarray)headings};
-    for (int i = 0; i < 10 && count > 0; ++i) {
+        (jarray)temperatures, (jarray)winds, (jarray)speeds, (jarray)headings,
+        (jarray)peer_latitudes, (jarray)peer_longitudes, (jarray)master_gains};
+    for (int i = 0; i < 13 && count > 0; ++i) {
         if ((*env)->GetArrayLength(env, arrays[i]) < count) {
             (*env)->ReleaseStringUTFChars(env, output_path, path);
             return CTUNE_ERR_INVALID_ARGUMENT;
@@ -243,7 +246,11 @@ JNIEXPORT jint JNICALL Java_com_chartune_walk_NativeEngine_nativeBounceToWav(
         jfloat* wind = (*env)->GetFloatArrayElements(env, winds, NULL);
         jfloat* speed = (*env)->GetFloatArrayElements(env, speeds, NULL);
         jfloat* heading = (*env)->GetFloatArrayElements(env, headings, NULL);
-        if (!o || !t || !la || !lo || !ts || !wc || !temp || !wind || !speed || !heading) {
+        jdouble* peer_lat = (*env)->GetDoubleArrayElements(env, peer_latitudes, NULL);
+        jdouble* peer_lng = (*env)->GetDoubleArrayElements(env, peer_longitudes, NULL);
+        jfloat* gain = (*env)->GetFloatArrayElements(env, master_gains, NULL);
+        if (!o || !t || !la || !lo || !ts || !wc || !temp || !wind || !speed || !heading ||
+            !peer_lat || !peer_lng || !gain) {
             if (o) (*env)->ReleaseLongArrayElements(env, offsets, o, JNI_ABORT);
             if (t) (*env)->ReleaseIntArrayElements(env, types, t, JNI_ABORT);
             if (la) (*env)->ReleaseDoubleArrayElements(env, latitudes, la, JNI_ABORT);
@@ -254,17 +261,30 @@ JNIEXPORT jint JNICALL Java_com_chartune_walk_NativeEngine_nativeBounceToWav(
             if (wind) (*env)->ReleaseFloatArrayElements(env, winds, wind, JNI_ABORT);
             if (speed) (*env)->ReleaseFloatArrayElements(env, speeds, speed, JNI_ABORT);
             if (heading) (*env)->ReleaseFloatArrayElements(env, headings, heading, JNI_ABORT);
+            if (peer_lat) (*env)->ReleaseDoubleArrayElements(env, peer_latitudes, peer_lat, JNI_ABORT);
+            if (peer_lng) (*env)->ReleaseDoubleArrayElements(env, peer_longitudes, peer_lng, JNI_ABORT);
+            if (gain) (*env)->ReleaseFloatArrayElements(env, master_gains, gain, JNI_ABORT);
             free(events); (*env)->ReleaseStringUTFChars(env, output_path, path);
             return CTUNE_ERR_INVALID_ARGUMENT;
         }
         int valid = 1;
         for (jint i = 0; i < count; ++i) {
             if (o[i] < 0 || (i && o[i] < o[i - 1]) ||
-                t[i] != CTUNE_BOUNCE_EVENT_ENVIRONMENT ||
-                !isfinite(la[i]) || !isfinite(lo[i]) || la[i] < -90.0 ||
-                la[i] > 90.0 || lo[i] < -180.0 || lo[i] > 180.0 ||
-                !isfinite(temp[i]) || !isfinite(wind[i]) ||
-                !isfinite(speed[i]) || !isfinite(heading[i])) {
+                (t[i] != CTUNE_BOUNCE_EVENT_ENVIRONMENT &&
+                 t[i] != CTUNE_BOUNCE_EVENT_PEER &&
+                 t[i] != CTUNE_BOUNCE_EVENT_MASTER_GAIN &&
+                 t[i] != CTUNE_BOUNCE_EVENT_CLEAR_PEER) ||
+                (t[i] == CTUNE_BOUNCE_EVENT_ENVIRONMENT &&
+                 (!isfinite(la[i]) || !isfinite(lo[i]) || la[i] < -90.0 ||
+                  la[i] > 90.0 || lo[i] < -180.0 || lo[i] > 180.0 ||
+                  !isfinite(temp[i]) || !isfinite(wind[i]) ||
+                  !isfinite(speed[i]) || !isfinite(heading[i]))) ||
+                (t[i] == CTUNE_BOUNCE_EVENT_PEER &&
+                 (!isfinite(peer_lat[i]) || !isfinite(peer_lng[i]) ||
+                  peer_lat[i] < -90.0 || peer_lat[i] > 90.0 ||
+                  peer_lng[i] < -180.0 || peer_lng[i] > 180.0)) ||
+                (t[i] == CTUNE_BOUNCE_EVENT_MASTER_GAIN &&
+                 (!isfinite(gain[i]) || gain[i] < 0.0f))) {
                 valid = 0;
                 break;
             }
@@ -273,6 +293,8 @@ JNIEXPORT jint JNICALL Java_com_chartune_walk_NativeEngine_nativeBounceToWav(
             events[i].env.timestamp_utc_ms = ts[i]; events[i].env.weather_code = wc[i];
             events[i].env.temperature_c = temp[i]; events[i].env.wind_speed_mps = wind[i];
             events[i].env.speed_mps = speed[i]; events[i].env.heading_deg = heading[i];
+            events[i].peer_lat_wgs84 = peer_lat[i]; events[i].peer_lng_wgs84 = peer_lng[i];
+            events[i].peer_timestamp_utc_ms = ts[i]; events[i].master_gain = gain[i];
         }
         (*env)->ReleaseLongArrayElements(env, offsets, o, JNI_ABORT);
         (*env)->ReleaseIntArrayElements(env, types, t, JNI_ABORT);
@@ -284,18 +306,20 @@ JNIEXPORT jint JNICALL Java_com_chartune_walk_NativeEngine_nativeBounceToWav(
         (*env)->ReleaseFloatArrayElements(env, winds, wind, JNI_ABORT);
         (*env)->ReleaseFloatArrayElements(env, speeds, speed, JNI_ABORT);
         (*env)->ReleaseFloatArrayElements(env, headings, heading, JNI_ABORT);
+        (*env)->ReleaseDoubleArrayElements(env, peer_latitudes, peer_lat, JNI_ABORT);
+        (*env)->ReleaseDoubleArrayElements(env, peer_longitudes, peer_lng, JNI_ABORT);
+        (*env)->ReleaseFloatArrayElements(env, master_gains, gain, JNI_ABORT);
         if (!valid) { free(events); (*env)->ReleaseStringUTFChars(env, output_path, path); return CTUNE_ERR_INVALID_ARGUMENT; }
     }
-    ctune_engine_t* engine = engine_from_handle(handle);
-    int32_t result = ctune_reset_playback(engine);
-    if (result == CTUNE_OK) {
-        ctune_bounce_options_t options;
-        memset(&options, 0, sizeof(options));
-        options.output_wav_path = path; options.duration_ms = duration_ms;
-        options.bits_per_sample = sample_bits; options.master_gain = -1.0f;
-        options.fade_out_ms = fade_out_ms; options.events = events; options.event_count = count;
-        result = ctune_bounce_to_wav(engine, &options, NULL);
-    }
+    ctune_bounce_options_t options = {0};
+    options.output_wav_path = path;
+    options.duration_ms = duration_ms;
+    options.bits_per_sample = sample_bits;
+    options.master_gain = 1.0f;
+    options.fade_out_ms = fade_out_ms;
+    options.events = events;
+    options.event_count = count;
+    int32_t result = ctune_bounce_to_wav(engine_from_handle(handle), &options, NULL);
     free(events);
     (*env)->ReleaseStringUTFChars(env, output_path, path);
     return result;
