@@ -82,6 +82,7 @@ public:
     int32_t resetPlayback();
     // Only when no render call is active.
     void discardPendingInput();
+    void pausePlayback();
 
     astro::SunState sunState() const;
     void playbackState(ctune_playback_state_t& out) const;

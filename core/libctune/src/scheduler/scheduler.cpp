@@ -132,6 +132,35 @@ void Scheduler::discardPendingInput() {
     }
 }
 
+void Scheduler::pausePlayback() {
+    discardPendingInput();
+    // Remove the previous peer's influence without evaluating location
+    // triggers against a stale fix or advancing any playing voices.
+    if (has_peer_ && has_env_) {
+        for (const auto& trigger : scene_.triggers) {
+            if (trigger.type == "rtpc_continuous" && trigger.source == "peer_distance_m" &&
+                matchesConditions(trigger)) {
+                setStemGainDb(trigger.rtpc_stem, trigger.rtpc_db_far, 250);
+            }
+        }
+    }
+    has_peer_ = false;
+    has_env_ = false;
+    matched_edge_ = nullptr;
+    can_interpolate_progress_ = false;
+    route_direction_ = 0;
+    // Keep visit latches so a resume inside the same zone cannot fire
+    // it twice. Only new, consecutive fixes can complete a dwell.
+    for (auto& state : trigger_state_) {
+        state.stationary_since_ms = state.stationary_last_ms = 0;
+        state.stationary_edge = nullptr;
+    }
+    nearest_node_ = nullptr;
+    published_peer_distance_m_.store(-1.0, std::memory_order_relaxed);
+    published_nearest_distance_m_.store(0.0, std::memory_order_relaxed);
+    publishIds();
+}
+
 int32_t Scheduler::resetPlayback() {
     if (!scene_loaded_ || scene_.segments.empty()) {
         return CTUNE_ERR_NO_SCENE;

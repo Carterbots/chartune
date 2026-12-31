@@ -281,6 +281,62 @@ void writeTestWav(const std::filesystem::path& path, const std::vector<int16_t>&
     writeFile(path, wav);
 }
 
+void checkPausedAudio(const std::filesystem::path& dir) {
+    // The sign flips 250 ms into playback, independent of output time.
+    std::vector<int16_t> pcm(8000, 8192);
+    std::fill(pcm.begin() + 2000, pcm.end(), -8192);
+    writeTestWav(dir / "levels.wav", pcm);
+    const auto assets = dir.string();
+    constexpr const char* score = R"({
+        "meta":{"bpm":120,"time_signature":[1,4]},
+        "route_graph":{"nodes":[],"edges":[]},
+        "music_graph":{"segments":{"loop":{"stems":["levels.wav"]}}}})";
+    auto* engine = ctune_create(8000, 1);
+    CHECK(engine != nullptr);
+    if (!engine) return;
+    CHECK(ctune_load_scene_json(engine, score, assets.c_str()) == CTUNE_OK);
+    const auto path = (dir / "paused.wav").string();
+    ctune_bounce_event_t log[4]{};
+    log[0].offset_ms = 150;
+    log[0].type = CTUNE_BOUNCE_EVENT_PAUSE;
+    log[1].offset_ms = 400;
+    log[1].type = CTUNE_BOUNCE_EVENT_MASTER_GAIN;
+    log[1].master_gain = 0.5f;
+    log[2].offset_ms = 850;
+    log[2].type = CTUNE_BOUNCE_EVENT_RESUME;
+    log[3].offset_ms = 1050;
+    log[3].type = CTUNE_BOUNCE_EVENT_PAUSE;
+    ctune_bounce_options_t options{};
+    options.output_wav_path = path.c_str();
+    options.duration_ms = 1200;
+    options.bits_per_sample = 16;
+    options.master_gain = 1.0f;
+    options.events = log;
+    options.event_count = 4;
+    ctune_bounce_result_t result{};
+    CHECK(ctune_bounce_to_wav(engine, &options, &result) == CTUNE_OK);
+    CHECK(result.frames_written == 9600);
+    ctune_playback_state_t state{};
+    ctune_get_playback_state(engine, &state);
+    CHECK(state.bar_index == 0); // Only 350 ms of musical time.
+    ctune_destroy(engine);
+    std::ifstream input(path, std::ios::binary);
+    const std::vector<unsigned char> wav{std::istreambuf_iterator<char>(input), {}};
+    CHECK(wav.size() == 44 + 9600 * 2);
+    if (wav.size() != 44 + 9600 * 2) return;
+    auto at = [&](size_t frame) {
+        const auto i = 44 + frame * 2;
+        return static_cast<int16_t>(wav[i] | (wav[i + 1] << 8));
+    };
+    CHECK(at(1199) > 0);
+    auto silent = [](unsigned char byte) { return byte == 0; };
+    CHECK(std::all_of(wav.begin() + 44 + 1200 * 2, wav.begin() + 44 + 6800 * 2, silent));
+    CHECK(at(6800) > 0);
+    CHECK(at(7599) > 0);
+    CHECK(at(7600) < 0);
+    CHECK(std::all_of(wav.begin() + 44 + 8400 * 2, wav.end(), silent));
+}
+
 void checkTransitionAudio(const std::filesystem::path& dir) {
     writeTestWav(dir / "fill.wav", std::vector<int16_t>(160, 8192));
     std::vector<int16_t> once(8000, 8192);
@@ -348,6 +404,7 @@ void run_package_tests() {
     checkAudioReferences(dir);
 #ifdef CTUNE_TEST_VORBIS_FILE
     checkTransitionAudio(dir);
+    checkPausedAudio(dir);
 #endif
 
     const std::filesystem::path package_path = dir / "test.ctune";
@@ -511,7 +568,28 @@ void run_package_tests() {
     options.events = events;
     options.event_count = 4;
 
-    /* Cancelling through the progress callback deletes the partial. */
+    // Validate pause boundaries before opening the file, including
+    // equal-offset commands in their original submission order.
+    ctune_bounce_event_t controls[2]{};
+    options.events = controls;
+    options.event_count = 2;
+    controls[0].type = CTUNE_BOUNCE_EVENT_PAUSE;
+    for (const auto invalid : {CTUNE_BOUNCE_EVENT_PAUSE, CTUNE_BOUNCE_EVENT_ENVIRONMENT,
+                               CTUNE_BOUNCE_EVENT_PEER}) {
+        controls[1].type = invalid;
+        CHECK(ctune_bounce_to_wav(engine, &options, nullptr) == CTUNE_ERR_INVALID_ARGUMENT);
+    }
+    controls[0].type = CTUNE_BOUNCE_EVENT_RESUME;
+    controls[1].type = CTUNE_BOUNCE_EVENT_PAUSE;
+    CHECK(ctune_bounce_to_wav(engine, &options, nullptr) == CTUNE_ERR_INVALID_ARGUMENT);
+    CHECK(std::filesystem::file_size(wav_path) == 44 + 9600 * 2 * 2);
+    controls[0].type = CTUNE_BOUNCE_EVENT_PAUSE;
+    controls[1].type = CTUNE_BOUNCE_EVENT_RESUME;
+    CHECK(ctune_bounce_to_wav(engine, &options, nullptr) == CTUNE_OK);
+
+    /* Cancelling through the progress callback deletes the partial even
+     * if the whole output so far consists of paused frames. */
+    options.event_count = 1;
     const std::string cancelled_path = (dir / "cancelled.wav").string();
     options.output_wav_path = cancelled_path.c_str();
     options.duration_ms = 1000;

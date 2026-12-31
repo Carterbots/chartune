@@ -128,14 +128,11 @@ int32_t bounceToWav(Scheduler& scheduler,
     int64_t previous_offset_ms = 0;
     int64_t previous_frame = -1;
     size_t environment_count = 0, peer_count = 0;
+    bool log_paused = false;
     for (int32_t i = 0; i < options.event_count; ++i) {
         const ctune_bounce_event_t& event = options.events[i];
         if (event.offset_ms < 0 || event.offset_ms < previous_offset_ms ||
-            event.offset_ms > options.duration_ms ||
-            (event.type != CTUNE_BOUNCE_EVENT_ENVIRONMENT &&
-             event.type != CTUNE_BOUNCE_EVENT_PEER &&
-             event.type != CTUNE_BOUNCE_EVENT_MASTER_GAIN &&
-             event.type != CTUNE_BOUNCE_EVENT_CLEAR_PEER)) {
+            event.offset_ms > options.duration_ms) {
             error = "bounce events must be sorted by offset_ms within "
                     "the bounce duration";
             return CTUNE_ERR_INVALID_ARGUMENT;
@@ -147,8 +144,33 @@ int32_t bounceToWav(Scheduler& scheduler,
             previous_frame = frame;
             environment_count = peer_count = 0;
         }
-        if (event.type == CTUNE_BOUNCE_EVENT_ENVIRONMENT) ++environment_count;
-        if (event.type == CTUNE_BOUNCE_EVENT_PEER) ++peer_count;
+        switch (event.type) {
+            case CTUNE_BOUNCE_EVENT_PAUSE:
+            case CTUNE_BOUNCE_EVENT_RESUME: {
+                const bool pause = event.type == CTUNE_BOUNCE_EVENT_PAUSE;
+                if (log_paused == pause) {
+                    error = "bounce pause and resume must alternate, starting with pause";
+                    return CTUNE_ERR_INVALID_ARGUMENT;
+                }
+                log_paused = pause;
+                break;
+            }
+            case CTUNE_BOUNCE_EVENT_ENVIRONMENT:
+            case CTUNE_BOUNCE_EVENT_PEER:
+                if (log_paused) {
+                    error = "bounce cannot submit positions during a pause";
+                    return CTUNE_ERR_INVALID_ARGUMENT;
+                }
+                if (event.type == CTUNE_BOUNCE_EVENT_ENVIRONMENT) ++environment_count;
+                else ++peer_count;
+                break;
+            case CTUNE_BOUNCE_EVENT_MASTER_GAIN:
+            case CTUNE_BOUNCE_EVENT_CLEAR_PEER:
+                break;
+            default:
+                error = "unknown bounce event type";
+                return CTUNE_ERR_INVALID_ARGUMENT;
+        }
         if (environment_count > Scheduler::kInputCapacity || peer_count > Scheduler::kInputCapacity) {
             error = "too many environment or peer positions in one bounce frame";
             return CTUNE_ERR_INVALID_ARGUMENT;
@@ -219,6 +241,7 @@ int32_t bounceToWav(Scheduler& scheduler,
     int32_t clipped = 0;
     result = CTUNE_OK;
 
+    bool paused = false;
     auto apply_event = [&](const ctune_bounce_event_t& event) {
         switch (event.type) {
             case CTUNE_BOUNCE_EVENT_ENVIRONMENT:
@@ -234,6 +257,13 @@ int32_t bounceToWav(Scheduler& scheduler,
                 break;
             case CTUNE_BOUNCE_EVENT_CLEAR_PEER:
                 scheduler.clearPeer();
+                break;
+            case CTUNE_BOUNCE_EVENT_PAUSE:
+                scheduler.pausePlayback();
+                paused = true;
+                break;
+            case CTUNE_BOUNCE_EVENT_RESUME:
+                paused = false;
                 break;
             default:
                 break;
@@ -262,7 +292,13 @@ int32_t bounceToWav(Scheduler& scheduler,
             chunk = std::min(chunk, event_frame - frames_done);
         }
         if (chunk <= 0) continue; /* event exactly at frames_done */
-        scheduler.render(block.data(), static_cast<uint32_t>(chunk));
+        // Output time includes pauses. Musical time (including scheduled
+        // changes, envelopes and reverb) advances only on active frames.
+        if (paused) {
+            std::fill_n(block.data(), static_cast<size_t>(chunk) * channels, 0.0f);
+        } else {
+            scheduler.render(block.data(), static_cast<uint32_t>(chunk));
+        }
         for (int64_t frame = 0; frame < chunk; ++frame) {
             float fade = 1.0f;
             const int64_t absolute = frames_done + frame;

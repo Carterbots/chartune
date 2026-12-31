@@ -145,6 +145,14 @@ void ctune_clear_peer(ctune_engine_t* engine);
 int32_t ctune_start(ctune_engine_t* engine);
 void ctune_stop(ctune_engine_t* engine);
 
+/* Pause a walk on the control thread. Stops the device and discards
+ * pending positions, peer state and incomplete dwell/crossing evidence.
+ * Preserves musical time, playheads, pending switches and master gain.
+ * Serialize with input producers. External renderers must be stopped
+ * before this call. Withhold positions and render calls until resuming
+ * via ctune_start (or the next host-driven ctune_render). */
+void ctune_pause(ctune_engine_t* engine);
+
 /* Render interleaved float32 PCM. Real-time safe: no allocation, no
  * locks, no file I/O, no logging. When the device backend is running
  * the host must not call this concurrently. */
@@ -227,13 +235,20 @@ int32_t ctune_load_package(ctune_engine_t* engine,
  * order before rendering; only the latest valid peer position is used.
  * A frame accepts up to 64 environment and 64 peer positions separately.
  * CLEAR_PEER invalidates prior positions without consuming a queue slot.
+ * PAUSE and RESUME alternate, starting with PAUSE. The log may end
+ * paused. Paused time counts toward duration_ms and produces silence
+ * without advancing the scheduler. Only MASTER_GAIN, CLEAR_PEER and
+ * RESUME are valid while paused. A pause drops unrendered positions
+ * already submitted at that frame, just like ctune_pause.
  * The end is exclusive: events at duration_ms produce no audio. */
 
 typedef enum {
     CTUNE_BOUNCE_EVENT_ENVIRONMENT = 1, /* env field is used */
     CTUNE_BOUNCE_EVENT_PEER = 2,        /* peer_* fields are used */
     CTUNE_BOUNCE_EVENT_MASTER_GAIN = 3, /* master_gain field is used */
-    CTUNE_BOUNCE_EVENT_CLEAR_PEER = 4   /* clear/invalidate peer state */
+    CTUNE_BOUNCE_EVENT_CLEAR_PEER = 4,  /* clear/invalidate peer state */
+    CTUNE_BOUNCE_EVENT_PAUSE = 5,       /* no payload */
+    CTUNE_BOUNCE_EVENT_RESUME = 6       /* no payload */
 } ctune_bounce_event_type_t;
 
 typedef struct {

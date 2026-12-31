@@ -66,6 +66,17 @@ void checkStationaryZoneTrigger() {
     CHECK(submit(start + 2000, 1.0f) == "before");
     CHECK(submit(start + 3000, 0.0f) == "before");
     CHECK(submit(start + 5000, 0.0f) == "after");
+    CHECK(ctune_reset_playback(engine) == CTUNE_OK);
+    CHECK(submit(start, 0.0f) == "before");
+    state.timestamp_utc_ms = start + 2000;
+    ctune_update_environment(engine, &state);
+    ctune_update_peer(engine, 0, 0, state.timestamp_utc_ms);
+    ctune_pause(engine); // Discard queued inputs and the incomplete dwell.
+    CHECK(submit(start + 3000, 0.0f) == "before");
+    ctune_playback_state_t resumed{};
+    ctune_get_playback_state(engine, &resumed);
+    CHECK(resumed.peer_distance_m == -1.0);
+    CHECK(submit(start + 5000, 0.0f) == "after");
     ctune_destroy(engine);
 }
 
@@ -106,6 +117,9 @@ void checkRouteProgressCrossing() {
     CHECK(step(0.00098) == "before"); // Reverse crossing.
     fix.timestamp_utc_ms += 15000;
     CHECK(step(0.00102) == "before"); // Stale pair.
+    CHECK(step(0.00098) == "before");
+    ctune_pause(engine);
+    CHECK(step(0.00102) == "before"); // No crossing through a pause.
     CHECK(step(0.00098) == "before");
     CHECK(step(0.00102) == "after"); // Valid crossing from 98 m to 102 m.
     ctune_destroy(engine);

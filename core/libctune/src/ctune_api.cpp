@@ -134,6 +134,12 @@ void ctune_stop(ctune_engine_t* engine) {
     engine->running = false;
 }
 
+void ctune_pause(ctune_engine_t* engine) {
+    if (!engine) return;
+    ctune_stop(engine);
+    engine->scheduler.pausePlayback();
+}
+
 void ctune_render(ctune_engine_t* engine, float* interleaved_out,
                   int32_t frame_count) {
     if (!engine || !interleaved_out || frame_count <= 0) return;
