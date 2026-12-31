@@ -62,6 +62,11 @@ const SceneSegment* Scene::findSegment(const char* id) const {
     }
     return nullptr;
 }
+bool Scene::hasValidOutro(const SceneSegment& segment) const {
+    return segment.outro_segment.empty() ||
+           (segment.loop_mode == "play_once_then_outro" &&
+            segment.outro_segment != segment.id && findSegment(segment.outro_segment));
+}
 const SceneTransition* Scene::findTransition(std::string_view from,
                                              std::string_view to) const {
     for (const auto& transition : transitions) {
@@ -167,6 +172,13 @@ bool parseSceneJson(const std::string& json_text, Scene& out,
                     segment.id = member.first;
                     segment.bars = nonnegativeInt(numField(s, "bars", 8.0));
                     segment.loop_mode = strField(s, "loop_mode", "loop");
+                    if (const auto* outro = s.find("outro_segment")) {
+                        if (!outro->isString() || outro->str.empty()) {
+                            error = "segment '" + segment.id + "': outro_segment must be a non-empty string";
+                            return false;
+                        }
+                        segment.outro_segment = outro->str;
+                    }
                     segment.stems = stringArray(s.find("stems"));
                     segment.pool = stringArray(s.find("pool"));
                     segment.pickup_beats = nonnegativeInt(numField(s, "pickup_beats", 0.0));
@@ -196,6 +208,13 @@ bool parseSceneJson(const std::string& json_text, Scene& out,
     if (!scene.initial_segment.empty() && !scene.findSegment(scene.initial_segment)) {
         error = "music_graph.initial_segment references an unknown segment";
         return false;
+    }
+    for (const auto& segment : scene.segments) {
+        if (!scene.hasValidOutro(segment)) {
+            error = "segment '" + segment.id + "': outro_segment requires play_once_then_outro "
+                    "and must reference a different, defined segment";
+            return false;
+        }
     }
 
     if (const json::Value* triggers = root.find("triggers")) {

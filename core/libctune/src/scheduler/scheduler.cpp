@@ -91,6 +91,8 @@ int32_t Scheduler::loadScene(Scene scene, const std::string& asset_dir,
     if (failed_stem) failed_stem->clear();
     if (scene.segments.empty() ||
         (!scene.initial_segment.empty() && !scene.findSegment(scene.initial_segment)) ||
+        std::any_of(scene.segments.begin(), scene.segments.end(),
+                    [&](const SceneSegment& segment) { return !scene.hasValidOutro(segment); }) ||
         !(scene.bpm > 0.0) || scene.beats_per_bar <= 0) {
         return CTUNE_ERR_INVALID_SCENE;
     }
@@ -398,8 +400,15 @@ void Scheduler::finishOneShot() {
         if (entry.second.in_segment) releaseStem(entry.second, tail);
     }
     if (pending_.target) return; // explicit trigger wins
-    // No outro reference is defined by the score. Only a unique valid
-    // outgoing transition is an unambiguous continuation.
+    if (!current_segment_->outro_segment.empty()) {
+        const auto* target = scene_.findSegment(current_segment_->outro_segment);
+        if (target) {
+            const auto* transition = scene_.findTransition(current_segment_->id, target->id);
+            scheduleSwitch(*target, transition, /*at_body_end=*/true);
+        }
+        return;
+    }
+    // Older scores continue only when a unique valid transition exists.
     const SceneTransition* exit = nullptr;
     const SceneSegment* target = nullptr;
     for (const auto& transition : scene_.transitions) {

@@ -120,9 +120,11 @@ void checkRouteAndOutro() {
                    {"from":"fork","to":"east","distance_m":200,
                     "polyline":"??gEgEfEgE"}]},
         "music_graph":{"initial_segment":"loop","segments":{
-          "loop":{},"once":{"bars":1,"loop_mode":"play_once_then_outro"},"release":{}},
+          "loop":{},"once":{"bars":1,"loop_mode":"play_once_then_outro",
+                            "outro_segment":"release"},"release":{},"other":{}},
           "transitions":[{"from":"loop","to":"once","quantize":"immediate"},
-                           {"from":"once","to":"release"}]},
+                           {"from":"once","to":"release"},
+                           {"from":"once","to":"other"}]},
         "triggers":[{"id":"east_progress","type":"route_progress",
           "conditions":{"edge":{"from":"fork","to":"east"},"progress_m":[80,120],
                          "direction":"forward","weather":["clear"]},
@@ -243,6 +245,10 @@ void run_scene_tests() {
     CHECK(!ctune::json::parse(std::string(65, '[') + "0" + std::string(65, ']'),
                              value, error));
     CHECK(!ctune::json::parse("1e999", value, error));
+    ctune::Scene invalid_outro;
+    CHECK(!ctune::parseSceneJson(R"({"music_graph":{"segments":{
+      "once":{"loop_mode":"loop","outro_segment":"missing"}}}})",
+      invalid_outro, error));
 
     // Transition matching uses the full ID even though the ABI snapshot
     // exposes a fixed-size string field.

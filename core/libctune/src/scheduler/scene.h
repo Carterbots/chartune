@@ -34,6 +34,8 @@ struct SceneSegment {
     std::string id;
     int32_t bars = 8;
     std::string loop_mode; /* random_variation / play_once_then_outro / loop */
+    // Optional explicit destination at the end of a one-shot segment.
+    std::string outro_segment;
     std::vector<std::string> stems; /* simultaneous layers */
     std::vector<std::string> pool;  /* variation pool, one at a time */
     int32_t pickup_beats = 0; /* PCM prefix before the integer-bar body */
@@ -122,6 +124,7 @@ struct Scene {
     const SceneNode* findNode(const std::string& id) const;
     const SceneSegment* findSegment(const std::string& id) const;
     const SceneSegment* findSegment(const char* id) const;
+    bool hasValidOutro(const SceneSegment& segment) const;
     const SceneTransition* findTransition(std::string_view from,
                                           std::string_view to) const;
 };

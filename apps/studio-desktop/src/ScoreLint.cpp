@@ -481,6 +481,17 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
                      QStringLiteral("乐段 %1 loop_mode 不合法：%2")
                          .arg(id, loop_mode));
         }
+        const QJsonValue outro_value = segment.value("outro_segment");
+        if (!outro_value.isUndefined()) {
+            const QString outro = outro_value.toString();
+            if (loop_mode != QStringLiteral("play_once_then_outro") ||
+                outro.isEmpty() || outro == id || !segments.contains(outro)) {
+                addError(report, QStringLiteral("music.outro_segment"), id,
+                         QStringLiteral("乐段 %1 的 outro_segment 仅用于 play_once_then_outro，"
+                                        "且必须指向另一个已定义乐段")
+                             .arg(id));
+            }
+        }
         if (loop_mode == QStringLiteral("random_variation") &&
             pool.size() < 2) {
             addWarning(report, QStringLiteral("music.variation_pool"), id,
@@ -516,7 +527,7 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
     }
 
     /* ---- Music graph: transitions, unclosed loops -------------------- */
-    QSet<QString> segments_with_exit;
+    QHash<QString, int> segment_exit_counts;
     for (const QJsonValue& value : music.value("transitions").toArray()) {
         const QJsonObject transition = value.toObject();
         const QString from = transition.value("from").toString();
@@ -529,7 +540,7 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
                          .arg(subject));
             continue;
         }
-        segments_with_exit.insert(from);
+        if (from != to) ++segment_exit_counts[from];
         static const QSet<QString> kQuantize = {
             QStringLiteral("immediate"), QStringLiteral("next_beat"),
             QStringLiteral("next_bar"), QStringLiteral("next_phrase")};
@@ -546,6 +557,17 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
                      subject,
                      QStringLiteral("过渡 %1 crossfade_ms 不能为负数")
                          .arg(subject));
+        }
+    }
+
+    for (auto it = segments.begin(); it != segments.end(); ++it) {
+        if (segment_loop_mode.value(it.key()) == QStringLiteral("play_once_then_outro") &&
+            !it.value().toObject().contains(QStringLiteral("outro_segment")) &&
+            segment_exit_counts.value(it.key()) > 1) {
+            addWarning(report, QStringLiteral("music.outro_ambiguous"), it.key(),
+                       QStringLiteral("单次乐段 %1 有多个出边；请指定 outro_segment，"
+                                      "否则主体结束时不会自动切段")
+                           .arg(it.key()));
         }
     }
 
@@ -810,7 +832,7 @@ LintReport ScoreLint::lintScore(const QJsonObject& root,
             const bool looping =
                 segment_loop_mode.value(id) !=
                 QStringLiteral("play_once_then_outro");
-            if (looping && !segments_with_exit.contains(id) && !any_goto) {
+            if (looping && !segment_exit_counts.contains(id) && !any_goto) {
                 addWarning(report, QStringLiteral("music.unclosed_loop"),
                            id,
                            QStringLiteral("乐段 %1 是循环乐段却没有任何"
