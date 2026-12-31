@@ -45,6 +45,7 @@ final class WalkViewModel: ObservableObject {
     @Published private(set) var routeGuidanceEnabled = false
     @Published private(set) var isOffRoute = false
     @Published private(set) var history = WalkHistoryStore.Snapshot()
+    @Published private(set) var finishedTriggerHistory: WalkTriggerHistory?
     @Published private(set) var isDeletingHistoryRecord = false
     @Published private(set) var failedHistoryDeletionID: UUID?
 
@@ -430,6 +431,7 @@ final class WalkViewModel: ObservableObject {
         walkStartedAtUtc = Date()
         arrival = arrivalRoute.map { WalkArrival(route: $0, startedAt: startedAt) }
         currentHistoryRecordId = nil
+        finishedTriggerHistory = nil
         bounceDurationMs = 0
         bounceEvents.removeAll(keepingCapacity: true)
         bounceLogIsFull = false
@@ -541,7 +543,9 @@ final class WalkViewModel: ObservableObject {
         clearRouteGuidance()
         routeGuidanceEnabled = false
         echoController.cancelRecording()
-        engine?.stop()
+        // Only finish retains the engine for export. Keep this snapshot separate
+        // from the asynchronous store and never add it to the bounce log.
+        finishedTriggerHistory = engine?.stop(captureTriggerHistory: !releaseEngine)
         echoController.endWalk()
         if releaseEngine { engine = nil }
         syncClient.disconnect()
@@ -805,7 +809,8 @@ final class WalkViewModel: ObservableObject {
             startedAt: walkStartedAtUtc, endedAt: Date(),
             sceneTitle: scene.title, sceneId: scene.id,
             distanceM: walkedDistanceM, outcome: historyOutcome(outcome),
-            eventCount: bounceEvents.count, exportStatus: exportStatus)
+            eventCount: bounceEvents.count, triggerHistory: finishedTriggerHistory,
+            exportStatus: exportStatus)
         currentHistoryRecordId = record.id
         historyStore.insert(record, completion: publishHistory)
     }

@@ -1,5 +1,61 @@
 import Foundation
 
+/// A bounded prefix of accepted scheduler actions, independent of the replay inputs.
+struct WalkTriggerHistory: Codable, Equatable, Sendable {
+    static let capacity = 64
+
+    enum Kind: Int32, Codable, Sendable {
+        case enter = 1
+        case exit = 2
+        case routeProgress = 3
+        case rendezvous = 4
+    }
+
+    struct Event: Codable, Equatable, Sendable {
+        let barIndex: Int64
+        let kind: Kind
+        let flags: Int32
+    }
+
+    let total: Int64
+    let events: [Event]
+
+    /// Apply the same invariants to the engine snapshot and to local JSON.
+    init?(total: Int64, events: [Event]) {
+        guard total >= 0, Int64(events.count) == min(total, Int64(Self.capacity)) else { return nil }
+        var previousBar: Int64 = 0
+        for event in events {
+            guard event.barIndex >= previousBar,
+                  event.flags & ~0x3f == 0, event.flags & 0x07 != 0 else { return nil }
+            previousBar = event.barIndex
+        }
+        self.total = total
+        self.events = events
+    }
+
+    private enum CodingKeys: String, CodingKey { case total, events }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let total = try values.decode(Int64.self, forKey: .total)
+        var entries = try values.nestedUnkeyedContainer(forKey: .events)
+        // Never decode an unbounded array and then truncate it. Throwing here
+        // leaves the store read-only instead of rewriting a damaged record.
+        var events: [Event] = []
+        while !entries.isAtEnd {
+            guard events.count < Self.capacity else {
+                throw DecodingError.dataCorruptedError(in: entries, debugDescription: "Too many triggers")
+            }
+            events.append(try entries.decode(Event.self))
+        }
+        guard let history = Self(total: total, events: events) else {
+            throw DecodingError.dataCorruptedError(forKey: .events, in: values,
+                                                    debugDescription: "Invalid trigger history")
+        }
+        self = history
+    }
+}
+
 /// A privacy-preserving summary only: never persist coordinates or location samples.
 struct WalkHistoryRecord: Codable, Identifiable, Equatable, Sendable {
     enum ExportStatus: String, Codable, Sendable {
@@ -19,12 +75,14 @@ struct WalkHistoryRecord: Codable, Identifiable, Equatable, Sendable {
     var distanceM: Double
     let outcome: String
     let eventCount: Int
+    let triggerHistory: WalkTriggerHistory?
     var exportFileName: String?
     var exportStatus: ExportStatus
 
     init(id: UUID = UUID(), startedAt: Date, endedAt: Date,
          sceneTitle: String, sceneId: String, distanceM: Double,
          outcome: String, eventCount: Int,
+         triggerHistory: WalkTriggerHistory? = nil,
          exportFileName: String? = nil,
          exportStatus: ExportStatus = .notRequested) {
         self.id = id
@@ -35,13 +93,14 @@ struct WalkHistoryRecord: Codable, Identifiable, Equatable, Sendable {
         self.distanceM = distanceM.isFinite ? max(0, distanceM) : 0
         self.outcome = outcome
         self.eventCount = max(0, eventCount)
+        self.triggerHistory = triggerHistory
         self.exportFileName = exportFileName
         self.exportStatus = exportStatus
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, startedAt, endedAt, sceneTitle, sceneId, distanceM
-        case outcome, eventCount, exportFileName, exportStatus
+        case outcome, eventCount, triggerHistory, exportFileName, exportStatus
     }
 
     /// Keep defaults for missing fields in older records, but reject malformed values.
@@ -52,7 +111,7 @@ struct WalkHistoryRecord: Codable, Identifiable, Equatable, Sendable {
         let endedAt = try values.decodeIfPresent(Date.self, forKey: .endedAt)
         let sceneTitle = try values.decodeIfPresent(String.self, forKey: .sceneTitle)
         let sceneId = try values.decodeIfPresent(String.self, forKey: .sceneId)
-        guard !values.allKeys.isEmpty else {
+        guard values.allKeys.contains(where: { $0 != .triggerHistory }) else {
             throw DecodingError.dataCorrupted(.init(
                 codingPath: decoder.codingPath, debugDescription: "Empty walk record"))
         }
@@ -64,6 +123,8 @@ struct WalkHistoryRecord: Codable, Identifiable, Equatable, Sendable {
             distanceM: try values.decodeIfPresent(Double.self, forKey: .distanceM) ?? 0,
             outcome: try values.decodeIfPresent(String.self, forKey: .outcome) ?? "unverified",
             eventCount: try values.decodeIfPresent(Int.self, forKey: .eventCount) ?? 0,
+            triggerHistory: values.contains(.triggerHistory)
+                ? try values.decode(WalkTriggerHistory.self, forKey: .triggerHistory) : nil,
             exportFileName: try values.decodeIfPresent(String.self, forKey: .exportFileName),
             exportStatus: exportStatus.flatMap { ExportStatus(rawValue: $0) } ?? .notRequested)
     }
@@ -219,7 +280,9 @@ final class WalkHistoryStore: @unchecked Sendable {
             var valid: [WalkHistoryRecord] = []
             var seen: Set<UUID> = []
             var skipped = false
-            while !entries.isAtEnd {
+            // The writer stores newest first. Bound the number of attempted
+            // records too, including malformed ones and their trigger lists.
+            while !entries.isAtEnd && entries.currentIndex < WalkHistoryStore.capacity {
                 if try entries.decodeNil() {
                     skipped = true
                     continue
@@ -234,7 +297,7 @@ final class WalkHistoryStore: @unchecked Sendable {
             }
             guard isEmpty || !valid.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
             records = valid
-            complete = !skipped && valid.count <= WalkHistoryStore.capacity
+            complete = !skipped && entries.isAtEnd
         }
     }
 

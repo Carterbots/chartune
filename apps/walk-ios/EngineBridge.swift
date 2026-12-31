@@ -88,7 +88,9 @@ final class EngineBridge: @unchecked Sendable {
 
     private var engine: OpaquePointer?
     private let lock = NSLock()
-    private var isRunning = false
+    private enum Transport { case stopped, playing, paused }
+    private var transport: Transport = .stopped
+    private var isRunning: Bool { transport == .playing }
     private var isBouncing = false
     private var interruptionResumeEligible = false
     // A fresh engine starts at unity. Offline bounce restores the prior gain.
@@ -256,7 +258,7 @@ final class EngineBridge: @unchecked Sendable {
                 false, options: .notifyOthersOnDeactivation)
             throw EngineError(resultCode: result)
         }
-        isRunning = true
+        transport = .playing
         return true
     }
 
@@ -268,7 +270,7 @@ final class EngineBridge: @unchecked Sendable {
         if !forInterruption { interruptionResumeEligible = false }
         guard let engine, isRunning, !isBouncing else { return false }
         ctune_pause(engine)
-        isRunning = false
+        transport = .paused
         interruptionResumeEligible = forInterruption
         if !forInterruption {
             try? AVAudioSession.sharedInstance().setActive(
@@ -278,14 +280,38 @@ final class EngineBridge: @unchecked Sendable {
     }
 
     func stop() {
+        _ = stop(captureTriggerHistory: false)
+    }
+
+    /// Finish even a paused walk. Hold the same lock through stop and the
+    /// snapshot so a bounce cannot reserve and reset the engine in between.
+    func stop(captureTriggerHistory: Bool) -> WalkTriggerHistory? {
         lock.lock()
         defer { lock.unlock() }
         interruptionResumeEligible = false
-        guard let engine, isRunning else { return }
+        guard let engine, !isBouncing, transport != .stopped else { return nil }
+        let wasRunning = isRunning
         ctune_stop(engine)
-        isRunning = false
-        try? AVAudioSession.sharedInstance().setActive(
-            false, options: .notifyOthersOnDeactivation)
+        transport = .stopped
+        defer {
+            if wasRunning {
+                try? AVAudioSession.sharedInstance().setActive(
+                    false, options: .notifyOthersOnDeactivation)
+            }
+        }
+        guard captureTriggerHistory else { return nil }
+        var buffer = [ctune_trigger_event_t](repeating: ctune_trigger_event_t(),
+                                             count: WalkTriggerHistory.capacity)
+        let total = buffer.withUnsafeMutableBufferPointer { entries in
+            ctune_get_trigger_history(engine, entries.baseAddress, Int32(entries.count))
+        }
+        guard total >= 0 else { return nil }
+        var events: [WalkTriggerHistory.Event] = []
+        for entry in buffer.prefix(Int(min(total, Int64(buffer.count)))) {
+            guard let kind = WalkTriggerHistory.Kind(rawValue: entry.kind) else { return nil }
+            events.append(.init(barIndex: entry.bar_index, kind: kind, flags: entry.flags))
+        }
+        return WalkTriggerHistory(total: total, events: events)
     }
 
     /// Call on a worker. The core resets playback and replays the events
@@ -352,7 +378,7 @@ final class EngineBridge: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let engine else { throw EngineError.createFailed }
-        guard !isRunning, !isBouncing else { throw EngineError.bounceBusy }
+        guard transport == .stopped, !isBouncing else { throw EngineError.bounceBusy }
         isBouncing = true
         interruptionResumeEligible = false
         return engine

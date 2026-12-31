@@ -868,6 +868,14 @@ private struct FinishedView: View {
             }
             .multilineTextAlignment(.center)
             summary
+            if let history = viewModel.finishedTriggerHistory {
+                TriggerHistoryView(title: "本次音乐触发", history: history)
+                    .modifier(WalkPanel())
+            } else {
+                Text("本次音乐触发记录不可用")
+                    .font(.footnote)
+                    .foregroundStyle(Color.textMuted)
+            }
             historySection
             Text(outcomeDescription)
                 .font(.footnote)
@@ -1041,6 +1049,9 @@ private struct FinishedView: View {
                         Text("\(formatDistance(record.distanceM)) · 已记录 \(record.eventCount) 条输入 · WAV：\(historyExportTitle(record))")
                             .font(.caption)
                             .foregroundStyle(Color.textMuted)
+                        if let history = record.triggerHistory {
+                            TriggerHistoryView(title: "音乐触发", history: history)
+                        }
                         if viewModel.failedHistoryDeletionID == record.id {
                             Label("保存失败，摘要未删除。请重试。", systemImage: "exclamationmark.triangle")
                                 .font(.footnote)
@@ -1134,6 +1145,62 @@ private struct FinishedView: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct TriggerHistoryView: View {
+    let title: String
+    let history: WalkTriggerHistory
+
+    var body: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("只记录音乐调度器接受的离散动作，不含连续参数调节。触发不代表已切换乐段或听感发生变化。小节数不计暂停时间。")
+                    .font(.caption)
+                    .foregroundStyle(Color.textMuted)
+                // A single bar can have multiple identical triggers.
+                ForEach(history.events.indices, id: \.self) { index in
+                    Text(description(of: history.events[index]))
+                        .font(.footnote)
+                        .foregroundStyle(Color.textPrimary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(title) · 共 \(history.total) 次")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Color.textPrimary)
+                if history.total > Int64(history.events.count) {
+                    Text("仅保留前 \(WalkTriggerHistory.capacity) 条明细")
+                        .font(.caption)
+                        .foregroundStyle(Color.textMuted)
+                }
+            }
+            .frame(minHeight: WalkLayout.minimumActionHeight)
+        }
+        .tint(Color.auroraTeal)
+    }
+
+    private func description(of event: WalkTriggerHistory.Event) -> String {
+        let kind: String
+        switch event.kind {
+        case .enter: kind = "进区"
+        case .exit: kind = "离区"
+        case .routeProgress: kind = "路线进度"
+        case .rendezvous: kind = "相遇"
+        }
+        var actions: [String] = []
+        if event.flags & 1 != 0 { actions.append("调整分轨音量") }
+        if event.flags & 2 != 0 { actions.append("调整混响") }
+        if event.flags & 4 != 0 { actions.append("请求切段") }
+        var conditions: [String] = []
+        if event.flags & 8 != 0 { conditions.append("驻足") }
+        if event.flags & 16 != 0 { conditions.append("天气") }
+        if event.flags & 32 != 0 { conditions.append("日照") }
+        let qualifier = conditions.isEmpty ? "" : "（条件：\(conditions.joined(separator: "、"))）"
+        let bar = UInt64(event.barIndex) + 1
+        return "第 \(bar) 小节 · \(kind)\(qualifier)：\(actions.joined(separator: "、"))"
     }
 }
 
