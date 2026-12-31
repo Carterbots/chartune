@@ -183,8 +183,9 @@ int32_t Scheduler::resetPlayback() {
     return CTUNE_OK;
 }
 
-void Scheduler::updateEnvironment(const ctune_env_state_t& state) {
-    env_queue_.push(EnvMessage{state});
+void Scheduler::updateEnvironment(const ctune_env_state_t& state,
+                                  std::optional<SimulationSpan> span) {
+    env_queue_.push(EnvMessage{state, span});
 }
 
 void Scheduler::updatePeer(double lat_wgs84, double lng_wgs84,
@@ -431,7 +432,7 @@ std::vector<Scheduler::RouteSpan> Scheduler::buildRouteSpans(const Scene& scene)
             const double north = (b.lat - a.lat) * kMetersPerDegree;
             const double span_length = std::hypot(east, north);
             if (span_length < 0.01) continue;
-            spans.push_back({i, a.lat, a.lng, east, north, scale, span_length, length, 1.0});
+            spans.push_back({i, j - 1, a.lat, a.lng, east, north, scale, span_length, length, 1.0});
             length += span_length;
         }
         if (length > 0.0 && std::isfinite(edge.distance_m) && edge.distance_m > 0.0) {
@@ -442,7 +443,8 @@ std::vector<Scheduler::RouteSpan> Scheduler::buildRouteSpans(const Scene& scene)
     return spans;
 }
 
-void Scheduler::matchRoute(const ctune_env_state_t& state) {
+void Scheduler::matchRoute(const EnvMessage& message) {
+    const auto& state = message.state;
     const SceneEdge* best = nullptr;
     double best_score = std::numeric_limits<double>::infinity();
     double best_progress = 0.0;
@@ -454,6 +456,11 @@ void Scheduler::matchRoute(const ctune_env_state_t& state) {
     const double heading_east = std::sin(course), heading_north = std::cos(course);
     if (validPoint({state.lat_wgs84, state.lng_wgs84})) {
         for (const auto& span : route_spans_) {
+            // A simulated walker knows its exact leg, even on coincident
+            // forks and self-crossing polylines. Still check the corridor.
+            if (message.simulation &&
+                (message.simulation->edge_index != span.edge_index ||
+                 message.simulation->span_index != span.span_index)) continue;
             const auto& edge = scene_.edges[span.edge_index];
             const double east = std::remainder(state.lng_wgs84 - span.lng, 360.0) * span.lng_scale;
             const double north = (state.lat_wgs84 - span.lat) * kMetersPerDegree;
@@ -710,7 +717,7 @@ void Scheduler::render(float* interleaved_out, uint32_t frames) {
         for (size_t count = 1; ; ++count) {
             EnvMessage next;
             const bool has_next = count < kInputCapacity && env_queue_.pop(next);
-            if (!route_spans_.empty()) matchRoute(env_message.state);
+            if (!route_spans_.empty()) matchRoute(env_message);
             applyEnvironment(env_message.state, !has_next);
             if (!has_next) break;
             env_message = next;

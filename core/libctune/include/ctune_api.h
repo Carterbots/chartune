@@ -120,6 +120,15 @@ int32_t ctune_load_scene_json_with_resolver(ctune_engine_t* engine,
 void ctune_update_environment(ctune_engine_t* engine,
                               const ctune_env_state_t* state);
 
+/* Studio only: enqueue one fix constrained to a known route span. Indices
+ * are zero-based in the original route_graph.edges array and the normalized
+ * edge geometry (span i joins points i and i+1), before skipping degenerate
+ * spans. Invalid or distant spans give no route match, never a different
+ * branch. The hint applies only to this fix. Same producer/queue as above. */
+void ctune_update_simulated_environment(ctune_engine_t* engine,
+                                        const ctune_env_state_t* state,
+                                        uint32_t edge_index, uint32_t span_index);
+
 /* Push the latest peer (companion) position for distance RTPC mixing
  * and rendezvous triggers. Lock-free; serialize with clear_peer on
  * the same producer thread. */

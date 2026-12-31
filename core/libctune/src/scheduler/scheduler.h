@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -53,7 +54,12 @@ public:
                       void* resolver_data = nullptr,
                       std::string* failed_stem = nullptr);
 
-    void updateEnvironment(const ctune_env_state_t& state);
+    struct SimulationSpan {
+        uint32_t edge_index;
+        uint32_t span_index;
+    };
+    void updateEnvironment(const ctune_env_state_t& state,
+                           std::optional<SimulationSpan> span = std::nullopt);
     void updatePeer(double lat_wgs84, double lng_wgs84,
                     int64_t timestamp_utc_ms);
     void clearPeer();
@@ -113,13 +119,14 @@ private:
         const SceneEdge* stationary_edge = nullptr;
     };
     struct RouteSpan {
-        size_t edge_index;
+        size_t edge_index, span_index;
         double lat, lng;
         double east_m, north_m, lng_scale, length_m;
         double start_m, distance_scale;
     };
     struct EnvMessage {
         ctune_env_state_t state;
+        std::optional<SimulationSpan> simulation;
     };
     struct PeerMessage {
         double lat_wgs84;
@@ -131,7 +138,7 @@ private:
     void applyEnvironment(const ctune_env_state_t& state, bool evaluate_peer);
     void evaluateTriggers(bool evaluate_peer = true);
     static std::vector<RouteSpan> buildRouteSpans(const Scene& scene);
-    void matchRoute(const ctune_env_state_t& state);
+    void matchRoute(const EnvMessage& message);
     bool matchesConditions(const SceneTrigger& trigger) const;
     void runActions(const std::vector<TriggerAction>& actions);
     void requestSegment(const std::string& segment_id);

@@ -1,5 +1,6 @@
 #include "StudioController.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -518,11 +519,14 @@ void StudioController::buildRoute(const QVector<MapNode>& nodes,
     struct Edge {
         QString from;
         QString to;
+        uint32_t score_index;
         QVector<GeoPoint> shape;
     };
     QVector<Edge> edges;
-    for (const QJsonValue& value : route_graph.value("edges").toArray()) {
-        const QJsonObject object = value.toObject();
+    // Preserve original score indices even when the preview skips invalid edges.
+    const auto score_edges = route_graph.value("edges").toArray();
+    for (qsizetype i = 0; i < score_edges.size(); ++i) {
+        const QJsonObject object = score_edges.at(i).toObject();
         const QString from = object.value("from").toString();
         const QString to = object.value("to").toString();
         if (!by_id.contains(from) || !by_id.contains(to) || from == to) {
@@ -533,7 +537,7 @@ void StudioController::buildRoute(const QVector<MapNode>& nodes,
         const auto [last_lat, last_lng] = by_id.value(to);
         const auto points = score_route::edgeGeometry(
             {first_lat, first_lng}, {last_lat, last_lng}, geometry);
-        Edge edge{from, to, {}};
+        Edge edge{from, to, static_cast<uint32_t>(i), {}};
         for (const auto& [lat, lng] : points) edge.shape.push_back({lat, lng});
         edges.push_back(std::move(edge));
     }
@@ -569,7 +573,7 @@ void StudioController::buildRoute(const QVector<MapNode>& nodes,
         bool advanced = false;
     };
     QVector<Frame> stack{{start, 0, 1, false}};
-    QVector<GeoPoint> path{by_id.value(start)};
+    QVector<RouteSample> path{{by_id.value(start), 0.0, {}}};
     QSet<QString> visited;
     visited.insert(start);
     // Use an explicit stack for long chains. Bound work even for graphs
@@ -586,17 +590,19 @@ void StudioController::buildRoute(const QVector<MapNode>& nodes,
             if (visited.contains(edge.to)) continue;
             frame.advanced = true;
             const qsizetype before = path.size();
-            for (qsizetype p = 1; p < edge.shape.size(); ++p)
-                path.push_back(edge.shape[p]);
+            for (qsizetype p = 1; p < edge.shape.size(); ++p) {
+                const double length = haversineMeters(edge.shape[p - 1], edge.shape[p]);
+                if (length < 0.01) continue;
+                path.push_back({edge.shape[p], path.constLast().cumulative_m + length,
+                                {edge.score_index, static_cast<uint32_t>(p - 1)}});
+            }
             visited.insert(edge.to);
             stack.push_back({edge.to, 0, before, false});
             continue;
         }
         if (!frame.advanced && stack.size() > 1) {
             ++leaves;
-            double length = 0.0;
-            for (qsizetype p = 1; p < path.size(); ++p)
-                length += haversineMeters(path[p - 1], path[p]);
+            const double length = path.constLast().cumulative_m;
             if (length > 0.0) {
                 route_paths_.push_back(path);
                 const QString first = stack.first().node;
@@ -650,12 +656,8 @@ void StudioController::setRoutePath(int index) {
     route_.clear();
     route_length_m_ = 0.0;
     if (index < 0 || index >= route_paths_.size()) return;
-    const auto& points = route_paths_[index];
-    for (qsizetype i = 0; i < points.size(); ++i) {
-        if (i > 0) route_length_m_ += haversineMeters(points[i - 1], points[i]);
-        if (i == 0 || route_length_m_ > route_.last().cumulative_m)
-            route_.push_back({points[i], route_length_m_});
-    }
+    route_ = route_paths_.at(index);
+    route_length_m_ = route_.constLast().cumulative_m;
 }
 
 void StudioController::rebuildSegmentEstimates() {
@@ -679,45 +681,19 @@ void StudioController::setReferenceSpeedKmh(double kmh) {
     rebuildSegmentEstimates();
 }
 
-GeoPoint StudioController::positionAtDistance(double distance_m,
-                                              double* heading_deg) const {
-    if (route_.isEmpty()) return {};
-    if (distance_m <= 0.0) {
-        if (heading_deg && route_.size() > 1) {
-            *heading_deg = bearingDeg(route_[0].point, route_[1].point);
-        }
-        return route_.first().point;
-    }
-    if (distance_m >= route_length_m_) {
-        if (heading_deg && route_.size() > 1) {
-            *heading_deg = bearingDeg(route_[route_.size() - 2].point,
-                                      route_.last().point);
-        }
-        return route_.last().point;
-    }
-    for (qsizetype i = 1; i < route_.size(); ++i) {
-        if (distance_m <= route_[i].cumulative_m) {
-            const double segment_m =
-                route_[i].cumulative_m - route_[i - 1].cumulative_m;
-            const double t = segment_m > 0.0
-                                 ? (distance_m - route_[i - 1].cumulative_m) /
-                                       segment_m
-                                 : 0.0;
-            GeoPoint point;
-            point.lat_wgs84 = route_[i - 1].point.lat_wgs84 +
-                              (route_[i].point.lat_wgs84 -
-                               route_[i - 1].point.lat_wgs84) * t;
-            const double start_lng = route_[i - 1].point.lng_wgs84;
-            const double delta_lng = std::remainder(route_[i].point.lng_wgs84 - start_lng, 360.0);
-            point.lng_wgs84 = std::remainder(start_lng + delta_lng * t, 360.0);
-            if (heading_deg) {
-                *heading_deg =
-                    bearingDeg(route_[i - 1].point, route_[i].point);
-            }
-            return point;
-        }
-    }
-    return route_.last().point;
+StudioController::RoutePosition StudioController::positionAtDistance(double distance_m) const {
+    if (route_.size() < 2) return {};
+    const double distance = std::clamp(distance_m, 0.0, route_length_m_);
+    // Use the first span at the start and the incoming span at exact junctions.
+    const auto end = std::lower_bound(route_.cbegin() + 1, route_.cend(), distance,
+        [](const RouteSample& sample, double target) { return sample.cumulative_m < target; });
+    const auto& start = *(end - 1);
+    const double t = (distance - start.cumulative_m) / (end->cumulative_m - start.cumulative_m);
+    const GeoPoint a = start.point, b = end->point;
+    const double delta_lng = std::remainder(b.lng_wgs84 - a.lng_wgs84, 360.0);
+    const GeoPoint point{a.lat_wgs84 + (b.lat_wgs84 - a.lat_wgs84) * t,
+                         std::remainder(a.lng_wgs84 + delta_lng * t, 360.0)};
+    return {point, bearingDeg(a, b), end->incoming};
 }
 
 qint64 StudioController::simulatedTimestampUtcMs() const {
@@ -729,35 +705,32 @@ qint64 StudioController::simulatedTimestampUtcMs() const {
 
 void StudioController::pushEnvironment(bool seed_playback) {
     if (route_.isEmpty()) return;
-    const GeoPoint walker =
-        positionAtDistance(walker_distance_m_, &walker_heading_deg_);
+    const auto walker = positionAtDistance(walker_distance_m_);
     /* Peer walker walks the same route in reverse (duet scores such
      * as 《在中间见》): distance RTPC and rendezvous triggers in
      * libctune react to the closing gap. */
-    double peer_heading = 0.0;
-    const GeoPoint peer = positionAtDistance(
-        qMax(0.0, route_length_m_ - walker_distance_m_), &peer_heading);
+    const auto peer = positionAtDistance(route_length_m_ - walker_distance_m_);
     if (playback_ready_ && (playing_ || seed_playback)) {
-        queueEnvironment(walker, walker_heading_deg_, peer);
+        queueEnvironment(walker, peer.point);
     }
     if (map_ && !seed_playback) {
-        map_->setWalkerPosition(walker, walker_heading_deg_);
-        map_->setPeerPosition(peer, peer_heading + 180.0);
+        map_->setWalkerPosition(walker.point, walker.heading_deg);
+        map_->setPeerPosition(peer.point, peer.heading_deg + 180.0);
     }
 }
 
-void StudioController::queueEnvironment(GeoPoint walker, double heading_deg,
-                                        GeoPoint peer) {
+void StudioController::queueEnvironment(const RoutePosition& walker, GeoPoint peer) {
     ctune_env_state_t state{};
-    state.lat_wgs84 = walker.lat_wgs84;
-    state.lng_wgs84 = walker.lng_wgs84;
+    state.lat_wgs84 = walker.point.lat_wgs84;
+    state.lng_wgs84 = walker.point.lng_wgs84;
     state.timestamp_utc_ms = simulatedTimestampUtcMs();
     state.weather_code = weather_code_;
     state.temperature_c = 20.0f;
     state.wind_speed_mps = 2.0f;
     state.speed_mps = simulating_ ? static_cast<float>(walker_speed_kmh_ / 3.6) : 0.0f;
-    state.heading_deg = static_cast<float>(heading_deg);
-    ctune_update_environment(engine_, &state);
+    state.heading_deg = static_cast<float>(walker.heading_deg);
+    ctune_update_simulated_environment(engine_, &state, walker.span.edge_index,
+                                       walker.span.span_index);
     ctune_update_peer(engine_, peer.lat_wgs84, peer.lng_wgs84,
                       state.timestamp_utc_ms);
 }

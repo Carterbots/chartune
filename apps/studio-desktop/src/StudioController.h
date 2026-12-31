@@ -138,9 +138,19 @@ signals:
     void exportChanged();
 
 private:
+    struct RouteSpan {
+        uint32_t edge_index = 0;
+        uint32_t span_index = 0;
+    };
     struct RouteSample {
         GeoPoint point;
         double cumulative_m = 0.0;
+        RouteSpan incoming;
+    };
+    struct RoutePosition {
+        GeoPoint point;
+        double heading_deg;
+        RouteSpan span;
     };
 
     void setStatus(const QString& status);
@@ -150,10 +160,10 @@ private:
     void buildRoute(const QVector<MapNode>& nodes,
                     const QJsonObject& route_graph);
     void setRoutePath(int index);
-    GeoPoint positionAtDistance(double distance_m, double* heading_deg) const;
+    RoutePosition positionAtDistance(double distance_m) const;
     qint64 simulatedTimestampUtcMs() const;
     void pushEnvironment(bool seed_playback = false);
-    void queueEnvironment(GeoPoint walker, double heading_deg, GeoPoint peer);
+    void queueEnvironment(const RoutePosition& walker, GeoPoint peer);
     void onSimulationTick();
     void onPollTick();
     void activateScore(const QString& path, const QJsonObject& root,
@@ -179,7 +189,7 @@ private:
     double reference_speed_kmh_ = 4.5;
 
     QVector<RouteSample> route_;
-    QVector<QVector<GeoPoint>> route_paths_;
+    QVector<QVector<RouteSample>> route_paths_;
     QVariantList route_choices_;
     int route_choice_index_ = 0;
     double route_length_m_ = 0.0;
@@ -188,7 +198,6 @@ private:
     bool audio_device_supported_ = true;
     double walker_speed_kmh_ = 4.5;
     double walker_distance_m_ = 0.0;
-    double walker_heading_deg_ = 0.0;
     int weather_code_ = CTUNE_WEATHER_CLEAR;
     double simulated_hour_utc_ = 10.0; /* 18:00 CST golden hour */
     qint64 simulated_elapsed_ms_ = 0;

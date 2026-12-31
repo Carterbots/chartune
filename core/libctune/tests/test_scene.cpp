@@ -111,6 +111,69 @@ void checkRouteProgressCrossing() {
     ctune_destroy(engine);
 }
 
+void checkSimulatedRouteSpan() {
+    constexpr const char* score = R"({
+      "meta":{"bpm":120,"time_signature":[1,4]},
+      "route_graph":{"nodes":[{"id":"a","lat":0,"lng":0},
+        {"id":"b","lat":0,"lng":0.002},{"id":"c","lat":0,"lng":0.002}],
+        "edges":[{"from":"a","to":"a"},
+                 {"from":"a","to":"b","distance_m":200},
+                 {"from":"a","to":"c","distance_m":600,
+                  "polyline":[[0,0.002],[0,0]]}]},
+      "music_graph":{"initial_segment":"start","segments":{"start":{},"direct":{},"late":{}},
+        "transitions":[{"from":"start","to":"direct","quantize":"immediate"},
+                       {"from":"start","to":"late","quantize":"immediate"}]},
+      "triggers":[{"id":"direct","type":"route_progress",
+        "conditions":{"edge":{"from":"a","to":"b"},"progress_m":[99,101]},
+        "actions":[{"cmd":"goto_segment","segment":"direct"}]},
+        {"id":"late","type":"route_progress",
+        "conditions":{"edge":{"from":"a","to":"c"},"progress_m":[499,501]},
+        "actions":[{"cmd":"goto_segment","segment":"late"}]}]})";
+    auto* engine = ctune_create(48000, 1);
+    CHECK(engine != nullptr);
+    if (!engine) return;
+    CHECK(ctune_load_scene_json(engine, score, "") == CTUNE_OK);
+    ctune_env_state_t fix{};
+    fix.timestamp_utc_ms = 1710000000000LL;
+    fix.lng_wgs84 = 0.001;
+    auto render = [&]() {
+        float sample = 0.0f;
+        ctune_render(engine, &sample, 1);
+        ctune_playback_state_t playback{};
+        ctune_get_playback_state(engine, &playback);
+        return std::string(playback.segment_id);
+    };
+    auto enqueue = [&](uint32_t edge, uint32_t span) {
+        fix.timestamp_utc_ms += 1000;
+        ctune_update_simulated_environment(engine, &fix, edge, span);
+    };
+    enqueue(0, 0);  // Skipped self-edge must not renumber the two branches.
+    enqueue(1, 5);
+    enqueue(9, 0);
+    CHECK(render() == "start");
+    fix.lat_wgs84 = 0.001;
+    enqueue(2, 2);  // Correct span but far outside the corridor.
+    CHECK(render() == "start");
+    fix.lat_wgs84 = 0;
+    enqueue(2, 0);
+    CHECK(render() == "start");  // First pass, 100 m into the longer edge.
+    enqueue(2, 2);
+    enqueue(2, 0);  // Hints travel with each queued fix, including within a batch.
+    CHECK(render() == "late");
+    CHECK(ctune_reset_playback(engine) == CTUNE_OK);
+    enqueue(1, 0);
+    CHECK(render() == "direct");
+    CHECK(ctune_reset_playback(engine) == CTUNE_OK);
+    enqueue(2, 0);
+    CHECK(render() == "start");
+    fix.lat_wgs84 = 0.001;
+    ctune_update_environment(engine, &fix);  // Leave both corridors.
+    fix.lat_wgs84 = 0;
+    ctune_update_environment(engine, &fix);  // Ordinary matching uses the first tie.
+    CHECK(render() == "direct");
+    ctune_destroy(engine);
+}
+
 void checkRouteAndOutro() {
     constexpr const char* score = R"({
         "meta":{"bpm":120,"time_signature":[1,4]},
@@ -180,6 +243,7 @@ void run_scene_tests() {
     checkEnvironmentConditionParsing();
     checkStationaryZoneTrigger();
     checkRouteProgressCrossing();
+    checkSimulatedRouteSpan();
     checkRouteAndOutro();
     const std::string json = R"({
       "schema_version": "1.0.0",

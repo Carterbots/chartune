@@ -96,6 +96,14 @@ void ctune_update_environment(ctune_engine_t* engine,
     engine->scheduler.updateEnvironment(*state);
 }
 
+void ctune_update_simulated_environment(ctune_engine_t* engine,
+                                        const ctune_env_state_t* state,
+                                        uint32_t edge_index, uint32_t span_index) {
+    if (!engine || !state) return;
+    engine->scheduler.updateEnvironment(*state, ctune::Scheduler::SimulationSpan{
+        edge_index, span_index});
+}
+
 void ctune_update_peer(ctune_engine_t* engine, double lat_wgs84,
                        double lng_wgs84, int64_t timestamp_utc_ms) {
     if (!engine) return;
