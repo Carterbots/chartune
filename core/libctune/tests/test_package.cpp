@@ -384,7 +384,7 @@ void checkTransitionAudio(const std::filesystem::path& dir) {
     event.env = fix;
     ctune_bounce_options_t options{};
     options.output_wav_path = path.c_str();
-    options.duration_ms = 750;
+    options.duration_ms = 2500;
     options.bits_per_sample = 16;
     options.master_gain = 1.0f;
     options.events = &event;
