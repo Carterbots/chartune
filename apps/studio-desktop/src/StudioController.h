@@ -112,6 +112,7 @@ public:
     /* QML hands over the map item; it must implement MapAdapter. */
     Q_INVOKABLE void attachMap(QObject* map_item);
     Q_INVOKABLE bool openScore(const QUrl& file_url);
+    Q_INVOKABLE bool createDemoProject(const QUrl& folder_url);
     Q_INVOKABLE QVariantMap scoreEditorSections(bool new_score) const;
     /* Empty result means the file was saved and is now the active score. */
     Q_INVOKABLE QString saveScoreSections(const QVariantMap& sections,

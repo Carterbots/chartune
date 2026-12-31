@@ -16,6 +16,7 @@
 #include <QUuid>
 #include <QtMath>
 
+#include "DemoProject.h"
 #include "PackageExporter.h"
 #include "ScoreLint.h"
 #include "ScoreRouteGeometry.h"
@@ -135,6 +136,15 @@ void StudioController::setStatus(const QString& status) {
     if (engine_status_ == status) return;
     engine_status_ = status;
     emit statusChanged();
+}
+
+bool StudioController::createDemoProject(const QUrl& folder_url) {
+    QString path, error;
+    if (!demo_project::create(folder_url.toLocalFile(), path, error)) {
+        setStatus(error);
+        return false;
+    }
+    return openScore(QUrl::fromLocalFile(path));
 }
 
 bool StudioController::openScore(const QUrl& file_url) {

@@ -1,0 +1,63 @@
+{
+  "schema_version": "1.0.0",
+  "meta": {
+    "id": "ct_demo_sunpath",
+    "title": "光径 · 单人样例",
+    "mode": "site_specific",
+    "coord_system": "WGS84",
+    "players": { "min": 1, "max": 1 },
+    "bpm": 120,
+    "time_signature": [4, 4],
+    "total_distance_m": 150
+  },
+  "route_graph": {
+    "nodes": [
+      { "id": "gate", "role": "start", "name": "起点", "lat": 30.243, "lng": 120.1412, "radius_m": 20 },
+      { "id": "bend", "name": "转弯处", "lat": 30.243, "lng": 120.14198, "radius_m": 20 },
+      { "id": "terrace", "role": "end", "name": "终点", "lat": 30.24367, "lng": 120.14198, "radius_m": 20 }
+    ],
+    "edges": [
+      { "from": "gate", "to": "bend", "distance_m": 75 },
+      { "from": "bend", "to": "terrace", "distance_m": 75 }
+    ]
+  },
+  "music_graph": {
+    "initial_segment": "footsteps",
+    "segments": {
+      "footsteps": { "bars": 4, "loop_mode": "loop", "stems": ["walk.wav"] },
+      "light": { "bars": 4, "loop_mode": "loop", "stems": ["walk.wav", "texture.wav"] },
+      "arrival": { "bars": 2, "loop_mode": "play_once_then_outro", "stems": ["outro.wav"] }
+    },
+    "transitions": [
+      { "from": "footsteps", "to": "light", "quantize": "next_bar", "crossfade_ms": 200 },
+      { "from": "light", "to": "arrival", "quantize": "next_bar", "crossfade_ms": 350 }
+    ]
+  },
+  "triggers": [
+    {
+      "id": "first_light",
+      "type": "route_progress",
+      "conditions": { "edge": { "from": "gate", "to": "bend" }, "progress_m": [15, 55], "direction": "forward" },
+      "actions": [{ "cmd": "goto_segment", "segment": "light" }]
+    },
+    {
+      "id": "stillness",
+      "type": "zone_enter",
+      "target_node": "bend",
+      "conditions": { "stationary_ms": 3000, "stationary_speed_mps": 0.4 },
+      "actions": [{ "cmd": "set_reverb_wet", "value": 0.45, "ramp_ms": 800 }]
+    },
+    {
+      "id": "leave_bend",
+      "type": "zone_exit",
+      "target_node": "bend",
+      "actions": [{ "cmd": "set_reverb_wet", "value": 0, "ramp_ms": 1200 }]
+    },
+    {
+      "id": "finish",
+      "type": "zone_enter",
+      "target_node": "terrace",
+      "actions": [{ "cmd": "goto_segment", "segment": "arrival" }]
+    }
+  ]
+}

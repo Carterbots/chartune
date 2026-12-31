@@ -22,6 +22,7 @@ chartune 是空间音乐创作与播放工具。Studio 编辑和检查空间乐�
 - [产品愿景、市场与路线图](docs/product.md)
 - [产品架构与体验设计](docs/architecture.md)
 - [空间乐谱与 `.ctune` 兼容格式](docs/ctune-format.md)
+- [在 Studio 创建并导出单人样例《光径》](apps/studio-desktop/README.md#单人样例光径)
 - [功能待办与已知缺口](TODO.md)
 - [手动构建与发布及本地验证命令](docs/build-and-release.md)
 - [Walk iOS 本地 Xcode 接入](apps/walk-ios/README.md)

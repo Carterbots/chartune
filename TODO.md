@@ -4,7 +4,7 @@
 
 ## P0 · 跑通单人行走闭环
 
-- [ ] **提供可播放的样例和本地 `.ctune` 导入。** Android、iOS 均已接通从系统文件选择器导入 Studio 导出的 `.ctune`，复制到应用私有离线目录，并复用 libctune 校验包结构、checksum 与分轨解码；成功后进入现有准备和播放流程。导入条目与在线作品隔离，iOS 仅按单人离线流程播放。仓库仍未附带音频样例，因此样例交付尚未完成；本地导入源码已接通，尚未运行验证。参见 [Studio 导出](apps/studio-desktop/src/StudioController.cpp#L310)、[Android 本地导入](apps/walk-android/src/main/java/com/chartune/walk/SceneClient.kt#L51)、[iOS 本地导入](apps/walk-ios/SceneClient.swift#L170)。
+- [ ] **提供可播放的样例和本地 `.ctune` 导入。** Android、iOS 均已接通从系统文件选择器导入 Studio 导出的 `.ctune`，复制到应用私有离线目录，并复用 libctune 校验包结构、checksum 与分轨解码；成功后进入现有准备和播放流程。导入条目与在线作品隔离，iOS 仅按单人离线流程播放。Studio 已接入[单人样例《光径》](apps/studio-desktop/README.md#单人样例光径)，可创建包含三条原创合成分轨的工程并使用现有导出流程。仓库只提交样例乐谱和合成源码，未生成 WAV 或 `.ctune`；Studio → Walk 的端到端试听和导入尚未运行验证。参见 [Studio 导出](apps/studio-desktop/src/StudioController.cpp#L310)、[Android 本地导入](apps/walk-android/src/main/java/com/chartune/walk/SceneClient.kt#L51)、[iOS 本地导入](apps/walk-ios/SceneClient.swift#L170)。
 - [x] **让 Studio 能新建、编辑和保存乐谱。** 可以从模板新建，在界面内按 JSON 分区编辑路线节点和边、乐段与分轨、基础触发器；保存后重新载入并刷新体检。乐谱编辑器会保留/写入 `music_graph.initial_segment`，避免 JSON 重排后改变开场乐段。源码已接通，尚未运行验证；当前不是可视化编排器。参见 [乐谱编辑器](apps/studio-desktop/qml/Main.qml#L128)。
 - [ ] **让 Studio 的地图和模拟遵循真实路线。** Studio 现在按 `route_graph.edges` 的有向拓扑枚举可行分支，可在模拟栏选择分支。Studio 预览、体检和 libctune 共用 E5 编码、`[lat, lng]` 及 `{lat, lng}` 折线的边几何规则；仍使用内置矢量画布，尚未接入真实底图和路线服务。参见 [地图入口](apps/studio-desktop/src/main.cpp#L15)、[路线构建与插值](apps/studio-desktop/src/StudioController.cpp)。
 - [x] **导出前验证音频可解码。** 导出会把暂存包加载到独立的停止状态引擎，由 `ctune_load_package` 统一执行结构、校验和与分轨解码检查；解码失败可报告未能加载的包内音频路径，失败前不会覆盖已有导出文件。源码已接通，尚未运行验证。参见 [资源体检](apps/studio-desktop/src/ScoreLint.cpp#L713)、[导出校验](apps/studio-desktop/src/PackageExporter.cpp#L457)。

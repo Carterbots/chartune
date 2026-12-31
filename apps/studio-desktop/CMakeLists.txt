@@ -25,10 +25,17 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../core/libctune
 qt_add_executable(chartune-studio
     src/main.cpp
     src/CanvasMapAdapter.cpp
+    src/DemoProject.cpp
+    src/DemoStems.cpp
     src/PackageExporter.cpp
     src/ScoreLint.cpp
     src/ScoreRouteGeometry.h
     src/StudioController.cpp
+)
+
+qt_add_resources(chartune-studio "demo_score"
+    PREFIX "/"
+    FILES demo/score.json
 )
 
 qt_add_qml_module(chartune-studio

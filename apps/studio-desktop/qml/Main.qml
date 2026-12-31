@@ -109,6 +109,36 @@ ApplicationWindow {
         }
     }
 
+    FolderDialog {
+        id: demoFolder
+        title: "选择父文件夹，Studio 将在其中新建样例工程"
+        onAccepted: {
+            demoResult.created = studio.createDemoProject(selectedFolder)
+            demoResult.open()
+        }
+    }
+
+    Dialog {
+        id: demoResult
+        property bool created: false
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(480, parent.width - 24)
+        modal: true
+        title: created ? "已创建《光径》" : "无法创建或打开样例"
+        standardButtons: Dialog.Ok
+        contentItem: Label {
+            wrapMode: Text.WrapAnywhere
+            textFormat: Text.PlainText
+            text: demoResult.created
+                ? studio.scorePath + "\n\n" + (studio.playbackReady
+                    ? "先点“引擎播放”，再点“开始模拟”。沿途会叠加分轨，在转弯处把步速设为 0 并停留 3 秒可以听到混响变化。"
+                    : studio.engineStatus)
+                  + "\n\n样例坐标仅供模拟。实地行走前请把路线改为已确认安全的步行路线，再导出 .ctune。"
+                : studio.engineStatus
+        }
+    }
+
     FileDialog {
         id: scoreDialog
         title: "打开 score.json"
@@ -349,7 +379,7 @@ ApplicationWindow {
                     Layout.minimumWidth: 0
                     Layout.preferredWidth: lintAction.implicitWidth + exportAction.implicitWidth
                                            + openAction.implicitWidth + newAction.implicitWidth
-                                           + editAction.implicitWidth + 4 * spacing
+                                           + editAction.implicitWidth + demoAction.implicitWidth + 5 * spacing
                     spacing: 8
                     Button {
                         id: lintAction
@@ -362,6 +392,11 @@ ApplicationWindow {
                         text: "导出 .ctune"
                         enabled: studio.scoreOpen
                         onClicked: exportDialog.open()
+                    }
+                    Button {
+                        id: demoAction
+                        text: "创建样例…"
+                        onClicked: demoFolder.open()
                     }
                     Button {
                         id: newAction
