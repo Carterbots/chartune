@@ -536,9 +536,10 @@ private fun PrepareScreen(
             )
             Text(scene.artist, color = TextMuted, fontSize = 15.sp)
         }
-        MapPanel(state, scene, Modifier.height(PREPARATION_MAP_HEIGHT), echoPoints = echoPoints)
+        val fix = freshPreparationFix(state.preparationFix)
+        PreparationMap(scene, state, echoPoints, fix, viewModel::readSelectedPackageGeometry)
         PreparationDetails(scene, state)
-        StartDirections(scene, state, viewModel)
+        StartDirections(scene, state, fix, viewModel)
         Text(
             "安全须知：建议开启耳机通透模式；过街时留意交通；夜间无照明路段请结伴。",
             color = TextMuted,
@@ -556,6 +557,69 @@ private fun PrepareScreen(
             enabled = !state.preparing,
         )
     }
+}
+
+@Composable
+private fun PreparationMap(
+    scene: SceneSummary,
+    state: WalkUiState,
+    echoPoints: List<GeoPoint>,
+    fix: LocationFix?,
+    onReadGeometry: () -> Unit,
+) {
+    var preferOffline by remember(scene.id) { mutableStateOf(true) }
+    val route = scene.offlineRoute
+    val hasRoute = route != null && route.lines.isNotEmpty()
+    val mapModifier = Modifier.fillMaxWidth().height(PREPARATION_MAP_HEIGHT)
+    if (scene.downloaded) {
+        Row(horizontalArrangement = Arrangement.spacedBy(WALK_ITEM_SPACING)) {
+            WalkChoiceChip("离线路线图", selected = preferOffline) { preferOffline = true }
+            WalkChoiceChip("在线底图", selected = !preferOffline) { preferOffline = false }
+        }
+    }
+    if (scene.downloaded && preferOffline && !hasRoute) {
+        WalkPanel {
+            Text(
+                if (route == null) "此离线包尚未读取路线图。" else "暂无可显示的固定路线，可能尚未落位、路段无效或超出预览上限。",
+                color = TextMuted, fontSize = 13.sp,
+            )
+            if (route == null) {
+                WalkOutlinedAction("读取包内路线", onReadGeometry, enabled = !state.preparing)
+            }
+        }
+    } else if (route != null && hasRoute && preferOffline) {
+        OfflineRouteMapAdapter.Map(route, scene.navigationStart, fix?.point, mapModifier)
+        Text("上北下南 · 仅示意乐谱路线，不含街道底图或导航。", color = TextMuted, fontSize = 13.sp)
+        Text(
+            if (fix == null) "暂无新定位，仅显示路线。" else "青色圆点表示图内的当前位置。",
+            color = if (fix == null) TextMuted else AuroraCyan, fontSize = 13.sp,
+        )
+        if (route.lines.any { it.isChord }) {
+            Text("虚线表示节点直连，不代表实际道路。", color = TextMuted, fontSize = 13.sp)
+        }
+    } else {
+        // Catalogues and older indexes may contain only unordered preview nodes.
+        // Keep them as markers rather than suggesting nonexistent links.
+        MapPanel(
+            state, scene, mapModifier, echoPoints = echoPoints,
+            routeEdges = remember(route) { route?.lines?.map { it.points }.orEmpty() },
+            userLocation = fix?.point,
+        )
+    }
+}
+
+@Composable
+private fun freshPreparationFix(fix: LocationFix?): LocationFix? {
+    val expiresAt = fix?.elapsedRealtimeMs?.let { it + LocationTracker.MAX_FIX_AGE_MS + 1 }
+    var expired by remember(expiresAt) {
+        mutableStateOf(expiresAt == null || expiresAt <= SystemClock.elapsedRealtime())
+    }
+    LaunchedEffect(expiresAt) {
+        if (expiresAt == null) return@LaunchedEffect
+        delay((expiresAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+        expired = true
+    }
+    return fix.takeUnless { expired }
 }
 
 @Composable
@@ -586,7 +650,7 @@ private fun PreparationDetails(scene: SceneSummary, state: WalkUiState) {
 }
 
 @Composable
-private fun StartDirections(scene: SceneSummary, state: WalkUiState, viewModel: WalkViewModel) {
+private fun StartDirections(scene: SceneSummary, state: WalkUiState, fix: LocationFix?, viewModel: WalkViewModel) {
     val destination = scene.navigationStart
     val context = LocalContext.current
     var confirming by remember(scene.id, destination, state.region, state.preparing) { mutableStateOf(false) }
@@ -599,21 +663,11 @@ private fun StartDirections(scene: SceneSummary, state: WalkUiState, viewModel: 
                 else -> "这份离线包尚未确认起点。"
             }
             Text(message, color = TextMuted)
-            if (scene.downloaded && !scene.checkedNavigationStart) {
-                WalkOutlinedAction("读取包内起点", viewModel::readSelectedPackageStart, enabled = !state.preparing)
+            if (scene.downloaded && scene.offlineRoute != null && !scene.checkedNavigationStart) {
+                WalkOutlinedAction("读取包内起点", viewModel::readSelectedPackageGeometry, enabled = !state.preparing)
             }
         } else {
-            val fix = state.preparationFix
-            val expiresAt = fix?.elapsedRealtimeMs?.let { it + LocationTracker.MAX_FIX_AGE_MS + 1 }
-            var fixExpired by remember(expiresAt) {
-                mutableStateOf(expiresAt == null || expiresAt <= SystemClock.elapsedRealtime())
-            }
-            LaunchedEffect(expiresAt) {
-                if (expiresAt == null) return@LaunchedEffect
-                delay((expiresAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
-                fixExpired = true
-            }
-            if (fix == null || fixExpired) {
+            if (fix == null) {
                 Text("等待新定位。仍可在地图中查看步行路线。", color = TextMuted)
             } else {
                 val distance = GeoMath.haversineMeters(fix.point, destination)
@@ -723,6 +777,8 @@ private fun MapPanel(
     modifier: Modifier = Modifier,
     echoPoints: List<GeoPoint> = emptyList(),
     routePoints: List<GeoPoint>? = null,
+    routeEdges: List<List<GeoPoint>>? = null,
+    userLocation: GeoPoint? = state.location,
 ) {
     val context = LocalContext.current
     val needsConsent = state.region == Region.CN && !state.mapPrivacyConsented
@@ -752,15 +808,17 @@ private fun MapPanel(
         val points = routePoints ?: scene?.let { preview ->
             preview.routePoints.ifEmpty { listOf(preview.startPoint) }
         }.orEmpty()
-        val routeStart = if (routePoints != null) routePoints.firstOrNull() else scene?.startPoint
-        LaunchedEffect(adapter, points) {
-            adapter.showRoute(points, points)
+        val routeStart = if (routePoints != null) routePoints.firstOrNull()
+            else scene?.navigationStart ?: scene?.startPoint
+        LaunchedEffect(adapter, points, routeEdges) {
+            if (routeEdges != null) adapter.showRouteEdges(routeEdges, points)
+            else adapter.showRoute(points, points)
         }
         LaunchedEffect(adapter, echoPoints) {
             adapter.showEchoes(echoPoints)
         }
-        LaunchedEffect(adapter, state.location) {
-            state.location?.let(adapter::showUserLocation)
+        LaunchedEffect(adapter, userLocation) {
+            adapter.showUserLocation(userLocation)
         }
         val cameraCenter = routeStart ?: state.location.takeIf { routePoints == null }
         LaunchedEffect(adapter, cameraCenter, routeStart) {

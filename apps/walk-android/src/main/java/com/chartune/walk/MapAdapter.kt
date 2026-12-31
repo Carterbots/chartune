@@ -49,8 +49,10 @@ interface MapAdapter {
     fun onDestroy()
     fun onSaveInstanceState(outState: Bundle)
     fun moveCamera(centerWgs84: GeoPoint, zoom: Double)
-    fun showRoute(routePointsWgs84: List<GeoPoint>, nodePointsWgs84: List<GeoPoint>)
-    fun showUserLocation(pointWgs84: GeoPoint)
+    fun showRoute(routePointsWgs84: List<GeoPoint>, nodePointsWgs84: List<GeoPoint>) =
+        showRouteEdges(listOf(routePointsWgs84), nodePointsWgs84)
+    fun showRouteEdges(linesWgs84: List<List<GeoPoint>>, nodePointsWgs84: List<GeoPoint>)
+    fun showUserLocation(pointWgs84: GeoPoint?)
 
     /** Echo markers (violet #B39DDB), WGS-84 in, converted inside
      * the adapter like every other point. Default: no markers. */
@@ -172,7 +174,7 @@ class AMapAdapter(
 ) : MapAdapter {
     private var mapView: AMapView? = null
     private var aMap: AMap? = null
-    private var routePolyline: Polyline? = null
+    private val routePolylines = mutableListOf<Polyline>()
     private val nodeMarkers = mutableListOf<Marker>()
     private val echoMarkers = mutableListOf<Marker>()
     private var userMarker: Marker? = null
@@ -217,7 +219,7 @@ class AMapAdapter(
         mapView?.onDestroy()
         mapView = null
         aMap = null
-        routePolyline = null
+        routePolylines.clear()
         nodeMarkers.clear()
         echoMarkers.clear()
         userMarker = null
@@ -236,22 +238,19 @@ class AMapAdapter(
         )
     }
 
-    override fun showRoute(
-        routePointsWgs84: List<GeoPoint>,
-        nodePointsWgs84: List<GeoPoint>,
-    ) {
+    override fun showRouteEdges(linesWgs84: List<List<GeoPoint>>, nodePointsWgs84: List<GeoPoint>) {
         val map = aMap ?: return
-        routePolyline?.remove()
-        routePolyline = if (routePointsWgs84.size >= 2) {
+        routePolylines.forEach { it.remove() }
+        routePolylines.clear()
+        for (line in linesWgs84) {
+            if (line.size < 2) continue
             map.addPolyline(
                 PolylineOptions()
-                    .addAll(routePointsWgs84.map { Gcj02.wgs84ToGcj02(it) })
+                    .addAll(line.map(Gcj02::wgs84ToGcj02))
                     .width(10f)
                     .color(ROUTE_COLOR)
                     .geodesic(true)
-            )
-        } else {
-            null
+            )?.let { routePolylines += it }
         }
         nodeMarkers.forEach { it.remove() }
         nodeMarkers.clear()
@@ -264,7 +263,12 @@ class AMapAdapter(
         }
     }
 
-    override fun showUserLocation(pointWgs84: GeoPoint) {
+    override fun showUserLocation(pointWgs84: GeoPoint?) {
+        if (pointWgs84 == null) {
+            userMarker?.remove()
+            userMarker = null
+            return
+        }
         val map = aMap ?: return
         val position = Gcj02.wgs84ToGcj02(pointWgs84)
         val marker = userMarker
@@ -312,7 +316,7 @@ class MapLibreMapAdapter(
     private var map: MapLibreMap? = null
     private var style: Style? = null
     private var pendingCamera: CameraPosition? = null
-    private var pendingRoute: Pair<List<GeoPoint>, List<GeoPoint>>? = null
+    private var pendingRoute: Pair<List<List<GeoPoint>>, List<GeoPoint>>? = null
     private var pendingUser: GeoPoint? = null
     private var pendingEchoes: List<GeoPoint> = emptyList()
     private var clickListener: ((GeoPoint) -> Unit)? = null
@@ -339,7 +343,7 @@ class MapLibreMapAdapter(
             mapLibreMap.setStyle(Style.Builder().fromUri(styleUrl)) { loadedStyle ->
                 if (mapView !== view) return@setStyle
                 style = loadedStyle
-                loadedStyle.addSource(GeoJsonSource(ROUTE_SOURCE_ID, EMPTY_LINE_GEOJSON))
+                loadedStyle.addSource(GeoJsonSource(ROUTE_SOURCE_ID, EMPTY_POINTS_GEOJSON))
                 loadedStyle.addSource(GeoJsonSource(NODE_SOURCE_ID, EMPTY_POINTS_GEOJSON))
                 loadedStyle.addSource(GeoJsonSource(USER_SOURCE_ID, EMPTY_POINTS_GEOJSON))
                 loadedStyle.addSource(GeoJsonSource(ECHO_SOURCE_ID, EMPTY_POINTS_GEOJSON))
@@ -427,15 +431,12 @@ class MapLibreMapAdapter(
         }
     }
 
-    override fun showRoute(
-        routePointsWgs84: List<GeoPoint>,
-        nodePointsWgs84: List<GeoPoint>,
-    ) {
-        pendingRoute = routePointsWgs84 to nodePointsWgs84
-        if (style != null) applyRoute(routePointsWgs84, nodePointsWgs84)
+    override fun showRouteEdges(linesWgs84: List<List<GeoPoint>>, nodePointsWgs84: List<GeoPoint>) {
+        pendingRoute = linesWgs84 to nodePointsWgs84
+        if (style != null) applyRoute(linesWgs84, nodePointsWgs84)
     }
 
-    override fun showUserLocation(pointWgs84: GeoPoint) {
+    override fun showUserLocation(pointWgs84: GeoPoint?) {
         pendingUser = pointWgs84
         if (style != null) applyUser(pointWgs84)
     }
@@ -455,7 +456,7 @@ class MapLibreMapAdapter(
             ?.setGeoJson(pointsGeoJson(points))
     }
 
-    private fun applyRoute(route: List<GeoPoint>, nodes: List<GeoPoint>) {
+    private fun applyRoute(route: List<List<GeoPoint>>, nodes: List<GeoPoint>) {
         val loadedStyle = style ?: return
         (loadedStyle.getSource(ROUTE_SOURCE_ID) as? GeoJsonSource)
             ?.setGeoJson(lineGeoJson(route))
@@ -463,18 +464,20 @@ class MapLibreMapAdapter(
             ?.setGeoJson(pointsGeoJson(nodes))
     }
 
-    private fun applyUser(point: GeoPoint) {
+    private fun applyUser(point: GeoPoint?) {
         val loadedStyle = style ?: return
         (loadedStyle.getSource(USER_SOURCE_ID) as? GeoJsonSource)
-            ?.setGeoJson(pointsGeoJson(listOf(point)))
+            ?.setGeoJson(pointsGeoJson(listOfNotNull(point)))
     }
 
     // GeoJSON coordinate order is [lng, lat] per RFC 7946; this is the
     // one place that order appears, built from explicitly named fields.
-    private fun lineGeoJson(points: List<GeoPoint>): String {
-        if (points.size < 2) return EMPTY_LINE_GEOJSON
-        val coords = points.joinToString(",") { "[${it.lngWgs84},${it.latWgs84}]" }
-        return """{"type":"Feature","geometry":{"type":"LineString","coordinates":[$coords]},"properties":{}}"""
+    private fun lineGeoJson(lines: List<List<GeoPoint>>): String {
+        val features = lines.filter { it.size >= 2 }.joinToString(",") { line ->
+            val coords = line.joinToString(",") { "[${it.lngWgs84},${it.latWgs84}]" }
+            """{"type":"Feature","geometry":{"type":"LineString","coordinates":[$coords]},"properties":{}}"""
+        }
+        return """{"type":"FeatureCollection","features":[$features]}"""
     }
 
     private fun pointsGeoJson(points: List<GeoPoint>): String {
@@ -493,8 +496,6 @@ class MapLibreMapAdapter(
         const val USER_LAYER_ID = "chartune-user-layer"
         const val ECHO_SOURCE_ID = "chartune-echo-source"
         const val ECHO_LAYER_ID = "chartune-echo-layer"
-        const val EMPTY_LINE_GEOJSON =
-            """{"type":"Feature","geometry":{"type":"LineString","coordinates":[]},"properties":{}}"""
         const val EMPTY_POINTS_GEOJSON =
             """{"type":"FeatureCollection","features":[]}"""
     }

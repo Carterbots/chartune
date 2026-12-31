@@ -96,6 +96,7 @@ class SceneClient(
             val arrivalRoute = ArrivalRoute.fromScore(score)
             val route = arrivalRoute?.orderedPoints ?: declaredRoute
             val navigationStart = navigationStart(score, manifest, arrivalRoute)
+            val offlineRoute = OfflineRoute.fromScore(score, manifest)
             val local = SceneSummary(
                 id = id, title = title,
                 artist = manifest.optString("author").ifBlank { "本地作品" },
@@ -107,12 +108,13 @@ class SceneClient(
                 accessible = meta.optBoolean("accessible"), startPoint = route.first(), routePoints = route,
                 packageObjectKey = "local:$id", updatedAtMs = manifest.optLong("created_at_ms", 0L), downloaded = true,
                 navigationStart = navigationStart, checkedNavigationStart = true,
+                offlineRoute = offlineRoute,
             )
             currentCoroutineContext().ensureActive()
             val destination = File(directory.canonicalFile, "$id.local")
             val staged = File(work, "publish")
             Files.createDirectory(staged.toPath())
-            File(staged, "$id.json").writeText(catalogueEntry(local, manifest, score, arrivalRoute).toString())
+            File(staged, "$id.json").writeText(catalogueEntry(local, manifest, score, arrivalRoute, offlineRoute).toString())
             Files.move(packageFile.toPath(), File(staged, "package.ctune").toPath())
             catalogueAccess.withLock {
                 Files.createDirectories(directory.toPath())
@@ -126,7 +128,9 @@ class SceneClient(
     /** The caller owns a stopped, private engine until preparation completes.
      * libctune holds the decoded samples in memory, so only the archive needs
      * to survive the walk. Never publish partial or undecodable downloads. */
-    internal suspend fun prepare(scene: SceneSummary, engine: NativeEngine): PreparedScene =
+    internal suspend fun prepare(
+        scene: SceneSummary, engine: NativeEngine, cachedOnly: Boolean = false,
+    ): PreparedScene =
         withContext(Dispatchers.IO) {
             val id = UUID.fromString(scene.id).toString()
             val localIndex = File(directory.canonicalFile, "$id.local/$id.json")
@@ -136,7 +140,7 @@ class SceneClient(
                 preparations.getOrPut(index) { ScenePreparation() }.also { it.users++ }
             }
             try {
-                preparation.lock.withLock { prepareLocked(scene, engine, index) }
+                preparation.lock.withLock { prepareLocked(scene, engine, index, cachedOnly) }
             } finally {
                 synchronized<Unit>(preparations) {
                     if (--preparation.users == 0) preparations.remove(index)
@@ -148,6 +152,7 @@ class SceneClient(
         requested: SceneSummary,
         engine: NativeEngine,
         index: File,
+        cachedOnly: Boolean,
     ): PreparedScene {
         currentCoroutineContext().ensureActive()
         Files.createDirectories(directory.toPath())
@@ -158,7 +163,7 @@ class SceneClient(
         }
         // A queued request may predate a revision that another request just saved.
         val scene = oldScene?.takeIf {
-            it.updatedAtMs > requested.updatedAtMs ||
+            cachedOnly || it.updatedAtMs > requested.updatedAtMs ||
                 (requested.downloaded && it.updatedAtMs == requested.updatedAtMs)
         } ?: requested
         val cached = archive(scene)
@@ -174,10 +179,12 @@ class SceneClient(
                 val result = engine.loadPackage(cached.absolutePath, offline.absolutePath)
                 currentCoroutineContext().ensureActive()
                 if (result == NativeEngine.CTUNE_OK) {
-                    // Cache indexes may only have preview nodes. Use the score just
-                    // extracted by libctune, without migrating or rewriting the index.
+                    // Only the score just extracted by libctune can supply route geometry.
                     val score = decodePackageJSON(offline, "score.json")
                     val manifest = decodePackageJSON(offline, "manifest.json")
+                    if (cachedOnly && (score == null || manifest == null)) {
+                        throw IOException("无法读取包内路线，请检查离线包")
+                    }
                     val arrivalRoute = score?.let { ArrivalRoute.fromScore(it) }
                     val ordered = arrivalRoute?.orderedPoints
                     val ready = oldScene.copy(
@@ -186,7 +193,32 @@ class SceneClient(
                         routePoints = ordered ?: oldScene.routePoints,
                         navigationStart = score?.let { navigationStart(it, manifest, arrivalRoute) },
                         checkedNavigationStart = score != null,
+                        offlineRoute = if (score != null && manifest != null) {
+                            OfflineRoute.fromScore(score, manifest)
+                        } else oldScene.offlineRoute,
                     )
+                    if (score != null && manifest != null && ready.offlineRoute != null &&
+                        (oldScene.offlineRoute == null || !oldScene.checkedNavigationStart)
+                    ) {
+                        // Backfill the index for the same archive; cache I/O failure must not block playback.
+                        try {
+                            val upgraded = JSONObject(index.readText())
+                                .put("offline_route_v1", ready.offlineRoute.toIndex())
+                                .put("navigation_start_checked", true)
+                                .put("navigation_start", ready.navigationStart?.let {
+                                    JSONObject().put("lat", it.latWgs84).put("lng", it.lngWgs84)
+                                })
+                            val stagedIndex = File(work, "upgraded.json").apply { writeText(upgraded.toString()) }
+                            catalogueAccess.withLock {
+                                currentCoroutineContext().ensureActive()
+                                Files.move(stagedIndex.toPath(), index.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+                            }
+                        } catch (_: IOException) {
+                            // The verified package and existing index remain usable.
+                        } catch (_: JSONException) {
+                            // Optional metadata must not prevent playback.
+                        }
+                    }
                     return PreparedScene(ready, arrivalRoute)
                 }
                 if (result == NativeEngine.CTUNE_ERR_IO) {
@@ -198,6 +230,7 @@ class SceneClient(
             if (requested.isLocalImport) {
                 throw IOException("本地离线包已损坏，请重新导入")
             }
+            if (cachedOnly) throw IOException("本机没有可读取的离线包，请重新下载")
             val incoming = File(work, "download.ctune")
             val extracted = File(work, "extracted")
             downloadAndLoad(scene, engine, incoming, extracted)
@@ -353,6 +386,7 @@ class SceneClient(
         manifest: JSONObject,
         score: JSONObject,
         arrivalRoute: ArrivalRoute?,
+        offlineRoute: OfflineRoute = OfflineRoute.fromScore(score, manifest),
     ): JSONObject {
         // Store every ordered node, not the thinned verification checkpoints.
         // These are score coordinates, never the listener's GPS samples.
@@ -370,6 +404,7 @@ class SceneClient(
             else players?.optInt("max", scene.playersMax) ?: scene.playersMax
         val navigationStart = navigationStart(score, manifest, arrivalRoute)
         return JSONObject()
+            .put("offline_route_v1", offlineRoute.toIndex())
             .put("navigation_start_checked", true)
             .put("navigation_start", navigationStart?.let {
                 JSONObject().put("lat", it.latWgs84).put("lng", it.lngWgs84)
@@ -423,6 +458,7 @@ class SceneClient(
             updatedAtMs = item.getLong("updated_at_ms"),
             navigationStart = if (fromIndex) item.optJSONObject("navigation_start")?.let(::point) else null,
             checkedNavigationStart = fromIndex && item.optBoolean("navigation_start_checked"),
+            offlineRoute = if (fromIndex) OfflineRoute.fromIndex(item.optJSONArray("offline_route_v1")) else null,
         )
     }
 

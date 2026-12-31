@@ -370,14 +370,14 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     fun reportMapUnavailable() = setError("无法打开外部地图，请检查是否安装了地图应用或浏览器")
 
     fun downloadScene() = prepareScene(start = false)
-    fun readSelectedPackageStart() = prepareScene(start = false, useLatestRevision = false)
+    fun readSelectedPackageGeometry() = prepareScene(start = false, cachedOnly = true)
     fun startWalk(isForeground: () -> Boolean) =
         prepareScene(start = true, isForeground = isForeground)
 
     private fun prepareScene(
         start: Boolean,
         isForeground: () -> Boolean = { false },
-        useLatestRevision: Boolean = true,
+        cachedOnly: Boolean = false,
     ) {
         val state = _uiState.value
         if (state.screen != WalkScreen.PREPARE || state.preparing) return
@@ -387,7 +387,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         // A new revision is opt-in. Walking always works with the saved one.
-        val scene = if (!start && useLatestRevision && state.updateAvailable) {
+        val scene = if (!start && !cachedOnly && state.updateAvailable) {
             nearby.firstOrNull { it.id == selected.id } ?: return
         } else selected
         _uiState.update { it.copy(preparing = true, errorMessage = null) }
@@ -398,7 +398,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                 val sampleRate = deviceSampleRate()
                 val player = NativeEngine(sampleRate, WALK_CHANNELS)
                 candidate = player
-                val prepared = sceneClient.prepare(scene, player)
+                val prepared = sceneClient.prepare(scene, player, cachedOnly)
                 val ready = prepared.summary
                 downloaded[ready.id] = ready
                 publishCatalogue()

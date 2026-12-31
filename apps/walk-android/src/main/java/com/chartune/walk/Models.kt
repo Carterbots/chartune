@@ -157,6 +157,7 @@ data class SceneSummary(
     val downloaded: Boolean = false,
     val navigationStart: GeoPoint? = null,
     val checkedNavigationStart: Boolean = false,
+    val offlineRoute: OfflineRoute? = null,
 ) {
     val isLocalImport: Boolean get() = packageObjectKey.startsWith("local:")
 }
