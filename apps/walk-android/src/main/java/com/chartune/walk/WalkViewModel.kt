@@ -2,7 +2,9 @@ package com.chartune.walk
 
 import android.app.Application
 import android.content.Context
+import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.os.Build
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -83,6 +85,7 @@ data class WalkUiState(
 class WalkViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext: Context = application.applicationContext
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val locationTracker = LocationTracker(appContext)
     private val weatherClient = WeatherClient()
     private val walkHistory = WalkHistory(File(appContext.noBackupFilesDir, "walk-history.json"))
@@ -147,6 +150,43 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     private var replayEventCount = 0
     private var loggedPeer: PeerState? = null
     private var walkMasterGain = 1.0f
+    private var resumeAfterTransientFocusLoss = false
+    private var hasAudioFocus = false
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                if (_uiState.value.screen == WalkScreen.WALKING && !_uiState.value.walkPaused) {
+                    pauseWalk(allowFocusResume = true)
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                resumeAfterTransientFocusLoss = false
+                if (_uiState.value.screen == WalkScreen.WALKING && !_uiState.value.walkPaused) {
+                    pauseWalk()
+                }
+                abandonAudioFocus()
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (resumeAfterTransientFocusLoss && _uiState.value.walkPaused) {
+                    resumeAfterTransientFocusLoss = false
+                    resumeWalk()
+                }
+            }
+        }
+    }
+    private val audioFocusRequest: AudioFocusRequest? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                android.media.AudioAttributes.Builder()
+                    .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                    .build()
+            )
+            .setOnAudioFocusChangeListener(audioFocusListener)
+            .setWillPauseWhenDucked(true)
+            .build()
+    } else null
 
     init {
         viewModelScope.launch {
@@ -377,7 +417,9 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
                         setError("离线包已就绪。回到应用后再次点击出发")
                         return@launch
                     }
+                    check(requestAudioFocus()) { "无法取得音频焦点，请稍后重试" }
                     val result = player.start()
+                    if (result != NativeEngine.CTUNE_OK) abandonAudioFocus()
                     check(result == NativeEngine.CTUNE_OK) { "音频引擎启动失败（$result）" }
                     val startedElapsedMs = SystemClock.elapsedRealtime()
                     val startedUtcMs = System.currentTimeMillis()
@@ -426,9 +468,14 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun pauseWalk() {
+    fun pauseWalk() = pauseWalk(allowFocusResume = false)
+
+    private fun pauseWalk(allowFocusResume: Boolean) {
+        if (!allowFocusResume) resumeAfterTransientFocusLoss = false
         val state = _uiState.value
         if (state.screen != WalkScreen.WALKING || state.walkPaused || walkStartedElapsedRealtimeMs == null) return
+        resumeAfterTransientFocusLoss = allowFocusResume
+        if (!allowFocusResume) abandonAudioFocus()
         val player = engine ?: return
         player.pause()
         recordBounceEvent(walkOffsetMs(), WalkBounceEvent.Pause)
@@ -445,6 +492,7 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resumeWalk() {
+        resumeAfterTransientFocusLoss = false
         val state = _uiState.value
         if (state.screen != WalkScreen.WALKING || !state.walkPaused) return
         val started = walkStartedElapsedRealtimeMs ?: return
@@ -455,7 +503,13 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
             setError("请在系统设置中允许定位后再继续行走")
             return
         }
+        if (!requestAudioFocus()) {
+            locationTracker.stop()
+            setError("无法取得音频焦点，请稍后重试")
+            return
+        }
         if (player.start() != NativeEngine.CTUNE_OK) {
+            abandonAudioFocus()
             locationTracker.stop()
             setError("音频恢复失败，请稍后重试或结束行走")
             return
@@ -681,6 +735,8 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun stopPlayback(closeEngine: Boolean = true) {
+        resumeAfterTransientFocusLoss = false
+        abandonAudioFocus()
         walkArrival = null
         leaveRoom()
         playbackPollJob?.cancel()
@@ -704,6 +760,32 @@ class WalkViewModel(application: Application) : AndroidViewModel(application) {
         echoController.reset()
         ugcViewModel.close()
         super.onCleared()
+    }
+
+    private fun requestAudioFocus(): Boolean {
+        val result = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioManager.requestAudioFocus(audioFocusRequest!!)
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(
+                audioFocusListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN,
+            )
+        }
+        hasAudioFocus = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        return hasAudioFocus
+    }
+
+    private fun abandonAudioFocus() {
+        if (!hasAudioFocus) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioManager.abandonAudioFocusRequest(audioFocusRequest!!)
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(audioFocusListener)
+        }
+        hasAudioFocus = false
     }
 
     private fun startLocation(): Boolean {
