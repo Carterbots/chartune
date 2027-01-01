@@ -611,6 +611,7 @@ final class WalkViewModel: ObservableObject {
         guard phase == .walking, locationManager.purpose == .walking,
               locationManager.isAuthorized, isCurrentFix(sample),
               let instant = sample.fixInstant else { return }
+        let needsInitialWeather = userCoordinateFixInstant == nil
         userCoordinate = sample.coordinate
         userCoordinateFixInstant = instant
         lastWalkingSample = sample
@@ -625,6 +626,9 @@ final class WalkViewModel: ObservableObject {
         if selectedScene?.isLocalImport != true {
             sendSyncState(sample: sample)
             echoController.updateProximity(coordinate: sample.coordinate)
+            if needsInitialWeather {
+                Task { [weak self] in await self?.refreshWeather() }
+            }
         }
         // Only live walking fixes count. Initial and weather snapshots feed audio only.
         if !hasArrived, arrival?.onFix(sample, now: walkClock.now) == true {
@@ -797,9 +801,10 @@ final class WalkViewModel: ObservableObject {
             let snapshot = try await weatherClient.fetch(
                 coordinate: coordinate, region: .current)
             try Task.checkCancellation()
-            guard phase == .walking, resumedAt == requestResume else { return }
+            guard phase == .walking, locationManager.purpose == .walking,
+                  locationManager.isAuthorized, resumedAt == requestResume else { return }
             weather = snapshot
-            if let sample = locationManager.lastSample, isCurrentFix(sample) {
+            if let sample = lastWalkingSample, isCurrentFix(sample) {
                 pushEnvironment(sample: sample)
             }
         } catch {
