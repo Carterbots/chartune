@@ -501,6 +501,11 @@ final class WalkViewModel: ObservableObject {
 
     func resumeWalk() {
         guard phase == .paused, let engine else { return }
+        guard locationManager.isAuthorized else {
+            locationManager.requestAuthorization()
+            errorMessage = "请重新授权定位后再继续行走"
+            return
+        }
         do {
             guard try engine.start() else { return }
             appendControlEvent(CTUNE_BOUNCE_EVENT_RESUME)
@@ -584,6 +589,13 @@ final class WalkViewModel: ObservableObject {
                 self?.errorMessage = "定位权限被拒绝，无法开始行走"
             }
         }
+        locationManager.onAuthorizationChanged = { [weak self] authorized in
+            Task { @MainActor in
+                guard let self, !authorized, self.phase == .walking else { return }
+                self.pauseWalk()
+                self.errorMessage = "定位权限已关闭，行走已暂停；重新授权并继续后等待新定位"
+            }
+        }
         locationManager.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
@@ -597,7 +609,8 @@ final class WalkViewModel: ObservableObject {
             refreshCatalogueIfNeeded(at: sample.coordinate)
         }
         guard phase == .walking, locationManager.purpose == .walking,
-              isCurrentFix(sample), let instant = sample.fixInstant else { return }
+              locationManager.isAuthorized, isCurrentFix(sample),
+              let instant = sample.fixInstant else { return }
         userCoordinate = sample.coordinate
         userCoordinateFixInstant = instant
         lastWalkingSample = sample

@@ -40,6 +40,7 @@ final class LocationManager: NSObject, ObservableObject {
     /// Called on the main queue for every throttled sample.
     var onSample: ((LocationSample) -> Void)?
     var onError: ((Error) -> Void)?
+    var onAuthorizationChanged: ((Bool) -> Void)?
 
     private let manager = CLLocationManager()
     private(set) var purpose: Purpose?
@@ -144,6 +145,7 @@ final class LocationManager: NSObject, ObservableObject {
 extension LocationManager: CLLocationManagerDelegate {
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
         authorizationStatus = manager.authorizationStatus
+        onAuthorizationChanged?(isAuthorized)
         if isAuthorized {
             startAuthorizedUpdates()
         } else {
