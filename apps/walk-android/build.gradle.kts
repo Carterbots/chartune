@@ -30,8 +30,8 @@ android {
         applicationId = "com.chartune.walk"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         // Backend endpoints (own Go server only; no third-party weather
         // keys on the client). Override via gradle properties.

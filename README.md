@@ -26,6 +26,11 @@ chartune 是空间音乐创作与播放工具。Studio 编辑和检查空间乐�
 - [功能待办与已知缺口](TODO.md)
 - [手动构建与发布及本地验证命令](docs/build-and-release.md)
 - [Walk iOS 本地 Xcode 接入](apps/walk-ios/README.md)
+- [更新日志](CHANGELOG.md)
+
+## 版本与发布
+
+当前版本为 **v0.2.0**（2027-01-01，预发行），是 chartune 的第一个公开预发行版：Studio 创作与导出、Walk 双端离线行走播放、Echo 与轻量 UGC、Server 与 Sync 已在源码层面接通。变化与已知限制见[更新日志](CHANGELOG.md)；预发行版产物（Linux Studio、libctune、Server 与 Android 调试 APK）由手动工作流在全部构建成功后附在 [GitHub Releases](https://github.com/Carterbots/chartune/releases) 的对应标签下，附 `SHA256SUMS` 校验清单。Walk iOS 需按其 README 在本地生成 Xcode 工程与引擎 XCFramework，不在预发行版产物内。
 
 ### GitHub Pages
 
