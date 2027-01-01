@@ -450,7 +450,8 @@ private fun WalkTriggerEvent.description(): String {
         if ((flags and 32) != 0) add("日照")
     }
     val qualifier = if (conditions.isEmpty()) "" else conditions.joinToString("、", "（条件：", "）")
-    return "第 ${barIndex.toULong() + 1uL} 小节 · $reason$qualifier：${actions.joinToString("、")}"
+    val displayBar = if (barIndex == Long.MAX_VALUE) "超出显示范围" else (barIndex + 1).toString()
+    return "第 $displayBar 小节 · $reason$qualifier：${actions.joinToString("、")}"
 }
 
 private val WalkHistoryEntry.displayTitle: String get() = sceneTitle.ifBlank { sceneId.ifBlank { "未知作品" } }

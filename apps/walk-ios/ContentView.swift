@@ -1198,7 +1198,8 @@ private struct TriggerHistoryView: View {
         if event.flags & 16 != 0 { conditions.append("天气") }
         if event.flags & 32 != 0 { conditions.append("日照") }
         let qualifier = conditions.isEmpty ? "" : "（条件：\(conditions.joined(separator: "、"))）"
-        let bar = UInt64(event.barIndex) + 1
+        let bar = event.barIndex == Int64.max
+            ? "超出显示范围" : String(event.barIndex + 1)
         return "第 \(bar) 小节 · \(kind)\(qualifier)：\(actions.joined(separator: "、"))"
     }
 }
