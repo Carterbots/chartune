@@ -6,7 +6,7 @@ C++20 共享空间音频引擎，通过 [`include/ctune_api.h`](include/ctune_ap
 
 | 路径 | 职责 |
 | --- | --- |
-| `include/ctune_api.h` | 唯一公开 API：实例生命周期、场景/包检查与加载、环境/同伴更新、播放状态、WAV 渲染。 |
+| `include/ctune_api.h` | 唯一公开 API：实例生命周期、场景/包检查与加载、环境/同伴更新、播放状态、偏航提示、离散触发历史快照和 WAV 渲染。 |
 | `src/ctune_api.cpp` | C API 到内部 C++ 实现的桥接。 |
 | `src/scheduler/` | JSON 解析、场景与包校验、空间/节拍调度和线程间消息缓冲。 |
 | `src/audio/` | 音频设备抽象、miniaudio 解码/输出、Android Oboe 后端、离线 bounce。 |

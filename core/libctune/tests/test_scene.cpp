@@ -185,8 +185,10 @@ void checkTriggerHistory() {
     CHECK(entries[1].flags == CTUNE_TRIGGER_REVERB); // Duplicate pending switch rejected.
     CHECK(entries[2].kind == CTUNE_TRIGGER_RENDEZVOUS);
     CHECK(entries[3].kind == CTUNE_TRIGGER_ZONE_EXIT && entries[3].bar_index == 1);
-    // Each subsequent visit adds two enters and one exit, but no peer.
-    constexpr int visits = 21;
+    // Each exit rearms the per-trigger visit state, so the next entry may
+    // fire both discrete enter triggers again. Rendezvous remains one-shot;
+    // continuous RTPC never adds a discrete entry.
+    constexpr int visits = 70;
     for (int i = 0; i < visits; ++i) {
         visit(0);
         visit(0.001);

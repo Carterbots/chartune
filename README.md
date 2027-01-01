@@ -14,7 +14,7 @@ chartune 是空间音乐创作与播放工具。Studio 编辑和检查空间乐�
 | libctune | C++20 空间音频核心，公开接口为 [`ctune_api.h`](core/libctune/include/ctune_api.h)。 | [libctune README](core/libctune/README.md) |
 | Server | Go HTTP API 与独立 WebSocket Sync 服务；入口位于 `cmd/api/` 和 `cmd/sync/`。 | [Server README](server/README.md) |
 
-真实目录树和模块边界见 [SPEC.md 第 3 节](SPEC.md#3-仓库目录结构按实际实现维护)。实现现状与规范目标不同时，应以源码和实际构建配置为准，不把规范目标误写成已实现功能。
+真实目录树和模块边界见 [SPEC.md 第 3 节](SPEC.md#3-仓库目录结构按实际实现维护)。实现现状与规范目标不同时，应以源码和实际构建配置为准，不把规范目标误写成已实现功能。双端当前结束页会展示本机最多 64 条实际音乐触发摘要；Walk 还提供可选偏航路线提示，并要求 Echo 行走锚点使用新鲜行走定位。上述均为源码接通状态，不表示设备、音频、权限或端到端流程已验证；路线图也不包含离线街道导航。详细实现边界见 [TODO](TODO.md) 与平台 README。
 
 ## 文档导航
 
