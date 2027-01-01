@@ -109,7 +109,17 @@ jobs:
 
       - name: Install Android build prerequisites
         run: |
-          sdkmanager --install 'platforms;android-35' 'build-tools;34.0.0' 'build-tools;35.0.0' \
+          sdk_root="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager="$(command -v sdkmanager || true)"
+          fi
+          if [[ -z "$sdkmanager" || ! -x "$sdkmanager" ]]; then
+            echo "::error::sdkmanager not found under $sdk_root"
+            exit 1
+          fi
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" --install 'platforms;android-35' 'build-tools;34.0.0' 'build-tools;35.0.0' \
             'ndk;27.0.12077973' 'cmake;3.22.1'
 
       - name: Build and stage debug APK
